@@ -1,8 +1,8 @@
 # FocusOS MVP 需求 v0.1
 
-项目定位、演进路线与决策记录见 [项目首页](../README.md)。核心一问一答与动态调整机制见 [工作流详细设计](decomposition-workflow.md)，验收口径见 [P0 验收标准](acceptance-criteria-v0.1.md)，上线前评测见 [工作流验证计划](workflow-validation-plan.md)。
+项目定位、演进路线与决策记录见 [项目首页](../../README.md)。核心一问一答与动态调整机制见 [工作流详细设计](decomposition-workflow.md)，验收口径见 [P0 验收标准](acceptance-criteria-v0.1.md)，上线前评测见 [工作流验证计划](workflow-validation-plan.md)。
 
-> 原 2026-10-25 聚焦“前台观察、偏离判定与中度干预”的旧版需求已归档至 [archive/v0.1-legacy-monitoring](archive/v0.1-legacy-monitoring/README.md)，留待 v0.2/v0.3 复用。
+> 原 2026-10-25 聚焦“前台观察、偏离判定与中度干预”的旧版需求已归档至 [archive/v0.1-legacy-monitoring](../archive/v0.1-legacy-monitoring/README.md)，留待 v0.2/v0.3 复用。
 
 ## 一、首版范围与边界
 

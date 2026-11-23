@@ -1,8 +1,8 @@
 # FocusOS P0 验收标准 v0.1
 
-本表与 [新版 MVP 需求 v0.1](prd-v0.1.md) 的 P0-01 至 P0-09 一一对应，工作流内部规则见 [工作流详细设计](decomposition-workflow.md)，项目决策见 [项目首页](../README.md)。当前工作区尚无应用源码可执行验收；上线前需先完成 [工作流评测与验证计划](workflow-validation-plan.md)。
+本表与 [新版 MVP 需求 v0.1](prd-v0.1.md) 的 P0-01 至 P0-09 一一对应，工作流内部规则见 [工作流详细设计](decomposition-workflow.md)，项目决策见 [项目首页](../../README.md)。本文保留 v0.1 的验收基准；既有实现的结果见 [Slice 1 独立审计](slice-1-audit-2026-11-23.md)，上线前需先完成 [工作流评测与验证计划](workflow-validation-plan.md)。
 
-> 原 2026-10-25 涉及前台观察与偏离干预的 63 条旧验收标准已归档至 [acceptance-criteria-v0.1-legacy.md](archive/v0.1-legacy-monitoring/acceptance-criteria-v0.1-legacy.md)。
+> 原 2026-10-25 涉及前台观察与偏离干预的 63 条旧验收标准已归档至 [acceptance-criteria-v0.1-legacy.md](../archive/v0.1-legacy-monitoring/acceptance-criteria-v0.1-legacy.md)。
 
 ## P0-01 四层目标树与目标背景摘要管理
 

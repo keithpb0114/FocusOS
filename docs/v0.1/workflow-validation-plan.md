@@ -2,7 +2,7 @@
 
 本文档定义 FocusOS 新版 v0.1 工作流体验打磨与上线前回归验证标准。
 
-与旧版聚焦 Windows 前台采集（已归档至 [windows-feasibility-legacy.md](archive/v0.1-legacy-monitoring/windows-feasibility-legacy.md)）不同，新版首版的最大产品风险在于：**基于 DeepSeek 的「一问一答目标拆解与动态调整工作流」在真实低执行力场景下，能否稳定做到低压力、快收敛、不假大空、且 JSON 结构零畸形。**
+与旧版聚焦 Windows 前台采集（已归档至 [windows-feasibility-legacy.md](../archive/v0.1-legacy-monitoring/windows-feasibility-legacy.md)）不同，新版首版的最大产品风险在于：**基于 DeepSeek 的「一问一答目标拆解与动态调整工作流」在真实低执行力场景下，能否稳定做到低压力、快收敛、不假大空、且 JSON 结构零畸形。**
 
 结合 [技术方案与架构设计](tech-design-v0.1.md)，本验证计划不作为脱离界面的前置阻塞脚本，而是采用**“真实界面持久打磨 + 自动化回归守底线”**的双轨方式执行：日常在 Slice 1+ 真实界面里拿真实目标持续调优 Prompt 手感，每次大改 Prompt 模板后通过 Vitest 直接复用 `src/workflows/` 代码一键回归以下 15 个标准用例，防止“修好一个场景、弄坏其余场景”。
 
