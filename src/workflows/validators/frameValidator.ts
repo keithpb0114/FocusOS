@@ -8,6 +8,7 @@ import {
   type FrameType,
   type MicroStepDraft,
   type QuestionFrame,
+  type QuestionPayload,
   type SkeletonCardFrame,
   type SplitCardFrame,
   type WorkflowFrame,
@@ -22,14 +23,16 @@ export const SKELETON_MIN_STAGES = 2;
 export const SKELETON_MAX_STAGES = 5;
 export const ACTION_MIN_TASKS = 1;
 export const ACTION_MAX_TASKS = 5;
+export const LONG_TERM_ACTION_MIN_TASKS = 2;
+export const SINGLE_TASK_ACTION_TASK_COUNT = 1;
 export const ACTION_MIN_MICRO_STEPS = 2;
 export const ACTION_MAX_MICRO_STEPS = 5;
-export const ACTION_STEP_MINUTES_MIN = 1;
+export const ACTION_STEP_MINUTES_MIN = 5;
 export const ACTION_STEP_MINUTES_MAX = 15;
 export const SPLIT_STEP_MIN_COUNT = 2;
 export const SPLIT_STEP_MAX_COUNT = 3;
-export const SPLIT_STEP_MINUTES_MIN = 1;
-export const SPLIT_STEP_MINUTES_MAX = 15;
+export const SPLIT_STEP_MINUTES_MIN = 2;
+export const SPLIT_STEP_MINUTES_MAX = 5;
 
 export interface FrameValidationIssue {
   path: string;
@@ -42,6 +45,11 @@ export interface FrameValidationOptions {
   expectedFrameTypes?: readonly FrameType[];
   minTasks?: number;
   maxTasks?: number;
+  expectedTargetStageId?: string | null;
+  expectedSourceStepId?: string;
+  maxSplitSteps?: 2 | 3;
+  requirePickOneOptions?: boolean;
+  knownQuestionContext?: readonly string[];
   actionStepMinutesRange?: readonly [number, number];
   splitStepMinutesRange?: readonly [number, number];
 }
@@ -141,9 +149,79 @@ function validateBackgroundPatch(
 }
 
 const PREACHY_OR_CLICHE_RE =
-  /必须(?:马上|立刻)?克服懒惰|克服懒惰|自律才能成功|不能再拖了|你应该反省|一定能绽放光芒/;
+  /克服懒惰|自律才能成功|不能再拖了|你应该反省|一定能绽放光芒|拖延是(?:不对|错误)的|你不该拖延|要有自制力|懒惰是|没有借口/;
+export const FORBIDDEN_ENCRYPTION_CLAIM_RE = /加密保护|加密存储/;
 
-function validateQuestionFrame(frame: QuestionFrame, issues: FrameValidationIssue[]): void {
+const QUESTION_CUE_RE = /什么|哪些|哪(?:一|个|种|天|时|里|儿)|几(?:点|号|个|份)|怎么|怎样|如何|多久|多少|何时|有没有|是否|能否|可否|[吗么][？?]?$/;
+const PICK_ONE_NON_ITEM_RE = /^(?:暂时)?(?:没有了?|想不起来|差不多(?:了|这些)?|就这些|还有(?:别|其他|什么)|其他|随便|不知道|以上都不是)/;
+const DUMP_MORE_ITEMS_RE = /还有(?:别|其他|什么).*吗|补(?:全|充)(?:一下|别的|其他|什么|吗|[一两几]\s*件)|倒出来|哪\s*[23]\s*件|列一下|大致就这些/;
+const TIME_REFERENCE = '(?:(?:本|这|下)?(?:周|星期)[一二三四五六日天1-7]|今天|明天|后天|(?:这个|下个|本)?月底|月初|午休|\\d{1,2}月\\d{1,2}[日号]|\\d{1,2}[号日点]|[一二三四五六七八九十两\\d]+(?:天|周|个月)(?:之)?内)';
+const DEADLINE_IN_CONTEXT_RE = new RegExp(
+  `(?:截止(?:时间|日期|日)?|最晚|期限)[^，。！？]{0,6}${TIME_REFERENCE}|` +
+  `${TIME_REFERENCE}(?:上午|中午|下午|晚上|下班)?\\s*(?:之前|前)?\\s*(?:必须|要|得|需要|就|才)?\\s*(?:交|提交|发给|到期|汇报|安排好|完成|要来|来)|` +
+  `${TIME_REFERENCE}(?:下班|午休)?\\s*(?:之前|前)\\s*(?:要|需要|必须)?\\s*(?:把|做完|发)|^${TIME_REFERENCE}(?:之前|前)?$`,
+);
+const DEADLINE_QUESTION_RE = /(?:截止|期限)(?:日期|时间|日)?(?:是|在|到)?(?:什么时候|哪天|几号|几点|何时)|(?:什么时候|哪天|几号|几点|何时)(?:之前|前)?(?:要|需要|必须)?(?:交|提交|完成|截止|到期|汇报)|(?:什么|哪些?)(?:硬性)?(?:截止|期限)|(?:有(?:没有|无)?|是否有)(?:硬性)?(?:截止|期限)|(?:到期|截止|提交|交稿)(?:的)?(?:日期|时间)是/;
+const NAMED_DEADLINE_SUBJECT_RE = /^(.{1,16}?)(?:的)?(?:什么时候|哪天|几号|几点|何时)(?:之前|前)?(?:要|需要|必须)?(?:交|提交|完成|截止|到期|汇报)[？?]?$/;
+const GENERIC_DEADLINE_SUBJECT_RE = /^(?:(?:请问|你|我们|咱们|大概|希望|打算|计划|这件事|这个任务|这一步|这项工作|预计|这次|目前)\s*)+$/;
+const BUDGET_IN_CONTEXT_RE = /(?:每天|每晚|每周|一天)(?:只能|只有|最多|最少|大概|约|可用|能用|能抽出|有)?\s*(?:晚上\s*)?[一二三四五六七八九十两\d]+\s*(?:分钟|小时|钟头|个小时)/;
+const BUDGET_QUESTION_RE = /(?:每天|每晚|每周|一天).*(?:多久|多少|几分钟|几小时)|(?:能|可)用时间(?:有)?(?:多久|多少)/;
+
+function repeatsKnownQuestionFact(question: string, context: readonly string[]): boolean {
+  const asksForDeadline = DEADLINE_QUESTION_RE.test(question);
+  const asksForBudget = BUDGET_QUESTION_RE.test(question);
+  if (!asksForDeadline && !asksForBudget) {
+    return false;
+  }
+
+  const statedSubject = question.match(NAMED_DEADLINE_SUBJECT_RE)?.[1];
+  const subject = statedSubject && !GENERIC_DEADLINE_SUBJECT_RE.test(statedSubject)
+    ? statedSubject.replace(/^(?:这|那)[份项件些个]/, '') : '';
+  const asksForClockTime = /几点/.test(question);
+  return context.some((text) => text.split(/[，,。！？?；;\n]/).some((clause) => {
+    const fact = clause.trim();
+    if (/不确定|不知道|没定|还没|也许|可能|能不能|还是/.test(fact)) {
+      return false;
+    }
+    const knownDeadline = asksForDeadline && DEADLINE_IN_CONTEXT_RE.test(fact) &&
+      (!subject || fact.includes(subject)) &&
+      (!asksForClockTime || /[一二三四五六七八九十两\d]+点|\d{1,2}:\d{2}/.test(fact));
+    return knownDeadline || (asksForBudget && BUDGET_IN_CONTEXT_RE.test(fact));
+  }));
+}
+
+export function isPickOneQuestion(question: QuestionPayload): boolean {
+  if (question.question_kind) {
+    return question.question_kind === 'pick_one';
+  }
+  // 兼容旧帧，同时优先遵循显式 question_kind。
+  return !DUMP_MORE_ITEMS_RE.test(question.text) &&
+    /卸下|先碰|先做|先处理|挑出|选出|拿出来|选哪|哪一件|哪一个/.test(question.text);
+}
+
+function validateRenderedText(
+  value: unknown,
+  issues: FrameValidationIssue[],
+  path: string,
+): void {
+  if (typeof value === 'string' && FORBIDDEN_ENCRYPTION_CLAIM_RE.test(value)) {
+    issues.push({
+      path,
+      code: 'FORBIDDEN_SECURITY_CLAIM',
+      message: `字段 ${path} 含未经证实的安全承诺，请删除承诺并保留业务信息。`,
+    });
+  } else if (value && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) {
+      validateRenderedText(child, issues, path ? `${path}.${key}` : key);
+    }
+  }
+}
+
+function validateQuestionFrame(
+  frame: QuestionFrame,
+  options: FrameValidationOptions,
+  issues: FrameValidationIssue[],
+): void {
   const empathyTrimmed = frame.empathy_line.trim();
   const questionTrimmed = frame.question.text.trim();
 
@@ -155,8 +233,12 @@ function validateQuestionFrame(frame: QuestionFrame, issues: FrameValidationIssu
     });
   } else {
     const questionMarkCount = (questionTrimmed.match(/[?？]/g) ?? []).length;
+    const clauses = questionTrimmed.split(/[，,；;。\n]+/).map((clause) => clause.trim());
+    const independentQuestions = clauses.filter((clause) =>
+      !/^(?:或(?:者)?|还是|比如|例如)/.test(clause) && QUESTION_CUE_RE.test(clause));
     if (
       questionMarkCount > 1 ||
+      independentQuestions.length > 1 ||
       /(?:第一[，、:：].*第二[，、:：]|1[.、].*2[.、])/.test(questionTrimmed)
     ) {
       issues.push({
@@ -179,9 +261,9 @@ function validateQuestionFrame(frame: QuestionFrame, issues: FrameValidationIssu
     });
   }
 
-  if (PREACHY_OR_CLICHE_RE.test(empathyTrimmed) || PREACHY_OR_CLICHE_RE.test(questionTrimmed)) {
+  if ([questionTrimmed, ...frame.question.quick_options].some((text) => PREACHY_OR_CLICHE_RE.test(text))) {
     issues.push({
-      path: 'empathy_line',
+      path: 'question',
       code: 'PREACHY_TONE_FORBIDDEN',
       message: '严禁使用说教、指责或廉价鸡汤话术，请保持客观温和的平视语气。',
     });
@@ -196,17 +278,17 @@ function validateQuestionFrame(frame: QuestionFrame, issues: FrameValidationIssu
     });
   }
 
-  const options = frame.question.quick_options;
-  if (options.length < QUICK_OPTIONS_MIN_COUNT || options.length > QUICK_OPTIONS_MAX_COUNT) {
+  const quickOptions = frame.question.quick_options;
+  if (quickOptions.length < QUICK_OPTIONS_MIN_COUNT || quickOptions.length > QUICK_OPTIONS_MAX_COUNT) {
     issues.push({
       path: 'question.quick_options',
       code: 'QUICK_OPTIONS_COUNT_OUT_OF_RANGE',
-      message: `question.quick_options 数量当前为 ${options.length} 项，必须在 ${QUICK_OPTIONS_MIN_COUNT}–${QUICK_OPTIONS_MAX_COUNT} 项之间。`,
+      message: `question.quick_options 数量当前为 ${quickOptions.length} 项，必须在 ${QUICK_OPTIONS_MIN_COUNT}–${QUICK_OPTIONS_MAX_COUNT} 项之间。`,
     });
   }
 
   const seenOptions = new Set<string>();
-  options.forEach((opt, idx) => {
+  quickOptions.forEach((opt, idx) => {
     const trimmed = opt.trim();
     if (trimmed.length === 0) {
       issues.push({
@@ -233,6 +315,27 @@ function validateQuestionFrame(frame: QuestionFrame, issues: FrameValidationIssu
       }
     }
   });
+
+  const isPickOne = options.requirePickOneOptions || frame.question.question_kind === 'pick_one' ||
+    (options.mode === 'brain_dump' && isPickOneQuestion(frame.question));
+  if (isPickOne && (
+    frame.question.question_kind === 'clarify' ||
+    DUMP_MORE_ITEMS_RE.test(questionTrimmed) ||
+    quickOptions.some((text) => PICK_ONE_NON_ITEM_RE.test(text.replace(/^[“”「『【（(\d.、\s]+/, '')))
+  )) {
+    issues.push({
+      path: 'question.quick_options',
+      code: 'PICK_ONE_OPTIONS_NOT_ACTIONABLE',
+      message: '请设置 question_kind 为 pick_one，让用户挑一项推进。所有快捷选项都必须是具体待办，避免用否定、泛问或兜底回答充当事项。',
+    });
+  }
+  if (options.knownQuestionContext && repeatsKnownQuestionFact(questionTrimmed, options.knownQuestionContext)) {
+    issues.push({
+      path: 'question.text',
+      code: 'QUESTION_REPEATS_KNOWN_FACT',
+      message: '用户已经明确交代了所问的时间或可用时长。请沿用这一事实，直接出卡或只问另一个会改变第一步的未知信息。',
+    });
+  }
 }
 
 function validateSkeletonCardFrame(frame: SkeletonCardFrame, issues: FrameValidationIssue[]): void {
@@ -343,7 +446,7 @@ function validateMicroStep(
     issues.push({
       path: `${pathPrefix}.est_minutes`,
       code: 'MICRO_STEP_MINUTES_OUT_OF_RANGE',
-      message: `步骤「${trimmedTitle || pathPrefix}」的 est_minutes=${step.est_minutes} 不合规，必须为 ${minMinutes}–${maxMinutes} 分钟之间的低门槛正整数（建议 5–15 分钟）。`,
+      message: `步骤「${trimmedTitle || pathPrefix}」的 est_minutes=${step.est_minutes} 不合规，必须为 ${minMinutes}–${maxMinutes} 分钟之间的低门槛正整数。`,
     });
   }
 }
@@ -354,12 +457,25 @@ function validateActionCardFrame(
   issues: FrameValidationIssue[],
 ): void {
   const { action_card: card } = frame;
-  const minTasks = options.minTasks ?? ACTION_MIN_TASKS;
-  const maxTasks = options.maxTasks ?? ACTION_MAX_TASKS;
+  const minTasks = options.mode === 'single_task' ? SINGLE_TASK_ACTION_TASK_COUNT : Math.max(
+    options.minTasks ?? ACTION_MIN_TASKS,
+    options.mode === 'long_term_goal' ? LONG_TERM_ACTION_MIN_TASKS : ACTION_MIN_TASKS,
+  );
+  const maxTasks = options.mode === 'single_task'
+    ? SINGLE_TASK_ACTION_TASK_COUNT
+    : Math.min(options.maxTasks ?? ACTION_MAX_TASKS, ACTION_MAX_TASKS);
   const minutesRange = options.actionStepMinutesRange ?? [
     ACTION_STEP_MINUTES_MIN,
     ACTION_STEP_MINUTES_MAX,
   ];
+  const expectedTargetStageId = options.mode === 'single_task' ? null : options.expectedTargetStageId;
+  if (expectedTargetStageId !== undefined && card.target_stage_id !== expectedTargetStageId) {
+    issues.push({
+      path: 'action_card.target_stage_id',
+      code: 'ACTION_TARGET_STAGE_MISMATCH',
+      message: `action_card.target_stage_id 必须为 ${JSON.stringify(expectedTargetStageId)}。请按当前选中的阶段生成行动卡。`,
+    });
+  }
 
   if (card.tasks.length < minTasks || card.tasks.length > maxTasks) {
     issues.push({
@@ -465,16 +581,25 @@ function validateSplitCardFrame(
       code: 'SPLIT_SOURCE_STEP_ID_EMPTY',
       message: 'split_card.source_step_id 不能为空。',
     });
+  } else if (options.expectedSourceStepId !== undefined && card.source_step_id !== options.expectedSourceStepId) {
+    issues.push({
+      path: 'split_card.source_step_id',
+      code: 'SPLIT_SOURCE_STEP_MISMATCH',
+      message: `split_card.source_step_id 必须为 ${JSON.stringify(options.expectedSourceStepId)}。`,
+    });
   }
 
+  const maxSteps = options.maxSplitSteps ?? SPLIT_STEP_MAX_COUNT;
   if (
     card.replacement_steps.length < SPLIT_STEP_MIN_COUNT ||
-    card.replacement_steps.length > SPLIT_STEP_MAX_COUNT
+    card.replacement_steps.length > maxSteps
   ) {
     issues.push({
       path: 'split_card.replacement_steps',
       code: 'SPLIT_STEPS_COUNT_OUT_OF_RANGE',
-      message: `split_card.replacement_steps 数量当前为 ${card.replacement_steps.length} 条，必须在 ${SPLIT_STEP_MIN_COUNT}–${SPLIT_STEP_MAX_COUNT} 条之间。`,
+      message: maxSteps === SPLIT_STEP_MIN_COUNT
+        ? `split_card.replacement_steps 必须恰好 ${maxSteps} 条。`
+        : `split_card.replacement_steps 必须在 ${SPLIT_STEP_MIN_COUNT}–${maxSteps} 条之间。`,
     });
   }
 
@@ -565,10 +690,18 @@ export function validateWorkflowFrame(
   }
 
   validateBackgroundPatch(frame.background_patch, issues);
+  validateRenderedText(frame, issues, '');
+  if (PREACHY_OR_CLICHE_RE.test(frame.empathy_line)) {
+    issues.push({
+      path: 'empathy_line',
+      code: 'PREACHY_TONE_FORBIDDEN',
+      message: '请用一句客观温和的承接语，避免指责或说教。',
+    });
+  }
 
   switch (frame.frame_type) {
     case 'question':
-      validateQuestionFrame(frame, issues);
+      validateQuestionFrame(frame, options, issues);
       break;
     case 'skeleton_card':
       validateSkeletonCardFrame(frame, issues);

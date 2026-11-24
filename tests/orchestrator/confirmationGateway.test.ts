@@ -25,7 +25,7 @@ import {
   type SkeletonDraft,
 } from '../../src/orchestrator';
 
-function makeSkeletonDraft(): SkeletonDraft {
+function makeSkeletonDraft(selectedStageId = 's1'): SkeletonDraft {
   return createSkeletonDraft({
     goal_title: '完成个人作品集重构',
     stages: [
@@ -42,7 +42,7 @@ function makeSkeletonDraft(): SkeletonDraft {
         recommended_first: false,
       },
     ],
-  });
+  }, selectedStageId);
 }
 
 function makeLongTermActionDraft(): ActionDraft {
@@ -110,15 +110,10 @@ describe('confirmationGateway', () => {
     expect(afterRemovePrimary.draft.selected_stage_temp_id).toBe('s1');
     expect(afterRemovePrimary.draft.stages[0].recommended_first).toBe(true);
 
-    const afterRemoveS3 = removeSkeletonStage(afterRemovePrimary.draft, 's3');
-    expect(afterRemoveS3.ok).toBe(true);
-    expect(afterRemoveS3.draft.stages).toHaveLength(1);
-
-    // 仅剩 1 个阶段时拒绝继续删减并保留原草稿
-    const blockedRemoveLast = removeSkeletonStage(afterRemoveS3.draft, 's1');
+    const blockedRemoveLast = removeSkeletonStage(afterRemovePrimary.draft, 's1');
     expect(blockedRemoveLast.ok).toBe(false);
-    expect(blockedRemoveLast.error).toContain('至少需要保留 1 个阶段');
-    expect(blockedRemoveLast.draft.stages).toHaveLength(1);
+    expect(blockedRemoveLast.error).toContain('至少需要保留 2 个阶段');
+    expect(blockedRemoveLast.draft).toBe(afterRemovePrimary.draft);
   });
 
   it('validates skeleton draft fields properly', () => {
@@ -134,7 +129,7 @@ describe('confirmationGateway', () => {
     expect(valid).toEqual({ ok: true });
   });
 
-  it('supports action draft editing and blocks deleting the last task or last step of primary task', () => {
+  it('supports action draft editing and preserves two tasks and two primary steps', () => {
     let draft = makeLongTermActionDraft();
     draft = updateActionTaskTitle(draft, 't1', '整理核心案例一页纸');
     draft = addDraftMicroStep(draft, 't1', { title: '导出 PDF 预览版', est_minutes: 8 });
@@ -142,28 +137,60 @@ describe('confirmationGateway', () => {
     expect(draft.tasks[0].micro_steps).toHaveLength(3);
     expect(draft.tasks[0].micro_steps[0].est_minutes).toBe(45);
 
-    // 保留 1 步后再次删减应被阻止
     const rm1 = removeDraftMicroStep(draft, 't1', 2);
     expect(rm1.ok).toBe(true);
-    const rm2 = removeDraftMicroStep(rm1.draft, 't1', 1);
-    expect(rm2.ok).toBe(true);
-    const rmBlocked = removeDraftMicroStep(rm2.draft, 't1', 0);
+    const rmBlocked = removeDraftMicroStep(rm1.draft, 't1', 1);
     expect(rmBlocked.ok).toBe(false);
-    expect(rmBlocked.draft.tasks[0].micro_steps).toHaveLength(1);
-
-    // 删掉 t2 后仅剩 1 个任务，再删应被阻止
-    const rmTask = removeActionTask(rmBlocked.draft, 't2');
-    expect(rmTask.ok).toBe(true);
-    const rmTaskBlocked = removeActionTask(rmTask.draft, 't1');
-    expect(rmTaskBlocked.ok).toBe(false);
-    expect(rmTaskBlocked.draft.tasks).toHaveLength(1);
+    expect(rmBlocked.draft).toBe(rm1.draft);
+    expect(rmBlocked.error).toContain('至少需要保留 2 个最小步骤');
 
     const addedTask = addActionTask(
-      rmTaskBlocked.draft,
+      rmBlocked.draft,
       { title: '准备发布文案', is_primary: false },
       makeFixedIdGenerator(),
     );
-    expect(addedTask.tasks).toHaveLength(2);
+    expect(addedTask.tasks).toHaveLength(3);
+    const rmTask = removeActionTask(addedTask, 't2');
+    expect(rmTask.ok).toBe(true);
+    expect(rmTask.draft.tasks).toHaveLength(2);
+    const rmTaskBlocked = removeActionTask(rmTask.draft, addedTask.tasks[2].temp_id);
+    expect(rmTaskBlocked.ok).toBe(false);
+    expect(rmTaskBlocked.draft).toBe(rmTask.draft);
+    expect(rmTaskBlocked.error).toContain('至少需要保留 2 个任务');
+
+    const rmPrimaryBlocked = removeActionTask(addedTask, 't1');
+    expect(rmPrimaryBlocked.ok).toBe(false);
+    expect(rmPrimaryBlocked.draft).toBe(addedTask);
+  });
+
+  it('rejects out-of-range draft counts, a wrong target stage and opening multiple tasks', async () => {
+    const storage = new BrowserStorageAdapter();
+    const skeleton = makeSkeletonDraft('s2');
+    const action = makeLongTermActionDraft();
+    const [primary, secondary] = action.tasks;
+
+    expect(validateSkeletonDraft({ ...skeleton, stages: skeleton.stages.slice(1) })).toMatchObject({ ok: false, field: 'stages' });
+    expect(validateSkeletonDraft({ ...skeleton, stages: Array(6).fill(skeleton.stages[1]) })).toMatchObject({ ok: false, field: 'stages' });
+    expect(validateActionDraft({ ...action, tasks: [primary] })).toMatchObject({ ok: false, field: 'tasks' });
+    expect(validateActionDraft({ ...action, tasks: [primary, ...Array(5).fill(secondary)] })).toMatchObject({ ok: false, field: 'tasks' });
+    expect(validateActionDraft({ ...action, mode: 'single_task', target_stage_id: null })).toMatchObject({ ok: false, field: 'tasks' });
+
+    for (const stepCount of [1, 6]) {
+      const steps = Array(stepCount).fill(primary.micro_steps[0]);
+      expect(validateActionDraft({ ...action, tasks: [{ ...primary, micro_steps: steps }, secondary] })).toMatchObject({ ok: false, field: 'steps' });
+    }
+    const extraSteps = { ...secondary, micro_steps: primary.micro_steps };
+    expect(validateActionDraft({ ...action, tasks: [primary, extraSteps] })).toMatchObject({ ok: false, field: 'steps' });
+    expect(validateActionDraft({ ...action, tasks: [primary, { ...extraSteps, is_primary: true }] })).toMatchObject({ ok: false, field: 'tasks' });
+
+    const result = await commitActionPlanThroughGateway({
+      storage,
+      mode: 'long_term_goal',
+      skeletonDraft: skeleton,
+      actionDraft: { ...action, target_stage_id: 's1' },
+    });
+    expect(result).toMatchObject({ ok: false, field: 'stages' });
+    expect((await storage.getGoalTree()).goals).toHaveLength(0);
   });
 
   it('validates 300-char background summary boundary and never blocks user-edited abstract verbs', () => {
@@ -198,6 +225,7 @@ describe('confirmationGateway', () => {
     // 用户手工编辑包含“思考”“研究”等抽象词时，绝对不阻断校验，只输出非阻断温和提示
     const userEditedAbstract = updateDraftMicroStep(makeLongTermActionDraft(), 't1', 0, {
       title: '思考一下设计风格方向',
+      est_minutes: 2,
     });
     expect(validateActionDraft(userEditedAbstract)).toEqual({ ok: true });
     const hints = collectActionDraftVerbHints(userEditedAbstract);
@@ -303,7 +331,7 @@ describe('confirmationGateway', () => {
     const res = await commitActionPlanThroughGateway({
       storage,
       mode: 'long_term_goal',
-      skeletonDraft: makeSkeletonDraft(),
+      skeletonDraft: makeSkeletonDraft('s2'),
       actionDraft: invalidDraft,
     });
 
@@ -325,7 +353,7 @@ describe('confirmationGateway', () => {
     }
   });
 
-  it('trims leading/trailing whitespace for 300-char boundary and rejects promoting a zero-step task after removing primary task', async () => {
+  it('trims leading and trailing whitespace for the summary limit', () => {
     const padded300 = `  \n${'字'.repeat(BACKGROUND_SUMMARY_MAX_LENGTH)}\t  `;
     const paddedOkDraft = updateActionDraftSummary(makeLongTermActionDraft(), padded300);
     expect(getBackgroundSummaryStats(paddedOkDraft.initial_background_summary)).toEqual({
@@ -345,30 +373,6 @@ describe('confirmationGateway', () => {
       expect(paddedOverRes.errors.join(' ')).toContain('300');
     }
 
-    // 删掉带步骤的主任务 t1 后，自动回退到无步骤的次任务 t2；此时 validateActionDraft 必须拦截且网关零写入
-    const removedPrimary = removeActionTask(makeLongTermActionDraft(), 't1');
-    expect(removedPrimary.ok).toBe(true);
-    expect(removedPrimary.draft.tasks).toHaveLength(1);
-    expect(removedPrimary.draft.tasks[0].temp_id).toBe('t2');
-    expect(removedPrimary.draft.tasks[0].is_primary).toBe(true);
-    expect(removedPrimary.draft.tasks[0].micro_steps).toHaveLength(0);
-
-    const validationAfterFallback = validateActionDraft(removedPrimary.draft);
-    expect(validationAfterFallback.ok).toBe(false);
-    if (!validationAfterFallback.ok) {
-      expect(validationAfterFallback.field).toBe('steps');
-      expect(validationAfterFallback.errors.join(' ')).toContain('主任务至少需要保留 1 个最小步骤');
-    }
-
-    const storage = new BrowserStorageAdapter();
-    const commitBlocked = await commitActionPlanThroughGateway({
-      storage,
-      mode: 'long_term_goal',
-      skeletonDraft: makeSkeletonDraft(),
-      actionDraft: removedPrimary.draft,
-    });
-    expect(commitBlocked.ok).toBe(false);
-    expect((await storage.getGoalTree()).goals).toHaveLength(0);
   });
 
   it('catches storage.commitActionPlan errors (e.g. QuotaExceededError) and returns structured failure without throwing', async () => {
@@ -387,7 +391,7 @@ describe('confirmationGateway', () => {
     const res = await commitActionPlanThroughGateway({
       storage: throwingStorage,
       mode: 'long_term_goal',
-      skeletonDraft: makeSkeletonDraft(),
+      skeletonDraft: makeSkeletonDraft('s2'),
       actionDraft: makeLongTermActionDraft(),
     });
 
@@ -409,7 +413,7 @@ describe('confirmationGateway', () => {
     const fallbackRes = await commitActionPlanThroughGateway({
       storage: emptyMsgStorage,
       mode: 'long_term_goal',
-      skeletonDraft: makeSkeletonDraft(),
+      skeletonDraft: makeSkeletonDraft('s2'),
       actionDraft: makeLongTermActionDraft(),
     });
     expect(fallbackRes.ok).toBe(false);

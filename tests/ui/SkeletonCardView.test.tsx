@@ -43,14 +43,12 @@ describe('SkeletonCardView', () => {
     fireEvent.click(screen.getByRole('button', { name: '增加阶段' }));
     expect(store.getState().skeletonDraft?.stages).toHaveLength(3);
 
-    // 删减至仅剩 1 个阶段时再次删除必须温和拦截不删空
+    // 删到两个阶段后，继续删减时保留原草稿。
     fireEvent.click(screen.getByRole('button', { name: '删除阶段 3' }));
     fireEvent.click(screen.getByRole('button', { name: '删除阶段 2' }));
-    expect(store.getState().skeletonDraft?.stages).toHaveLength(1);
-
-    fireEvent.click(screen.getByRole('button', { name: '删除阶段 1' }));
-    expect(store.getState().skeletonDraft?.stages).toHaveLength(1);
-    expect(screen.getByRole('alert').textContent).toContain('至少需要保留 1 个阶段');
+    expect(store.getState().skeletonDraft?.stages).toHaveLength(2);
+    expect(store.getState().skeletonDraft?.selected_stage_temp_id).toBe('s2');
+    expect(screen.getByRole('alert').textContent).toContain('至少需要保留 2 个阶段');
   });
 
   it('UI-SKEL-03 & UI-SKEL-04: adjusts direction, confirms to action card, and writes zero records on cancel', async () => {

@@ -14,6 +14,7 @@ import {
   createActiveTimer,
   formatTimerClock,
   getTimerDisplaySeconds,
+  observeTimerNow,
   settleTimerSegment,
   SLOT_DISPLAY_ORDER,
   sortScheduleBlocks,
@@ -58,6 +59,16 @@ function makeScheduleBlock(
 }
 
 describe('timerService', () => {
+  it('继续累计系统时钟回拨后的单调时间，并按同一刻度结算', () => {
+    const step = makeMicroStep();
+    const start = new Date(2026, 10, 22, 9).getTime();
+    const timer = createActiveTimer(step, start, { segmentId: 'segment', monotonicStartedAtMs: 100 });
+    const first = observeTimerNow(timer, start, start + 65_000, 65_100);
+    const rolledBack = observeTimerNow(timer, first, start + 10_000, 75_100);
+    expect(formatTimerClock(timer, rolledBack)).toBe('01:15');
+    const result = settleTimerSegment(step, timer, 'paused', rolledBack);
+    expect(result.newSessions.map((session) => session.duration_seconds)).toEqual([75]);
+  });
   it('sorts schedule blocks strictly by morning -> afternoon -> evening -> custom', () => {
     expect(SLOT_DISPLAY_ORDER).toEqual(['morning', 'afternoon', 'evening', 'custom']);
 

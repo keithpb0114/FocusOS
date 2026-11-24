@@ -71,6 +71,7 @@ function makeActionFrame(targetStageId: string | null = null, summary = '轻量�
             { title: '写下分享主题和三个关键词', est_minutes: 5 },
           ],
         },
+        ...(targetStageId ? [{ temp_id: 't2', title: '演练演示流程', is_primary: false, micro_steps: [] }] : []),
       ],
     },
   };
@@ -122,6 +123,26 @@ function createScriptedHttp(
 }
 
 describe('useFocusStore orchestrator', () => {
+  it('keeps explicitly cleared escape text out of the disclosure retry', async () => {
+    const storage = new BrowserStorageAdapter();
+    await storage.saveSetting('api_key', 'sk-test-key');
+    const { http, callCount } = createScriptedHttp([]);
+    const store = createFocusStore({ storage, http });
+    await store.getState().hydrate();
+    store.getState().startW1Mode('single_task');
+
+    const blocked = await store.getState().escapeToDraft('后来撤回的内容');
+    expect(blocked).toMatchObject({ ok: false, error: { code: 'DISCLOSURE_REQUIRED' } });
+    store.getState().dismissDisclosureModal();
+    store.getState().setW1InputDraft('');
+    await store.getState().acceptDisclosure();
+
+    expect(callCount()).toBe(0);
+    expect(store.getState().w1InputDraft).toBe('');
+    expect(store.getState().w1Session.lastUserInput).toBe('');
+    expect(store.getState().w1Error?.code).toBe('EMPTY_INPUT');
+  });
+
   it('exposes node-safe singleton and factory without requiring DOM', () => {
     expect(typeof useFocusStore.getState).toBe('function');
     expect(useFocusStore.getState().hydrated).toBe(false);
@@ -708,7 +729,7 @@ describe('useFocusStore orchestrator', () => {
     expect(store.getState().w1InputDraft).toBe('');
   });
 
-  it('catches storage.commitActionPlan and refreshBusinessState failures in commitActionCard while preserving actionDraft and w1Session', async () => {
+  it('keeps a failed write retryable and a successful write committed when readback fails', async () => {
     const baseStorage = new BrowserStorageAdapter();
     await baseStorage.saveSetting('api_key', 'sk-commit-err');
     await baseStorage.saveSetting('disclosure_accepted', 'true');
@@ -759,19 +780,18 @@ describe('useFocusStore orchestrator', () => {
     expect(store.getState().isIcebreakerModalOpen).toBe(false);
     expect(store.getState().isCommittingDraft).toBe(false);
 
-    // 2. commitActionPlan 通过但 refreshBusinessState 抛错：同样收敛为 { ok: false, errors } 且不调 markCommitted
+    // 写入成功后，即使重新读取失败，也可以基于提交结果继续破冰。
     shouldThrowCommit = false;
     shouldThrowRefresh = true;
-    const errRes2 = await store.getState().commitActionCard();
-    expect(errRes2.ok).toBe(false);
-    if (!errRes2.ok) {
-      expect(errRes2.errors[0]).toContain('Transient read failure');
-    }
-    expect(store.getState().draftValidationError).toContain('Transient read failure');
-    expect(store.getState().actionDraft).toEqual(draftBefore);
-    expect(store.getState().w1Session.stage).toBe('action_card');
-    expect(store.getState().isIcebreakerModalOpen).toBe(false);
+    expect((await store.getState().commitActionCard()).ok).toBe(true);
+    expect(store.getState().draftValidationError).toBeNull();
+    expect(store.getState().actionDraft).toBeNull();
+    expect(store.getState().w1Session.stage).toBe('committed');
+    expect(store.getState().isIcebreakerModalOpen).toBe(true);
     expect(store.getState().isCommittingDraft).toBe(false);
+    expect(store.getState().goalTree.looseTasks).toHaveLength(1);
+    expect((await store.getState().commitActionCard()).ok).toBe(false);
+    expect((await baseStorage.getGoalTree()).looseTasks).toHaveLength(1);
   });
 
   it('prevents concurrent duplicate writes in commitActionCard via isCommittingDraft lock', async () => {
@@ -1019,14 +1039,14 @@ describe('useFocusStore orchestrator', () => {
       Object.create(Object.getPrototypeOf(baseStorage)),
       baseStorage,
       {
-        async upsertMicroStep(step: Parameters<BrowserStorageAdapter['upsertMicroStep']>[0]): Promise<void> {
-          if (delayPauseUpsert && step.status === 'paused') {
+        async finishTimerSegment(...args: Parameters<BrowserStorageAdapter['finishTimerSegment']>): Promise<boolean> {
+          if (delayPauseUpsert) {
             delayPauseUpsert = false;
             await new Promise<void>((resolve) => {
               releaseUpsert = resolve;
             });
           }
-          return baseStorage.upsertMicroStep(step);
+          return baseStorage.finishTimerSegment(...args);
         },
       },
     );
@@ -1096,7 +1116,7 @@ describe('useFocusStore orchestrator', () => {
     expect(store.getState().todayAchievement.totalMinutes).toBe(2);
   });
 
-  it('guards cross-tab & in-flight disclosure reset (P0-1), orphan step writeback after clearBusinessData (P0-2), updated input on disclosure accept (P1-1), and running timer reload recovery (P1-5)', async () => {
+  it('guards cross-tab & in-flight disclosure reset (P0-1), orphan step writeback after clearBusinessData (P0-2), updated input on disclosure accept (P1-1), and active cross-tab timers (P1-5)', async () => {
     const memMap = new Map<string, string>();
     const sharedBacking: StorageLike = {
       getItem: (key) => (memMap.has(key) ? (memMap.get(key) ?? null) : null),
@@ -1180,7 +1200,7 @@ describe('useFocusStore orchestrator', () => {
     if (!commit1.ok) return;
     const stepId = commit1.result.firstStepId;
 
-    // P1-5: 启动计时 65 秒后不点暂停直接模拟刷新（新建 storeC 并 hydrate），当段 65 秒自动结算且状态转为 paused
+    // P1-5: 活跃持有者仍在时打开另一个页面，不结算计时段。
     await storeB.getState().startStepTimer(stepId);
     currentTimeMs += 65_000;
     const storeC = createFocusStore({
@@ -1189,9 +1209,10 @@ describe('useFocusStore orchestrator', () => {
       now: () => new Date(currentTimeMs),
     });
     await storeC.getState().hydrate();
-    const recoveredStep = storeC.getState().goalTree.looseTasks[0]?.microSteps[0];
-    expect(recoveredStep?.status).toBe('paused');
-    expect(recoveredStep?.elapsed_seconds).toBe(65);
+    const observedStep = storeC.getState().goalTree.looseTasks[0]?.microSteps[0];
+    expect(observedStep?.status).toBe('running');
+    expect(observedStep?.elapsed_seconds).toBe(0);
+    expect(await storageA.listStepSessions()).toEqual([]);
 
     // P0-2: storeB 仍持有旧 activeTimer 时，在 storeA 执行 clearBusinessData()，随后 storeB 点击 completeStep
     await storeA.getState().clearBusinessData();

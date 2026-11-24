@@ -8,10 +8,20 @@ import type {
   Task,
 } from '../../domain';
 import type {
+  CalculateTimerSettlement,
   CommitActionPlanPayload,
+  CommitLocalExpansionPayload,
+  CommitLocalExpansionResult,
+  GoalEdit,
   GoalTree,
+  MicroStepEdit,
+  ReplaceMicroStepWithSplitPayload,
+  ReplaceMicroStepWithSplitResult,
   SettingKey,
+  StageEdit,
   StorageAdapter,
+  TaskEdit,
+  TimerSegment,
 } from './StorageAdapter';
 
 const NOT_CONNECTED_ERROR =
@@ -40,11 +50,19 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.unimplemented();
   }
 
+  async updateGoal(_id: string, _patch: GoalEdit): Promise<void> {
+    return this.unimplemented();
+  }
+
   async deleteGoal(_id: string): Promise<void> {
     return this.unimplemented();
   }
 
   async upsertStage(_stage: Stage): Promise<void> {
+    return this.unimplemented();
+  }
+
+  async updateStage(_id: string, _patch: StageEdit): Promise<void> {
     return this.unimplemented();
   }
 
@@ -56,6 +74,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.unimplemented();
   }
 
+  async updateTask(_id: string, _patch: TaskEdit): Promise<void> {
+    return this.unimplemented();
+  }
+
   async deleteTask(_id: string): Promise<void> {
     return this.unimplemented();
   }
@@ -64,11 +86,39 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return this.unimplemented();
   }
 
+  async insertMicroStep(_step: MicroStep): Promise<void> {
+    return this.unimplemented();
+  }
+
+  async updateMicroStep(_id: string, _patch: MicroStepEdit, _expectedStatus?: MicroStep['status']): Promise<boolean> {
+    return this.unimplemented();
+  }
+
   async deleteMicroStep(_id: string): Promise<void> {
     return this.unimplemented();
   }
 
+  async beginTimerSegment(_stepId: string, _segment: TimerSegment): Promise<MicroStep | null> {
+    return this.unimplemented();
+  }
+
+  async finishTimerSegment(_stepId: string, _segmentId: string, _calculate: CalculateTimerSettlement): Promise<boolean> {
+    return this.unimplemented();
+  }
+
+  async recoverTimerSegment(_stepId: string, _calculate: CalculateTimerSettlement): Promise<boolean> {
+    return this.unimplemented();
+  }
+
   async commitActionPlan(_payload: CommitActionPlanPayload): Promise<void> {
+    return this.unimplemented();
+  }
+
+  async replaceMicroStepWithSplit(_payload: ReplaceMicroStepWithSplitPayload): Promise<ReplaceMicroStepWithSplitResult> {
+    return this.unimplemented();
+  }
+
+  async commitLocalExpansion(_payload: CommitLocalExpansionPayload): Promise<CommitLocalExpansionResult> {
     return this.unimplemented();
   }
 
@@ -77,6 +127,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
   }
 
   async upsertScheduleBlock(_block: ScheduleBlock): Promise<void> {
+    return this.unimplemented();
+  }
+
+  async insertScheduleBlock(_block: ScheduleBlock): Promise<void> {
+    return this.unimplemented();
+  }
+
+  async completeScheduleBlock(_id: string, _updatedAt: string): Promise<void> {
     return this.unimplemented();
   }
 

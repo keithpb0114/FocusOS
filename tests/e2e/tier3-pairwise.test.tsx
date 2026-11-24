@@ -263,14 +263,14 @@ async function closeSettingsAndGoHome(): Promise<void> {
       fireEvent.click(closeBtn);
     }
   }
-  if (!screen.queryByRole('button', { name: /长期大目标/ })) {
+  if (!screen.queryByRole('region', { name: '选择梳理模式' })) {
     const homeBtn = screen.queryAllByRole('button', { name: /^梳理与清单$|回到梳理与清单/i })[0];
     if (homeBtn) {
       fireEvent.click(homeBtn);
     }
   }
   await waitFor(() => {
-    expect(screen.getByRole('button', { name: /长期大目标/ })).toBeTruthy();
+    expect(screen.getByRole('region', { name: '选择梳理模式' })).toBeTruthy();
   });
 }
 

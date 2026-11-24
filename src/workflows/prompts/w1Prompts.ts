@@ -41,6 +41,7 @@ export interface W1PromptBuildInput {
   promptStage: W1PromptStage;
   qaRound: number;
   forceDraft: boolean;
+  resumeInMode?: boolean;
   history: readonly W1PromptHistoryItem[];
   userInput?: string;
   dumpContext?: string;
@@ -57,13 +58,37 @@ const QUESTION_JSON_SPEC = [
   '  "question": {',
   '    "text": "仅问 1 个清晰问题",',
   '    "quick_options": ["选项1", "选项2", "还没想好，你帮我定个默认"],',
-  '    "allow_skip_to_draft": true',
+  '    "allow_skip_to_draft": true,',
+  '    "question_kind": "clarify",',
+  '    "suggested_mode_switch": null',
   '  }',
   '}',
   '约束：',
   '1. 每轮严格只问 1 个问题，严禁并列多个问题。',
   '2. empathy_line.trim().length + question.text.trim().length 必须 <= 60 字。',
-  '3. quick_options 必须为 2–4 项，每项非空且 <= 15 字，包含贴合语境选项及兜底项（如“还没想好，你帮我定个默认”）。',
+  '3. quick_options 为 2–4 项不同选项，每项非空且 <= 15 字。clarify 可含贴合语境的兜底选项。',
+  '4. question_kind 为 clarify 或 pick_one。pick_one 的选项必须全部是具体待办事项短语。',
+  '5. suggested_mode_switch 默认为 null，只有建议用户更换模式时填写 long_term_goal 或 single_task。',
+].join('\n');
+
+const FIRST_STEP_DECISION = [
+  '先从本轮输入、用户历史、脑乱背景和选定事项扫描三个槽位：① 交付物或终点；② 现有基础或当前卡点；③ 截止、单次可用时间等现实边界。',
+  '现实边界允许缺省。用户未提及且属于自发事务时，按单次 15–30 分钟、先做最小可用版本推导，无需补问截止日。',
+  '只要能推导一个合理且 5–15 分钟能上手的第一步，首轮也应直接 0 问出确认卡。',
+  '仅当某个未知事实会让第一步走向截然不同的起步路径时，只问那个最影响起步的唯一分水岭问题。严禁重复追问用户在当前输入、历史消息或脑乱背景中已经说过的时间、材料、状态等事实。',
+].join('\n');
+
+const PICK_ONE_INSTRUCTION = [
+  '在 pick_one 帧中，将用户提到的事项提炼成 2–4 条具体待办短语，直接问“如果今天只能先卸下其中一件，你最想先碰哪一件？”。',
+  '若用户只提到 1 件事，就给出这件事的两种具体切入事项。每项最多 15 字；禁止把“没有了”“想不起来”“还有其他”“随便”之类的对话用语当待办。',
+].join('\n');
+
+const W1_ICEBREAKER_PRESCRIPTIONS = [
+  '【小而可见的成果】每一步都以具体物理动词起手，写清做到哪里就能停。完成第一步后应看得到一个小成果。按用户的卡点选择处方：',
+  '1. 空白页启动恐惧：搭丑架子或搬运现成块。正例：新建草稿，敲下 3 个临时小标题。反例：打开编辑器写完第一章。',
+  '2. 前置材料缺失：归拢 1 份必需材料即可形成进展。正例：建暂存文件夹，下载并放入 1 份必需凭证。反例：搜集全部相关材料并整理。',
+  '3. 体量庞大：用物理边界或数量封顶抽样。正例：只打开左侧抽屉，挑出 5 张废纸。反例：把全屋物品分类归档。',
+  '4. 情绪抗拒：在本地备忘录写不发出的脱敏草稿，把组织语言与发送分开。正例：打开便笺写 2 句现状说明，先保存在本地。反例：打开聊天框立即发出正式解释。',
 ].join('\n');
 
 const SKELETON_CARD_JSON_SPEC = [
@@ -81,14 +106,14 @@ const SKELETON_CARD_JSON_SPEC = [
   '}',
   '约束：',
   '1. stages 数量严格为 2–5 个宏观阶段，每个阶段仅含 temp_id、title、done_signal、recommended_first。',
-  '2. 至少 1 个阶段设置 recommended_first: true（默认推荐第 1 阶段为主攻阶段）。',
+  '2. 恰好 1 个阶段设置 recommended_first: true（默认推荐第 1 阶段为主攻阶段）。',
   '3. 严禁在 skeleton_card 或 stages 内出现 tasks 或 micro_steps 字段（不可泄露下层细节）。',
 ].join('\n');
 
 function buildActionCardJsonSpec(mode: W1Mode, targetStageId: string | null): string {
   const isLongTerm = mode === 'long_term_goal';
   const taskCountRule = isLongTerm
-    ? '1. tasks 数量建议为 2–5 个（聚焦当前主攻阶段）；仅且仅有 1 个任务设置 is_primary: true 并包含 2–5 个 micro_steps，其余任务 micro_steps 必须为空数组 []。'
+    ? '1. tasks 数量严格为 2–5 个，聚焦当前主攻阶段；恰好 1 个任务设置 is_primary: true 并包含 2–5 个 micro_steps，其余任务的 micro_steps 为空数组 []。target_stage_id 必须等于选中的阶段 ID。'
     : '1. tasks 数量严格为 1 个（眼前一件事直奔落地）；该任务设置 is_primary: true 并包含 2–5 个 micro_steps，target_stage_id 设为 null。';
 
   return [
@@ -97,7 +122,7 @@ function buildActionCardJsonSpec(mode: W1Mode, targetStageId: string | null): st
     '  "frame_type": "action_card",',
     '  "empathy_line": "",',
     '  "action_card": {',
-    `    "target_stage_id": ${targetStageId === null ? 'null' : `"${targetStageId}"`},`,
+    `    "target_stage_id": ${JSON.stringify(targetStageId)},`,
     '    "tasks": [',
     '      {',
     '        "temp_id": "t1",',
@@ -107,17 +132,21 @@ function buildActionCardJsonSpec(mode: W1Mode, targetStageId: string | null): st
     '          { "title": "具体物理动词开头的最小步骤", "est_minutes": 5 },',
     '          { "title": "下一步具体物理动词动作", "est_minutes": 8 }',
     '        ]',
-    '      }',
+    ...(isLongTerm ? [
+      '      },',
+      '      { "temp_id": "t2", "title": "后续任务标题", "is_primary": false, "micro_steps": [] }',
+    ] : ['      }']),
     '    ],',
     `    "initial_background_summary": "客观精炼的目标背景摘要（<= ${BACKGROUND_SUMMARY_MAX_LENGTH} 字）"`,
     '  }',
     '}',
     '约束：',
     taskCountRule,
-    '2. 每条 micro_step.est_minutes 建议为 5–15 的正整数（低门槛，一眼看得到终点）。',
+    '2. 每条 micro_step.est_minutes 必须为 5–15 的整数。',
     `3. initial_background_summary 非空且长度 <= ${BACKGROUND_SUMMARY_MAX_LENGTH} 字，客观记录目标、时间节点、现状与约束。`,
     '',
     BANNED_VERB_PROMPT_RULES,
+    W1_ICEBREAKER_PRESCRIPTIONS,
   ].join('\n');
 }
 
@@ -129,15 +158,16 @@ function buildStageInstruction(input: W1PromptBuildInput): string {
       if (qaRound >= 1) {
         return [
           '当前处于【模式3 · 脑子很乱先理头绪（DumpCalm 第 2 轮收敛）】。',
-          '请立即把用户刚才倒出的杂事整理为 2–4 个具体选项放进 quick_options，并温和提问“如果今天只能先卸下其中一件，你最想先碰哪一个？”。',
-          '若用户提到的事较少，可保留明确事项并补充 1 个轻兜底选项，确保选项数 2–4 且每项 <= 15 字。',
+          '这一轮必须返回 question_kind: "pick_one"。',
+          PICK_ONE_INSTRUCTION,
           QUESTION_JSON_SPEC,
         ].join('\n\n');
       }
       return [
         '当前处于【模式3 · 脑子很乱先理头绪（DumpCalm 第 1 轮）】。',
-        '若用户已经列出 2–4 件明确杂事，可直接将其作为 quick_options 引导用户选出今天最想先卸下的 1 件；若倾诉内容仍比较笼统，可轻承接后用 1 个简短问题邀请用户补全最烦的 2–3 件事。',
+        '用户首轮已说出至少 2 件具体事项时，直接按 pick_one 提炼并邀请选一件。只倾诉情绪或无法识别事项时，使用 question_kind: "clarify"，轻承接后用一个简短问题邀请说出最烦的 1–2 件事。',
         '严禁此时做长篇规划或直接拆一大堆任务。',
+        PICK_ONE_INSTRUCTION,
         QUESTION_JSON_SPEC,
       ].join('\n\n');
     }
@@ -145,7 +175,8 @@ function buildStageInstruction(input: W1PromptBuildInput): string {
     case 'pick_one': {
       return [
         '当前处于【模式3 · 选定 1 件事（PickOne）】。',
-        '请将用户倾诉内容收敛为 2–4 个可点选事项放在 quick_options，每项 <= 15 字，询问用户今天最想先卸下哪一件。',
+        '这一轮必须返回 question_kind: "pick_one"。',
+        PICK_ONE_INSTRUCTION,
         QUESTION_JSON_SPEC,
       ].join('\n\n');
     }
@@ -154,9 +185,8 @@ function buildStageInstruction(input: W1PromptBuildInput): string {
       const roundLabel = qaRound + 1;
       return [
         `当前处于【模式1 · 长期大目标阶段前问答（GoalStageQA 第 ${roundLabel}/3 问）】。`,
-        '问法策略：第 1 问优先定边界/时间感（最急迫交付物或截止节点）；第 2 问摸现状（做到哪一步、手头已有材料）；第 3 问探约束（每天可用时间或最大顾虑）。',
-        '如果当前已知信息已经足够划分 2–5 个宏观阶段，也可以直接输出 skeleton_card；否则输出 1 个 question 帧。',
-        '严禁重复追问用户在历史倾诉/对话中已经说过的信息。',
+        FIRST_STEP_DECISION,
+        '若事项明显只是可一次完成的单件杂事，可用 question 建议切换至 single_task，由用户自行决定。',
         `【可返回帧 1（继续单问）】\n${QUESTION_JSON_SPEC}`,
         `【可返回帧 2（信息已足，直接出骨架卡）】\n${SKELETON_CARD_JSON_SPEC}`,
       ].join('\n\n');
@@ -186,7 +216,7 @@ function buildStageInstruction(input: W1PromptBuildInput): string {
     case 'action_detail_qa': {
       return [
         '当前处于【模式1 · 确认骨架后补充问答（ActionDetailQA，严格 0–1 问）】。',
-        '如果前文与已选主攻阶段已经具备足够的上手信息，请【直接 0 问】输出 action_card；仅在明显缺乏关键上手前提（如是否有现成模板/素材）时轻问 1 题（question）。',
+        FIRST_STEP_DECISION,
         `【优先返回（0 问直出行动卡）】\n${buildActionCardJsonSpec(mode, input.skeletonContext?.selected_stage_temp_id ?? null)}`,
         `【可选返回（仅明显缺前提时问 1 题）】\n${QUESTION_JSON_SPEC}`,
       ].join('\n\n');
@@ -195,10 +225,9 @@ function buildStageInstruction(input: W1PromptBuildInput): string {
     case 'task_quick_qa': {
       const roundLabel = qaRound + 1;
       return [
-        `当前处于【模式2 · 眼前一件事快问（TaskQuickQA 第 ${roundLabel}/3 问）】。`,
-        '跳过阶段骨架，重点问清“做到什么程度算完”与“现在卡在哪个小环节”。',
-        '如果已知信息足够拆出 1 个任务与 2–5 个最小步骤，可直接输出 action_card；否则输出 1 个 question 帧。',
-        '严禁重复追问用户在历史倾诉/对话中已经提到过的背景。',
+        `当前处于【模式2 · 眼前一件事快问（TaskQuickQA 第 ${roundLabel}/2 问）】。`,
+        FIRST_STEP_DECISION,
+        '若事项明显需要多个长期阶段，可用 question 建议切换至 long_term_goal，由用户自行决定。',
         `【可返回帧 1（继续单问）】\n${QUESTION_JSON_SPEC}`,
         `【可返回帧 2（信息已足，直出行动卡）】\n${buildActionCardJsonSpec('single_task', null)}`,
       ].join('\n\n');
@@ -286,7 +315,9 @@ export function buildW1PromptMessages(input: W1PromptBuildInput): ChatMessage[] 
     }
   }
 
-  if (input.userInput && input.userInput.trim().length > 0) {
+  if (input.resumeInMode) {
+    messages.push({ role: 'user', content: '请沿用上面的用户信息，按现在选择的模式继续。' });
+  } else if (input.userInput && input.userInput.trim().length > 0) {
     const lastTurn = input.history[input.history.length - 1];
     const trimmedInput = input.userInput.trim();
     if (!lastTurn || lastTurn.role !== 'user' || lastTurn.content.trim() !== trimmedInput) {

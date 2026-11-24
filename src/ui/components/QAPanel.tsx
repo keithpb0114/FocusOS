@@ -22,9 +22,11 @@ export function QAPanel({ onOpenSettings }: QAPanelProps) {
     escapeToDraft,
     selectDumpItem,
     switchDumpTargetMode,
+    switchW1Mode,
     proceedAfterDumpPick,
     cancelActiveRequest,
     retryPendingW1Action,
+    openDisclosureModal,
   } = useAppStore(
     useShallow((s) => ({
       w1Session: s.w1Session,
@@ -39,9 +41,11 @@ export function QAPanel({ onOpenSettings }: QAPanelProps) {
       escapeToDraft: s.escapeToDraft,
       selectDumpItem: s.selectDumpItem,
       switchDumpTargetMode: s.switchDumpTargetMode,
+      switchW1Mode: s.switchW1Mode,
       proceedAfterDumpPick: s.proceedAfterDumpPick,
       cancelActiveRequest: s.cancelActiveRequest,
       retryPendingW1Action: s.retryPendingW1Action,
+      openDisclosureModal: s.openDisclosureModal,
     })),
   );
 
@@ -52,6 +56,10 @@ export function QAPanel({ onOpenSettings }: QAPanelProps) {
     w1Session.pickedItem !== null &&
     w1Session.currentQuestion === null &&
     (w1Session.stage === 'goal_stage_qa' || w1Session.stage === 'task_quick_qa');
+  const otherMode = w1Session.stage === 'goal_stage_qa' ? 'single_task'
+    : w1Session.stage === 'task_quick_qa' ? 'long_term_goal' : null;
+  const isSwitchSuggested = otherMode !== null &&
+    w1Session.currentQuestion?.suggested_mode_switch === otherMode;
 
   const dumpChoices =
     w1Session.dumpItems.length > 0
@@ -135,6 +143,22 @@ export function QAPanel({ onOpenSettings }: QAPanelProps) {
         </div>
       </div>
 
+      {otherMode && !isPostPickReady && (
+        <div className={`flex flex-wrap items-center gap-2 text-xs ${
+          isSwitchSuggested ? `${CALM_SURFACE_CLASSES.gentleNotice} p-3` : 'justify-end'
+        }`}>
+          {isSwitchSuggested && <p>这件事可以按「{W1_MODE_META[otherMode].title}」继续梳理。</p>}
+          <button
+            type="button"
+            disabled={w1Loading}
+            onClick={() => void switchW1Mode(otherMode)}
+            className="rounded-lg px-2.5 py-1.5 text-[#355A48] underline underline-offset-2 hover:bg-[#EBF3EE] disabled:opacity-60"
+          >
+            切换到{W1_MODE_META[otherMode].title}
+          </button>
+        </div>
+      )}
+
       {/* 温和错误提示（保留用户输入） */}
       {w1Error && (
         <div role="alert" className={`${CALM_SURFACE_CLASSES.gentleNotice} p-4 text-sm`}>
@@ -156,9 +180,7 @@ export function QAPanel({ onOpenSettings }: QAPanelProps) {
             {w1Error.code === 'DISCLOSURE_REQUIRED' && pendingW1Action && (
               <button
                 type="button"
-                onClick={() => {
-                  void retryPendingW1Action();
-                }}
+                onClick={openDisclosureModal}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F7A65] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#416755]"
               >
                 <span>查看联网说明</span>

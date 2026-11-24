@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronUp, RotateCcw, Sparkles } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Clock, RotateCcw, Sparkles } from 'lucide-react';
 import { formatElapsedClock } from '../../domain';
 import { useAppStore } from '../store/FocusStoreContext';
 import { CALM_SURFACE_CLASSES } from '../theme/tokens';
@@ -9,7 +9,7 @@ export function AchievementBar() {
   const undoStepCompletion = useAppStore((s) => s.undoStepCompletion);
   const [expanded, setExpanded] = useState(false);
 
-  const { completedStepCount, totalMinutes, completedSteps } = todayAchievement;
+  const { completedStepCount, totalMinutes, completedSteps, carriedSteps } = todayAchievement;
 
   return (
     <section
@@ -50,7 +50,7 @@ export function AchievementBar() {
 
       {expanded && (
         <div className="mt-4 border-t border-[#E7E5E0] pt-3">
-          {completedSteps.length === 0 ? (
+          {completedSteps.length === 0 && carriedSteps.length === 0 ? (
             <p className="text-xs text-slate-500">
               今天还没有划掉的步骤，挑一件最轻的小事试试看。
             </p>
@@ -85,6 +85,17 @@ export function AchievementBar() {
                     <RotateCcw className="h-3 w-3" aria-hidden="true" />
                     <span>撤销完成</span>
                   </button>
+                </li>
+              ))}
+              {carriedSteps.map((item) => (
+                <li key={item.stepId} className="flex items-start gap-2.5 rounded-xl bg-[#FAF9F6] px-3.5 py-2.5 text-sm">
+                  <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#4F7A65]" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-800">{item.stepTitle}</p>
+                    <p className="text-xs text-slate-500">
+                      {item.taskTitle} · 拆细前今日投入 {formatElapsedClock(item.todaySeconds)}
+                    </p>
+                  </div>
                 </li>
               ))}
             </ul>

@@ -44,15 +44,14 @@ describe('ActionCardView', () => {
     });
     expect(screen.getByRole('button', { name: '确认保存计划' })).toBeEnabled();
 
-    // 防删空：仅剩 1 个任务时删除任务被拦截；删到仅剩 1 个步骤时再删被拦截
+    // 眼前一件事始终保留 1 个任务和至少 2 个步骤。
+    expect(screen.queryByRole('button', { name: '新增任务' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '删除任务 1' }));
     expect(screen.getByRole('alert').textContent).toContain('至少需要保留 1 个任务');
 
     fireEvent.click(screen.getByRole('button', { name: '删除任务 1 步骤 2' }));
-    expect(store.getState().actionDraft?.tasks[0].micro_steps).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: '删除任务 1 步骤 1' }));
-    expect(store.getState().actionDraft?.tasks[0].micro_steps).toHaveLength(1);
-    expect(screen.getByRole('alert').textContent).toContain('至少需要保留 1 个最小步骤');
+    expect(store.getState().actionDraft?.tasks[0].micro_steps).toHaveLength(2);
+    expect(screen.getByRole('alert').textContent).toContain('至少需要保留 2 个最小步骤');
 
     // 虽有抽象动词温和提示，仍可成功确认保存落库
     fireEvent.click(screen.getByRole('button', { name: '确认保存计划' }));

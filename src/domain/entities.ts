@@ -7,6 +7,9 @@ import type {
   TaskStatus,
 } from './enums';
 
+/** 当前应用展示版本号（单一事实源，随版本演进同步更新并渲染于前端顶栏） */
+export const APP_VERSION = 'v0.2' as const;
+
 /** 初始与演化「目标背景摘要」字符上限 */
 export const BACKGROUND_SUMMARY_MAX_LENGTH = 300;
 
@@ -77,6 +80,8 @@ export interface StepSession {
   ended_at: string | null;
   duration_seconds: number;
   session_date: string;
+  /** 通过再拆细迁移的既有投入，接棒步骤未完成时也计入当日时长。 */
+  carried_from_split?: true;
 }
 
 export type AppSettingKey = 'api_key' | 'disclosure_accepted' | 'disclosure_accepted_at';

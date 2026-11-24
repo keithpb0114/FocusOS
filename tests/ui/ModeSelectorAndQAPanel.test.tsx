@@ -14,6 +14,24 @@ import {
 } from './helpers/renderWithStore';
 
 describe('ModeSelector & QAPanel', () => {
+  it('can reopen disclosure after clearing an unshared escape draft without sending it', async () => {
+    const { store, callCount } = await createSeededTestStore({ apiKey: 'sk-qa' });
+    store.getState().startW1Mode('single_task');
+    render(<App store={store} />);
+
+    const input = screen.getByLabelText('写下此刻的想法');
+    fireEvent.change(input, { target: { value: '不再分享的事' } });
+    fireEvent.click(screen.getByRole('button', { name: '不用问了，先出草案' }));
+    fireEvent.click(await screen.findByRole('button', { name: '暂不使用' }));
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: '查看联网说明' }));
+    fireEvent.click(screen.getByRole('button', { name: '同意并继续' }));
+
+    expect(await screen.findByText('可以先写一两句当下的想法，再开始梳理。')).toBeInTheDocument();
+    expect(input).toHaveValue('');
+    expect(callCount()).toBe(0);
+  });
+
   it('UI-W1-01: renders all three explicit mode buttons and enters selected W1 mode', async () => {
     const { store } = await createSeededTestStore();
     renderWithStore(<ModeSelector />, store);
@@ -26,6 +44,60 @@ describe('ModeSelector & QAPanel', () => {
     expect(store.getState().activeView).toBe('w1');
     expect(store.getState().w1Session.mode).toBe('brain_dump');
     expect(store.getState().w1Session.stage).toBe('dump_calm');
+  });
+
+  it('switches from single-task Q&A with a visible recommendation and keeps unfinished text', async () => {
+    const frame = makeQuestionPayload('从哪部分开头更顺手？', ['先列目录', '先挑范例']);
+    const { store, callCount } = await createSeededTestStore({
+      apiKey: 'sk-mode-switch',
+      disclosureAccepted: true,
+      handlers: [() => wrapDeepSeekFrame({
+        ...frame,
+        question: { ...frame.question, suggested_mode_switch: 'long_term_goal' },
+      })],
+    });
+    store.getState().startW1Mode('single_task');
+    renderWithStore(<QAPanel onOpenSettings={vi.fn()} />, store);
+
+    fireEvent.change(screen.getByLabelText('写下此刻的想法'), { target: { value: '做一份作品集' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText('这件事可以按「长期大目标」继续梳理。');
+    const conversation = store.getState().w1Session.messages;
+    fireEvent.change(screen.getByLabelText('或者用自己的话回答'), {
+      target: { value: '先做最近两个项目的页面' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '切换到长期大目标' }));
+
+    expect(store.getState().w1Session.stage).toBe('goal_stage_qa');
+    expect(store.getState().w1Session.messages).toEqual(conversation);
+    expect(screen.getByLabelText('写下此刻的想法')).toHaveValue('先做最近两个项目的页面');
+    expect(callCount()).toBe(1);
+  });
+
+  it('switches from goal Q&A and resumes with the original context when the editor is empty', async () => {
+    const prompts: unknown[] = [];
+    const { store } = await createSeededTestStore({
+      apiKey: 'sk-mode-switch',
+      disclosureAccepted: true,
+      handlers: [
+        () => wrapDeepSeekFrame(makeQuestionPayload('表格模板已经有了吗？', ['有模板', '用空白表'])),
+        (_url, body) => {
+          prompts.push(body);
+          return wrapDeepSeekFrame(makeActionPayload(null, '填好汇总表'));
+        },
+      ],
+    });
+    store.getState().startW1Mode('long_term_goal');
+    render(<App store={store} />);
+
+    fireEvent.change(screen.getByLabelText('写下此刻的想法'), { target: { value: '整理店里当月的库存汇总表' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText('表格模板已经有了吗？');
+    fireEvent.click(screen.getByRole('button', { name: '切换到眼前一件事' }));
+
+    await screen.findByRole('heading', { name: '当前行动确认卡' });
+    expect(store.getState().w1Session.mode).toBe('single_task');
+    expect(JSON.stringify(prompts)).toContain('整理店里当月的库存汇总表');
   });
 
   it('UI-W1-02 & UI-W1-03: renders empathy line, single question, 2-4 options, and keeps escape button always available on round 1', async () => {

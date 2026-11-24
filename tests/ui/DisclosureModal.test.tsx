@@ -40,6 +40,7 @@ describe('DisclosureModal', () => {
     expect(dialog.textContent).toContain('用户输入');
     expect(dialog.textContent).toContain('目标背景摘要');
     expect(dialog.textContent).toContain('当前节点上下文');
+    expect(dialog.textContent).toContain('同级事项的进度');
     expect(dialog.textContent).not.toMatch(/加密保护|加密存储/);
 
     // 点击「暂不使用」：关闭弹窗，0 请求，输入仍保留在输入框中

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, Clock, ListTodo, Settings, Sparkles } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { APP_VERSION } from '../domain';
 import type { FocusStoreApi } from '../orchestrator';
 import { AchievementBar } from './components/AchievementBar';
 import { ActionCardView } from './components/ActionCardView';
@@ -13,6 +14,7 @@ import { QAPanel } from './components/QAPanel';
 import { SettingsModal } from './components/SettingsModal';
 import { SkeletonCardView } from './components/SkeletonCardView';
 import { TodayScheduleView } from './components/TodayScheduleView';
+import { W2SplitModal } from './components/W2SplitModal';
 import { FocusStoreProvider, useAppStore } from './store/FocusStoreContext';
 import { CALM_SURFACE_CLASSES } from './theme/tokens';
 
@@ -30,6 +32,7 @@ function AppShell() {
     skeletonDraft,
     actionDraft,
     activeTimer,
+    isDisclosureModalOpen,
     hydrate,
     setActiveView,
   } = useAppStore(
@@ -42,6 +45,7 @@ function AppShell() {
       skeletonDraft: s.skeletonDraft,
       actionDraft: s.actionDraft,
       activeTimer: s.activeTimer,
+      isDisclosureModalOpen: s.isDisclosureModalOpen,
       hydrate: s.hydrate,
       setActiveView: s.setActiveView,
     })),
@@ -80,7 +84,15 @@ function AppShell() {
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </div>
             <div>
-              <h1 className="text-base font-medium tracking-tight text-slate-800">FocusOS</h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-base font-medium tracking-tight text-slate-800">FocusOS</h1>
+                <span
+                  aria-label="当前版本"
+                  className="rounded-md bg-[#EBF3EE] px-1.5 py-0.5 text-[10px] font-medium text-[#355A48]"
+                >
+                  {APP_VERSION}
+                </span>
+              </div>
               <p className="text-[11px] text-slate-500">温和梳理 · 迈出第一步</p>
             </div>
           </div>
@@ -193,6 +205,10 @@ function AppShell() {
       </main>
 
       {/* 全局弹窗 */}
+      <W2SplitModal
+        suspended={settingsVisible || isDisclosurePreviewOpen || isDisclosureModalOpen}
+        onOpenSettings={handleOpenSettings}
+      />
       <SettingsModal
         isOpen={settingsVisible}
         onClose={handleCloseSettings}

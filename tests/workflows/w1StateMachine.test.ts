@@ -220,18 +220,17 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
     expect(calls[4].messages[0].content).toContain('希望把实验和写作拆成两个独立阶段');
   });
 
-  it('Mode 2 (single_task) 跳过骨架卡并严格 3 问封顶直出 ActionCard', async () => {
+  it('Mode 2 (single_task) 跳过骨架卡并严格 2 问封顶直出 ActionCard', async () => {
     const { deps } = createSequenceDeps([
       questionFrame('发给谁？'),
       questionFrame('缺什么资料？'),
-      questionFrame('做到什么程度算完？'),
       actionFrame(null, false),
     ]);
 
     let session = W1Engine.createInitialSession('single_task');
     expect(session.stage).toBe('task_quick_qa');
 
-    for (const input of ['发进度同步邮件', '给团队', '不缺资料']) {
+    for (const input of ['发进度同步邮件', '给团队']) {
       const res = await runW1Turn(deps, session, { type: 'submit_user_turn', input });
       expect(res.ok).toBe(true);
       if (res.ok) session = res.nextSession;
@@ -343,7 +342,7 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
 
     // 达上限后模型违规再吐 question -> 静默修复为 action_card
     const { deps: capRepairDeps, calls: capRepairCalls } = createSequenceDeps([
-      questionFrame('违规第4问？'),
+      questionFrame('违规第3问？'),
       actionFrame(null, false),
     ]);
     const cappedSession = {
@@ -377,11 +376,11 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
     expect(errRes.nextSession.lastUserInput).toBe(draftInput);
   });
 
-  it('ActionDetailQA 支持 0 问直出 ActionCard 与中途逃生，且强制锁定主攻阶段与 single_task target_stage_id=null', async () => {
-    // 1. long_term_goal 改选 s2 后 0 问直出，即使模型错返 s1/hallucinated 也强制锁定为 s2
-    const { deps: goalDeps } = createSequenceDeps([
+  it('ActionDetailQA 支持 0 问直出与逃生，阶段 ID 错配均触发修复', async () => {
+    const { deps: goalDeps, calls } = createSequenceDeps([
       skeletonFrame('学透 TypeScript 类型体操'),
       actionFrame('s1', true), // 模型错返旧阶段 s1
+      actionFrame('s2', true),
     ]);
 
     let goalSession = W1Engine.createInitialSession('long_term_goal');
@@ -405,6 +404,8 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
     expect(zeroQaRes.ok).toBe(true);
     if (!zeroQaRes.ok) return;
     expect(zeroQaRes.frame.frame_type).toBe('action_card');
+    expect(zeroQaRes.repaired).toBe(true);
+    expect(calls[2].messages.at(-1)?.content).toContain('action_card.target_stage_id 必须为 "s2"');
     if (zeroQaRes.frame.frame_type === 'action_card') {
       expect(zeroQaRes.frame.action_card.target_stage_id).toBe('s2');
     }
@@ -412,15 +413,15 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
     expect(zeroQaRes.nextSession.stage).toBe('action_card');
 
     // 2. ActionDetailQA 逃生直出草案
-    const { deps: escapeDeps } = createSequenceDeps([actionFrame('wrong_stage', true)]);
+    const { deps: escapeDeps } = createSequenceDeps([actionFrame('wrong_stage', true), actionFrame('s2', true)]);
     const escapeRes = await runW1Turn(escapeDeps, goalSession, { type: 'escape_to_draft' });
     expect(escapeRes.ok).toBe(true);
     if (escapeRes.ok && escapeRes.frame.frame_type === 'action_card') {
       expect(escapeRes.frame.action_card.target_stage_id).toBe('s2');
+      expect(escapeRes.repaired).toBe(true);
     }
 
-    // 3. single_task 模型幻觉返回非空 target_stage_id 时，强制归一为 null
-    const { deps: singleDeps } = createSequenceDeps([actionFrame('hallucinated_s1', false)]);
+    const { deps: singleDeps } = createSequenceDeps([actionFrame('hallucinated_s1', false), actionFrame(null, false)]);
     const singleSession = W1Engine.createInitialSession('single_task');
     const singleRes = await runW1Turn(singleDeps, singleSession, {
       type: 'escape_to_draft',
@@ -429,6 +430,7 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
     expect(singleRes.ok).toBe(true);
     if (singleRes.ok && singleRes.frame.frame_type === 'action_card') {
       expect(singleRes.frame.action_card.target_stage_id).toBeNull();
+      expect(singleRes.repaired).toBe(true);
     }
     expect(singleRes.nextSession.actionDraft?.target_stage_id).toBeNull();
   });
@@ -494,8 +496,9 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
   });
 
   it('Mode 3 (brain_dump) 第 1 轮已收敛出 2–4 件具体待选杂事的 PickOne 提问直接切入 pick_one', async () => {
+    const pick = questionFrame('现在要不要挑一项？', ['回复导师消息', '收拾桌面', '交电费']);
     const { deps } = createSequenceDeps([
-      questionFrame('这几件里你现在最想先卸下哪一件？', ['回复导师消息', '收拾桌面', '交电费']),
+      { ...pick, question: { ...pick.question, question_kind: 'pick_one' } },
       actionFrame(null, false),
     ]);
 
@@ -523,5 +526,68 @@ describe('W1 三模式纯 TS 状态机与容错边界', () => {
     expect(r2.ok).toBe(true);
     if (!r2.ok) return;
     expect(r2.frame.frame_type).toBe('action_card');
+  });
+
+  it.each([
+    ['single_task', '周五交季度复盘 PPT，已有上季度数据，对着空白页没想好怎么写', actionFrame(null, false)],
+    ['long_term_goal', '半年内上线个人作品集，有三个旧项目可展示', skeletonFrame()],
+  ] as const)('高信息量输入首轮直出 %s 草案', async (mode, input, frame) => {
+    const { deps, calls } = createSequenceDeps([frame]);
+    const result = await runW1Turn(deps, W1Engine.createInitialSession(mode), { type: 'submit_user_turn', input });
+    expect(result).toMatchObject({ ok: true, nextSession: { qaRound: 0, stage: frame.frame_type } });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].messages[0].content).toContain('首轮也应直接 0 问出确认卡');
+  });
+
+  it('脑乱第二轮拒绝泛问选项，转场后拒绝重复询问用户给过的期限', async () => {
+    const pick = questionFrame('现在想先做哪一件？', ['交材料', '给家里回电话']);
+    const { deps, calls } = createSequenceDeps([
+      questionFrame('还有哪些事压在心上？', ['交材料', '想一想']),
+      questionFrame('还有别的事吗？', ['没有了', '想不起来']),
+      { ...pick, question: { ...pick.question, question_kind: 'pick_one' } },
+      questionFrame('材料什么时候交？', ['周五', '还没确定']),
+      actionFrame(null, false),
+    ]);
+    const first = await runW1Turn(deps, W1Engine.createInitialSession('brain_dump'), {
+      type: 'submit_user_turn', input: '周五交材料，脑子里还有别的事',
+    });
+    expect(first.nextSession.stage).toBe('dump_calm');
+    expect(first.nextSession.dumpItems).toEqual([]);
+    const picked = await runW1Turn(deps, first.nextSession, {
+      type: 'submit_user_turn', input: '还要给家里回电话',
+    });
+    expect(picked).toMatchObject({ ok: true, repaired: true, nextSession: { stage: 'pick_one' } });
+    expect(picked.nextSession.dumpItems).toEqual(['交材料', '给家里回电话']);
+    const final = await runW1Turn(deps, W1Engine.selectDumpItem(picked.nextSession, '交材料'), { type: 'resume_in_mode' });
+    expect(final).toMatchObject({ ok: true, repaired: true, nextSession: { stage: 'action_card', qaRound: 0 } });
+    expect(calls[3].messages[0].content).toContain('周五交材料');
+    expect(calls[4].messages.at(-1)?.content).toContain('用户已经明确交代');
+  });
+
+  it('模式互切保留历史、脑乱上下文、选定事项及未发送的输入', async () => {
+    const original = {
+      ...W1Engine.createInitialSession('single_task'),
+      qaRound: 2,
+      lastUserInput: '途中补充的信息',
+      dumpContext: '希望每晚做一点',
+      pickedItem: '组织兴趣小组',
+      messages: [{ role: 'user', stage: 'task_quick_qa', content: '想长期组织兴趣小组' }] as const,
+    };
+    const session = { ...original, messages: [...original.messages] };
+    const switched = W1Engine.switchModeWithContext(session, 'long_term_goal');
+    expect(switched).toMatchObject({
+      mode: 'long_term_goal', stage: 'goal_stage_qa', qaRound: 0,
+      dumpContext: original.dumpContext, pickedItem: original.pickedItem, lastUserInput: original.lastUserInput,
+    });
+    expect(switched.messages).toBe(session.messages);
+    expect(W1Engine.switchModeWithContext(switched, 'long_term_goal')).toBe(switched);
+    const { deps, calls } = createSequenceDeps([skeletonFrame('组织兴趣小组')]);
+    const result = await runW1Turn(deps, switched, { type: 'resume_in_mode' });
+    expect(result.nextSession.stage).toBe('skeleton_card');
+    expect(calls[0].messages[1].content).toBe(original.messages[0].content);
+    expect(result.nextSession.messages.filter((message) => message.role === 'user')).toEqual(session.messages);
+    const back = W1Engine.switchModeWithContext(result.nextSession, 'single_task');
+    expect(back).toMatchObject({ stage: 'task_quick_qa', qaRound: 0, skeletonDraft: null });
+    expect(back.messages).toBe(result.nextSession.messages);
   });
 });

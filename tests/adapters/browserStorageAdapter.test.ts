@@ -16,6 +16,7 @@ import type {
   StepSession,
   Task,
 } from '../../src/domain';
+import { computeTodayAchievement } from '../../src/orchestrator/timerService';
 
 function createMapStorage(initial?: Record<string, string>): {
   storage: StorageLike;
@@ -280,6 +281,167 @@ describe('adapters/storage/BrowserStorageAdapter & SqliteStorageAdapter', () => 
     expect(tree.looseTasks[0]?.task.background_summary).toBe('眼前一件事背景摘要');
   });
 
+  it('W2 原位替换与多次拆细保留所有流水，完成和撤销时不重复计算', async () => {
+    const adapter = new BrowserStorageAdapter();
+    const source = { ...makeStep('source', 'task', 4), status: 'paused' as const, elapsed_seconds: 180 };
+    await adapter.commitActionPlan({
+      goal: makeGoal('goal'),
+      stages: [makeStage('stage', 'goal')],
+      tasks: [makeTask('task', 'goal', 'stage')],
+      microSteps: [makeStep('before', 'task', 3), source, makeStep('after', 'task', 5)],
+    });
+    const rows = [
+      { ...makeSession('morning', source.id), duration_seconds: 60 },
+      { ...makeSession('afternoon', source.id), duration_seconds: 120 },
+    ];
+    for (const row of rows) {
+      await adapter.appendStepSession(row);
+    }
+
+    const firstSplit = await adapter.replaceMicroStepWithSplit({
+      sourceStepId: source.id,
+      expectedSourceTitle: source.title,
+      replacementSteps: ['a', 'b', 'c'].map((id) => makeStep(id, 'task')),
+      backgroundPatch: {
+        goalId: 'goal', mergedSummary: '周五补材料', expectedSummary: '初始背景摘要',
+      },
+    });
+    expect(firstSplit.reparentedSessionIds).toEqual(['morning', 'afternoon']);
+    expect(firstSplit.updatedGoal?.background_summary).toBe('周五补材料');
+    expect(firstSplit.insertedSteps.map(({ elapsed_seconds, stuck_count }) => [elapsed_seconds, stuck_count]))
+      .toEqual([[0, 1], [0, 1], [0, 1]]);
+    const tree = await adapter.getGoalTree();
+    expect(tree.goals[0].stages[0].tasks[0].microSteps.map(({ id, sort_order }) => [id, sort_order]))
+      .toEqual([['before', 3], ['a', 4], ['b', 5], ['c', 6], ['after', 7]]);
+    expect(await adapter.listStepSessions()).toEqual(rows.map((row) => ({
+      ...row, micro_step_id: 'a', carried_from_split: true,
+    })));
+    expect(computeTodayAchievement('2026-11-21', tree, await adapter.listStepSessions())).toMatchObject({
+      totalSeconds: 180, totalMinutes: 3, completedStepCount: 0,
+      carriedSteps: [{ stepId: 'a', todaySeconds: 180 }],
+    });
+
+    const secondSplit = await adapter.replaceMicroStepWithSplit({
+      sourceStepId: 'a', replacementSteps: ['d', 'e'].map((id) => makeStep(id, 'task')),
+    });
+    expect(secondSplit.insertedSteps.map(({ stuck_count }) => stuck_count)).toEqual([2, 2]);
+    expect(await adapter.listStepSessions()).toEqual(rows.map((row) => ({
+      ...row, micro_step_id: 'd', carried_from_split: true,
+    })));
+    await adapter.appendStepSession({ ...makeSession('fresh', 'd'), duration_seconds: 60 });
+    const totals = async () => computeTodayAchievement(
+      '2026-11-21', await adapter.getGoalTree(), await adapter.listStepSessions(),
+    );
+    expect(await totals()).toMatchObject({ completedStepCount: 0, totalSeconds: 180 });
+    await adapter.updateMicroStep('d', {
+      status: 'completed', completed_at: '2026-11-21T09:05:00.000Z',
+    });
+    expect(await totals()).toMatchObject({
+      completedStepCount: 1, totalSeconds: 240, carriedSteps: [],
+      completedSteps: [{ stepId: 'd', todaySeconds: 240 }],
+    });
+    await adapter.updateMicroStep('d', { status: 'todo', completed_at: null });
+    expect(await totals()).toMatchObject({
+      completedStepCount: 0, totalSeconds: 180,
+      carriedSteps: [{ stepId: 'd', todaySeconds: 180 }],
+    });
+  });
+
+  it('W2 写入失败时不移走原步骤或流水，摘要有并发改动时可以保留最新摘要再确认', async () => {
+    const { storage, rawMap } = createMapStorage();
+    const adapter = new BrowserStorageAdapter({ storage });
+    const otherTab = new BrowserStorageAdapter({ storage });
+    const originalTask = makeTask('task', null, null);
+    await adapter.commitActionPlan({ tasks: [originalTask], microSteps: [makeStep('source', 'task')] });
+    await adapter.appendStepSession(makeSession('ledger', 'source'));
+    const payload = {
+      sourceStepId: 'source',
+      replacementSteps: ['a', 'b'].map((id) => makeStep(id, 'task')),
+      backgroundPatch: {
+        taskId: 'task', mergedSummary: '新增约束', expectedSummary: originalTask.background_summary,
+      },
+    };
+
+    const saved = rawMap.get(ENTITIES_STORAGE_KEY);
+    vi.spyOn(storage, 'setItem').mockImplementationOnce(() => { throw new Error('QuotaExceededError'); });
+    await expect(adapter.replaceMicroStepWithSplit(payload)).rejects.toThrow('QuotaExceededError');
+    expect(rawMap.get(ENTITIES_STORAGE_KEY)).toBe(saved);
+    await otherTab.updateTask('task', { background_summary: '另一页面修改的摘要' });
+    const changed = rawMap.get(ENTITIES_STORAGE_KEY);
+    await expect(adapter.replaceMicroStepWithSplit(payload)).rejects.toThrow('背景摘要已有新改动');
+    expect(rawMap.get(ENTITIES_STORAGE_KEY)).toBe(changed);
+    await adapter.replaceMicroStepWithSplit({ ...payload, backgroundPatch: null });
+    expect((await adapter.getGoalTree()).looseTasks[0].task.background_summary).toBe('另一页面修改的摘要');
+    await expect(adapter.replaceMicroStepWithSplit(payload)).rejects.toMatchObject({
+      code: 'ENTITY_NOT_FOUND_OR_CLEARED',
+    });
+  });
+
+  it('W2 精确展开待拆任务或没有步骤的活动任务，并拦住同一任务并发重复展开', async () => {
+    const { storage } = createMapStorage();
+    const a = new BrowserStorageAdapter({ storage });
+    const b = new BrowserStorageAdapter({ storage });
+    const pending = { ...makeTask('pending', null, null), status: 'pending_split' as const };
+    const empty = makeTask('empty', null, null, 1);
+    const existing = makeTask('existing', null, null, 2);
+    const existingStep = { ...makeStep('completed', existing.id), status: 'completed' as const };
+    await a.commitActionPlan({ tasks: [pending, empty, existing], microSteps: [existingStep] });
+    const expand = (target: Task, tag: string) => ({
+      targetType: 'task' as const,
+      taskId: target.id,
+      expectedTargetTitle: target.title,
+      newTasks: [],
+      newMicroSteps: [makeStep(`${tag}-1`, target.id), makeStep(`${tag}-2`, target.id)],
+    });
+    const results = await Promise.allSettled([
+      a.commitLocalExpansion(expand(pending, 'primary')), b.commitLocalExpansion(expand(pending, 'duplicate')),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected']);
+    await b.commitLocalExpansion(expand(empty, 'empty'));
+    expect((await a.getGoalTree()).looseTasks).toEqual([
+      { task: { ...pending, status: 'active' }, microSteps: [
+        makeStep('primary-1', pending.id, 0), makeStep('primary-2', pending.id, 1),
+      ] },
+      { task: empty, microSteps: [makeStep('empty-1', empty.id, 0), makeStep('empty-2', empty.id, 1)] },
+      { task: existing, microSteps: [existingStep] },
+    ]);
+  });
+
+  it('W2 展开阶段校验目标归属和新标识，通过后仅写入选定阶段的子树', async () => {
+    const { storage, rawMap } = createMapStorage();
+    const adapter = new BrowserStorageAdapter({ storage });
+    const stage = { ...makeStage('stage', 'goal'), status: 'unexpanded' as const };
+    const sibling = makeStage('sibling', 'goal', 1);
+    const otherTask = makeTask('other', 'goal', sibling.id);
+    await adapter.commitActionPlan({
+      goal: makeGoal('goal'), stages: [stage, sibling], tasks: [otherTask], microSteps: [],
+    });
+    const payload = {
+      targetType: 'stage' as const,
+      stageId: stage.id,
+      newTasks: [makeTask('first', 'goal', stage.id), makeTask('later', 'goal', stage.id, 1)],
+      newMicroSteps: [makeStep('first-1', 'first'), makeStep('first-2', 'first', 1)],
+    };
+    const saved = rawMap.get(ENTITIES_STORAGE_KEY);
+    await expect(adapter.commitLocalExpansion({
+      ...payload, newTasks: [payload.newTasks[0], makeTask('wrong', 'goal', sibling.id)],
+    })).rejects.toThrow('属于本阶段');
+    await expect(adapter.commitLocalExpansion({
+      ...payload, newMicroSteps: [payload.newMicroSteps[0], payload.newMicroSteps[0]],
+    })).rejects.toThrow('标识重复');
+    expect(rawMap.get(ENTITIES_STORAGE_KEY)).toBe(saved);
+    const result = await adapter.commitLocalExpansion(payload);
+    expect(result.updatedStage).toEqual({ ...stage, status: 'active' });
+    const stages = (await adapter.getGoalTree()).goals[0].stages;
+    expect(stages[0]).toEqual({
+      stage: result.updatedStage, tasks: [
+        { task: payload.newTasks[0], microSteps: payload.newMicroSteps },
+        { task: { ...payload.newTasks[1], status: 'pending_split' }, microSteps: [] },
+      ],
+    });
+    expect(stages[1]).toEqual({ stage: sibling, tasks: [{ task: otherTask, microSteps: [] }] });
+  });
+
   it('commitActionPlan 遇到非法外键或 QuotaExceededError 时全量回滚且无部分写入', async () => {
     const { storage, rawMap } = createMapStorage();
     const adapter = new BrowserStorageAdapter({ storage });
@@ -445,16 +607,28 @@ describe('adapters/storage/BrowserStorageAdapter & SqliteStorageAdapter', () => 
       () => sqlite.listGoals(),
       () => sqlite.getGoalTree(),
       () => sqlite.upsertGoal(goal),
+      () => sqlite.updateGoal(goal.id, { title: 'new' }),
       () => sqlite.deleteGoal('g1'),
       () => sqlite.upsertStage(stage),
+      () => sqlite.updateStage(stage.id, { title: 'new' }),
       () => sqlite.deleteStage('s1'),
       () => sqlite.upsertTask(task),
+      () => sqlite.updateTask(task.id, { title: 'new' }),
       () => sqlite.deleteTask('t1'),
       () => sqlite.upsertMicroStep(step),
+      () => sqlite.insertMicroStep(step),
+      () => sqlite.updateMicroStep(step.id, { title: 'new' }),
       () => sqlite.deleteMicroStep('ms1'),
       () => sqlite.commitActionPlan({ tasks: [task], microSteps: [step] }),
+      () => sqlite.beginTimerSegment(step.id, { id: 'segment', startedAtMs: 0 }),
+      () => sqlite.finishTimerSegment(step.id, 'segment', () => ({ updatedStep: step, newSessions: [] })),
+      () => sqlite.recoverTimerSegment(step.id, () => ({ updatedStep: step, newSessions: [] })),
+      () => sqlite.replaceMicroStepWithSplit({ sourceStepId: step.id, replacementSteps: [] }),
+      () => sqlite.commitLocalExpansion({ targetType: 'stage', stageId: stage.id, newTasks: [], newMicroSteps: [] }),
       () => sqlite.listScheduleBlocks(),
       () => sqlite.upsertScheduleBlock(block),
+      () => sqlite.insertScheduleBlock(block),
+      () => sqlite.completeScheduleBlock(block.id, block.updated_at),
       () => sqlite.listStepSessions(),
       () => sqlite.appendStepSession(session),
       () => sqlite.deleteStepSessionsByStep('ms1'),

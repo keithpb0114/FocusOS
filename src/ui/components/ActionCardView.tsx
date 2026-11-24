@@ -1,6 +1,6 @@
 import { AlertCircle, Plus, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { getBackgroundSummaryStats } from '../../orchestrator';
+import { ACTION_MAX_MICRO_STEPS, ACTION_MAX_TASKS, getBackgroundSummaryStats } from '../../orchestrator';
 import { useAppStore } from '../store/FocusStoreContext';
 import { CALM_SURFACE_CLASSES } from '../theme/tokens';
 
@@ -17,6 +17,7 @@ export function ActionCardView() {
     addDraftMicroStep,
     updateDraftMicroStep,
     removeDraftMicroStep,
+    startW2DraftSplit,
     updateActionDraftSummary,
     commitActionCard,
     cancelActiveDraft,
@@ -33,6 +34,7 @@ export function ActionCardView() {
       addDraftMicroStep: s.addDraftMicroStep,
       updateDraftMicroStep: s.updateDraftMicroStep,
       removeDraftMicroStep: s.removeDraftMicroStep,
+      startW2DraftSplit: s.startW2DraftSplit,
       updateActionDraftSummary: s.updateActionDraftSummary,
       commitActionCard: s.commitActionCard,
       cancelActiveDraft: s.cancelActiveDraft,
@@ -83,15 +85,17 @@ export function ActionCardView() {
           <span className="text-xs font-medium text-slate-600">
             行动任务（共 {actionDraft.tasks.length} 项）
           </span>
-          <button
-            type="button"
-            disabled={isCommittingDraft}
-            onClick={() => addActionTask()}
-            className={`${CALM_SURFACE_CLASSES.secondaryButton} inline-flex items-center gap-1 px-3 py-1.5 text-xs`}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>新增任务</span>
-          </button>
+          {actionDraft.mode === 'long_term_goal' && (
+            <button
+              type="button"
+              disabled={isCommittingDraft || actionDraft.tasks.length >= ACTION_MAX_TASKS}
+              onClick={() => addActionTask()}
+              className={`${CALM_SURFACE_CLASSES.secondaryButton} inline-flex items-center gap-1 px-3 py-1.5 text-xs`}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>新增任务</span>
+            </button>
+          )}
         </div>
 
         {actionDraft.tasks.map((task, taskIdx) => {
@@ -195,6 +199,16 @@ export function ActionCardView() {
 
                           <button
                             type="button"
+                            aria-label={`再拆细任务 ${taskIdx + 1} 步骤 ${stepIdx + 1}`}
+                            disabled={isCommittingDraft}
+                            onClick={() => void startW2DraftSplit(task.temp_id, stepIdx)}
+                            className={`${CALM_SURFACE_CLASSES.secondaryButton} px-2.5 py-1.5 text-xs`}
+                          >
+                            再拆细
+                          </button>
+
+                          <button
+                            type="button"
                             aria-label={`删除任务 ${taskIdx + 1} 步骤 ${stepIdx + 1}`}
                             disabled={isCommittingDraft}
                             onClick={() => {
@@ -226,17 +240,19 @@ export function ActionCardView() {
                   </p>
                 )}
 
-                <div>
-                  <button
-                    type="button"
-                    disabled={isCommittingDraft}
-                    onClick={() => addDraftMicroStep(task.temp_id)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#E7E5E0] bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-[#F5F3EE]"
-                  >
-                    <Plus className="h-3 w-3" aria-hidden="true" />
-                    <span>{hasSteps ? '新增步骤' : '添加最小步骤'}</span>
-                  </button>
-                </div>
+                {task.is_primary && (
+                  <div>
+                    <button
+                      type="button"
+                      disabled={isCommittingDraft || task.micro_steps.length >= ACTION_MAX_MICRO_STEPS}
+                      onClick={() => addDraftMicroStep(task.temp_id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E7E5E0] bg-white px-3 py-1.5 text-xs text-slate-600 hover:bg-[#F5F3EE]"
+                    >
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      <span>新增步骤</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           );

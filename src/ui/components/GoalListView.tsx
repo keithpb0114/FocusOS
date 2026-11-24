@@ -46,6 +46,8 @@ function TaskNodeCard({
   const {
     pendingTaskCompletionPromptTaskId,
     startStepTimer,
+    startW2Split,
+    startW2Expansion,
     completeStep,
     undoStepCompletion,
     completeTask,
@@ -61,6 +63,8 @@ function TaskNodeCard({
     useShallow((s) => ({
       pendingTaskCompletionPromptTaskId: s.pendingTaskCompletionPromptTaskId,
       startStepTimer: s.startStepTimer,
+      startW2Split: s.startW2Split,
+      startW2Expansion: s.startW2Expansion,
       completeStep: s.completeStep,
       undoStepCompletion: s.undoStepCompletion,
       completeTask: s.completeTask,
@@ -192,6 +196,16 @@ function TaskNodeCard({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {!editingTaskTitle && task.status === 'pending_split' && (
+            <button
+              type="button"
+              aria-label={`AI 帮我拆步骤：${task.title}`}
+              onClick={() => void startW2Expansion('task', task.id)}
+              className={`${CALM_SURFACE_CLASSES.secondaryButton} px-2.5 py-1 text-xs font-medium`}
+            >
+              AI 帮我拆步骤
+            </button>
+          )}
           {!editingTaskTitle && (
             <button
               type="button"
@@ -398,6 +412,14 @@ function TaskNodeCard({
                             <Check className="h-3 w-3 text-[#4F7A65]" aria-hidden="true" />
                             <span>完成</span>
                           </button>
+                          <button
+                            type="button"
+                            aria-label={`再拆细：${step.title}`}
+                            onClick={() => void startW2Split(step.id)}
+                            className={`${CALM_SURFACE_CLASSES.secondaryButton} px-2.5 py-1 text-xs`}
+                          >
+                            再拆细
+                          </button>
                         </>
                       ) : (
                         <button
@@ -572,12 +594,13 @@ function GoalCardItem({
   onRequestDeleteStage,
   onRequestDeleteTask,
 }: GoalCardItemProps) {
-  const { renameGoal, renameStage, updateGoalBackgroundSummary, clearError } = useAppStore(
+  const { renameGoal, renameStage, updateGoalBackgroundSummary, clearError, startW2Expansion } = useAppStore(
     useShallow((s) => ({
       renameGoal: s.renameGoal,
       renameStage: s.renameStage,
       updateGoalBackgroundSummary: s.updateGoalBackgroundSummary,
       clearError: s.clearError,
+      startW2Expansion: s.startW2Expansion,
     })),
   );
 
@@ -815,7 +838,17 @@ function GoalCardItem({
                 )}
 
                 {!isEditingStage && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {stage.status === 'unexpanded' && (
+                      <button
+                        type="button"
+                        aria-label={`AI 展开本阶段：${stage.title}`}
+                        onClick={() => void startW2Expansion('stage', stage.id)}
+                        className={`${CALM_SURFACE_CLASSES.secondaryButton} px-2.5 py-1 text-xs font-medium`}
+                      >
+                        AI 展开本阶段
+                      </button>
+                    )}
                     <button
                       type="button"
                       aria-label={`编辑阶段 ${stage.title}`}

@@ -30,3 +30,7 @@ Thumbs.db
 
 # Tauri future build artifacts (reserved)
 src-tauri/target/
+
+# Local AI agent rules & internal phase specifications/audits (kept locally)
+AGENTS.md
+docs/

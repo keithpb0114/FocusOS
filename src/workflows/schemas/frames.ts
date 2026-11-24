@@ -28,6 +28,8 @@ export const QuestionPayloadSchema = z.object({
   text: z.string().trim(),
   quick_options: z.array(z.string().trim()),
   allow_skip_to_draft: z.boolean().optional().default(true),
+  question_kind: z.enum(['clarify', 'pick_one']).optional(),
+  suggested_mode_switch: z.enum(['long_term_goal', 'single_task']).nullable().optional(),
 });
 
 export type QuestionPayload = z.infer<typeof QuestionPayloadSchema>;

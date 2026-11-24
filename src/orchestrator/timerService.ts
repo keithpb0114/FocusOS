@@ -65,6 +65,8 @@ export interface ActiveTimerState {
   startedAtMs: number;
   startedAtIso: string;
   sessionDate: string;
+  segmentId?: string;
+  monotonicStartedAtMs?: number;
 }
 
 /** 计时段结算结果 */
@@ -96,6 +98,7 @@ export interface TodayAchievement {
   totalSeconds: number;
   totalMinutes: number;
   completedSteps: CompletedStepDetail[];
+  carriedSteps: Array<Pick<CompletedStepDetail, 'stepId' | 'stepTitle' | 'taskTitle' | 'todaySeconds'>>;
 }
 
 function sanitizeNonNegativeSeconds(value: number): number {
@@ -109,6 +112,7 @@ function sanitizeNonNegativeSeconds(value: number): number {
 export function createActiveTimer(
   step: MicroStep,
   nowMs: number = Date.now(),
+  options?: { segmentId: string; monotonicStartedAtMs?: number },
 ): ActiveTimerState {
   const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   return {
@@ -119,7 +123,25 @@ export function createActiveTimer(
     startedAtMs: safeNowMs,
     startedAtIso: toUtcIso(safeNowMs),
     sessionDate: getLocalDateString(new Date(safeNowMs)),
+    ...options,
   };
+}
+
+/** 投影到计时开始时的墙钟轴，保留已显示的最高刻度并结合单调时钟持续累计。 */
+export function observeTimerNow(
+  timer: ActiveTimerState,
+  lastObservedMs: number,
+  wallNowMs: number,
+  monotonicNowMs?: number,
+): number {
+  const monotonicElapsed = monotonicNowMs !== undefined && timer.monotonicStartedAtMs !== undefined
+    ? Math.max(0, monotonicNowMs - timer.monotonicStartedAtMs)
+    : 0;
+  return Math.max(
+    timer.startedAtMs + monotonicElapsed,
+    Number.isFinite(lastObservedMs) ? lastObservedMs : timer.startedAtMs,
+    Number.isFinite(wallNowMs) ? wallNowMs : timer.startedAtMs,
+  );
 }
 
 /** 计算当前运行段自 startedAtMs 起的增量秒数（未运行态或非有限时间戳恒为 0） */
@@ -405,9 +427,9 @@ function isStepCompletedOnDate(step: MicroStep, date: string): boolean {
 /**
  * 聚合指定本机日期的今日成就：
  * - 基于本机日期筛选当天已完成步骤；
- * - 仅统计 session_date === date 且属于当前已完成步骤集合的 duration_seconds 之和；
+ * - 统计今天已完成步骤的流水，以及再拆细时保留的投入；
  * - totalMinutes = Math.floor(totalSeconds / 60)；
- * - 撤销完成后该步骤移出 completedStepIds，步数与分钟数同步精准回退；跨日严格隔离。
+ * - 撤销完成后撤回相应步数和直接投入，已迁移的投入继续累计。
  */
 export function computeTodayAchievement(
   date: string,
@@ -417,12 +439,15 @@ export function computeTodayAchievement(
   const allSteps = collectAllGoalTreeSteps(goalTree);
   const completedContexts = allSteps.filter((ctx) => isStepCompletedOnDate(ctx.step, date));
   const completedStepIds = new Set(completedContexts.map((ctx) => ctx.step.id));
+  const existingStepIds = new Set(allSteps.map((ctx) => ctx.step.id));
 
   const todaySecondsByStepId = new Map<string, number>();
   let totalSeconds = 0;
 
   for (const session of sessions) {
-    if (session.session_date !== date || !completedStepIds.has(session.micro_step_id)) {
+    const contributes = completedStepIds.has(session.micro_step_id) ||
+      (session.carried_from_split === true && existingStepIds.has(session.micro_step_id));
+    if (session.session_date !== date || !contributes) {
       continue;
     }
     const safeDuration = sanitizeNonNegativeSeconds(session.duration_seconds);
@@ -447,11 +472,19 @@ export function computeTodayAchievement(
     }))
     .sort((a, b) => compareCodePoints(a.completedAt, b.completedAt));
 
+  const carriedSteps = allSteps.flatMap(({ step, taskTitle }) => {
+    const todaySeconds = todaySecondsByStepId.get(step.id) ?? 0;
+    return todaySeconds > 0 && !completedStepIds.has(step.id)
+      ? [{ stepId: step.id, stepTitle: step.title, taskTitle, todaySeconds }]
+      : [];
+  });
+
   return {
     date,
     completedStepCount: completedSteps.length,
     totalSeconds,
     totalMinutes: Math.floor(totalSeconds / 60),
     completedSteps,
+    carriedSteps,
   };
 }

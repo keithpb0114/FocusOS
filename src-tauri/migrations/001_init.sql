@@ -68,14 +68,15 @@ CREATE TABLE IF NOT EXISTS schedule_blocks (
   updated_at TEXT NOT NULL
 );
 
--- 6. 正计时流水表（支撑今日成就精确统计与 1 分钟撤销级联回滚）
+-- 6. 正计时流水表（支撑今日成就精确统计、再拆细投入保留与 1 分钟撤销级联回滚）
 CREATE TABLE IF NOT EXISTS step_sessions (
   id TEXT PRIMARY KEY,
   micro_step_id TEXT NOT NULL REFERENCES micro_steps(id) ON DELETE CASCADE,
   started_at TEXT NOT NULL,
   ended_at TEXT,
   duration_seconds INTEGER NOT NULL DEFAULT 0,
-  session_date TEXT NOT NULL
+  session_date TEXT NOT NULL,
+  carried_from_split INTEGER NOT NULL DEFAULT 0 CHECK (carried_from_split IN (0, 1))
 );
 
 -- 7. 本机非敏感偏好表

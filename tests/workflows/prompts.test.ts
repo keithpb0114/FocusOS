@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import * as promptExports from '../../src/workflows/prompts/prompts';
+import * as abstractVerbExports from '../../src/workflows/prompts/abstractVerbs';
+import * as w1Prompts from '../../src/workflows/prompts/w1Prompts';
+import * as bannedVerbs from '../../src/workflows/prompts/bannedVerbs';
 import {
   BANNED_VERB_PROMPT_RULES,
   CORE_BANNED_ABSTRACT_VERBS,
@@ -25,6 +29,11 @@ function collectTsFiles(dir: string): string[] {
 }
 
 describe('prompts & 纯 TS 隔离合规检查', () => {
+  it('exposes prompt and abstract verb APIs at the required paths', () => {
+    expect(promptExports).toMatchObject(w1Prompts);
+    expect(abstractVerbExports).toEqual(bannedVerbs);
+  });
+
   it('src/workflows/ 零 React/Zustand/Tauri/DOM/localStorage 导入与禁用文案，且不存在工作区 .agents 目录', () => {
     const repoRoot = path.resolve(process.cwd());
     expect(fs.existsSync(path.join(repoRoot, '.agents'))).toBe(false);
@@ -41,7 +50,10 @@ describe('prompts & 纯 TS 隔离合规检查', () => {
       const content = fs.readFileSync(file, 'utf8');
       expect(content, `${file} 不应引入 UI/Tauri/DOM 依赖`).not.toMatch(forbiddenImports);
       expect(content, `${file} 不应直接访问 window/document`).not.toMatch(forbiddenDomAccess);
-      expect(content, `${file} 不应包含禁用隐私/说教/惩罚/归档监控文案`).not.toMatch(forbiddenCopy);
+      const renderedCopy = path.basename(file) === 'frameValidator.ts'
+        ? content.replace(/^export const FORBIDDEN_ENCRYPTION_CLAIM_RE = \/加密保护\|加密存储\/;$/m, '')
+        : content;
+      expect(renderedCopy, `${file} 不应包含禁用隐私/说教/惩罚/归档监控文案`).not.toMatch(forbiddenCopy);
     }
   });
 

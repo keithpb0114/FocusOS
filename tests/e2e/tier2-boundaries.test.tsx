@@ -556,7 +556,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
       });
     });
 
-    it('F3-B4: 「眼前一件事」TaskQuickQA 严格封顶 3 问，满 3 问后直出行动卡', async () => {
+    it('F3-B4: 「眼前一件事」满 2 问后拦截第三问并修复为行动卡', async () => {
       seedSettings({ apiKey: 'sk-cap-task', disclosureAccepted: true });
       const stub = createDeepSeekFetchStub([
         { json: wrapDeepSeekFrame(makeQuestionFrame({ text: '第1问：这件事要交给谁？', options: ['自己看', '发给同事'] })) },
@@ -566,7 +566,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
           json: wrapDeepSeekFrame(
             makeActionFrame({
               targetStageId: null,
-              summary: '3问封顶后直接输出行动卡。',
+              summary: '2问封顶后输出行动卡。',
               tasks: [
                 {
                   temp_id: 't1',
@@ -589,12 +589,11 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
 
       fireEvent.click(await screen.findByRole('button', { name: /自己看/ }));
       fireEvent.click(await screen.findByRole('button', { name: /资料齐全/ }));
-      fireEvent.click(await screen.findByRole('button', { name: /列出框架/ }));
-
       await waitFor(() => {
         expect(stub.requests).toHaveLength(4);
         expect(screen.getByDisplayValue('写出月度复盘初稿')).toBeTruthy();
       });
+      expect(screen.queryByRole('button', { name: '列出框架' })).toBeNull();
     });
 
     it('F3-B5: 「脑子很乱先理头绪」DumpCalm 最多 2 轮即收敛出让用户挑 1 件事的快捷选项', async () => {
@@ -684,6 +683,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
                     { title: '依次新建项目、领域、资源、归档四个子目录', est_minutes: 5 },
                   ],
                 },
+                { temp_id: 't2', title: '建立统一的笔记模板', is_primary: false },
               ],
             }),
           ),
@@ -723,6 +723,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
                     { title: '列出三个要演示的案例标题', est_minutes: 8 },
                   ],
                 },
+                { temp_id: 't2', title: '补上各案例的演示素材', is_primary: false },
               ],
             }),
           ),
@@ -1127,6 +1128,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
     it('F4-B7: 行动卡多任务同时展开步骤、tasks 超 5 越界或 micro_steps 超 5 越界时均触发静默修复重试', async () => {
       seedSettings({ apiKey: 'sk-action-card-bounds', disclosureAccepted: true });
       const stub = createDeepSeekFetchStub([
+        { json: wrapDeepSeekFrame(makeSkeletonFrame({ goalTitle: '梳理报告结构' })) },
         // 1. 多任务同时展开 micro_steps（>1 个任务含步骤）
         {
           json: wrapDeepSeekFrame(
@@ -1175,10 +1177,11 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
           ),
         },
         // 2. tasks 超 5 个越界（6 个任务）
+        { json: wrapDeepSeekFrame(makeSkeletonFrame({ goalTitle: '搭建会务方案' })) },
         {
           json: wrapDeepSeekFrame(
             makeActionFrame({
-              targetStageId: null,
+              targetStageId: 's1',
               tasks: [
                 {
                   temp_id: 't1',
@@ -1201,7 +1204,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
         {
           json: wrapDeepSeekFrame(
             makeActionFrame({
-              targetStageId: null,
+              targetStageId: 's1',
               tasks: [
                 {
                   temp_id: 't1',
@@ -1212,6 +1215,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
                     { title: '保存文件到桌面目录', est_minutes: 5 },
                   ],
                 },
+                { temp_id: 't2', title: '检查会务方案的依赖项', is_primary: false },
               ],
             }),
           ),
@@ -1261,11 +1265,12 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
 
       // 1. 验证多任务同时展开 micro_steps 拒收
       const app = await renderApp({ clearStorage: false });
-      fireEvent.click(screen.getByRole('button', { name: /眼前一件事/ }));
+      fireEvent.click(screen.getByRole('button', { name: /长期大目标/ }));
       submitW1Text('测试多任务同时展开步骤越界');
+      fireEvent.click(await screen.findByRole('button', { name: /确认阶段骨架/ }));
 
       await waitFor(() => {
-        expect(stub.requests).toHaveLength(2);
+        expect(stub.requests).toHaveLength(3);
         expect(screen.getByDisplayValue('合规单任务展开行动卡')).toBeTruthy();
       });
       expect(queryValueOrText('不应该展开的步骤一')).toBeNull();
@@ -1275,11 +1280,12 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
       await waitFor(() => {
         expect(screen.queryByText(/正在读取本机记录/)).toBeNull();
       });
-      fireEvent.click(screen.getByRole('button', { name: /眼前一件事/ }));
+      fireEvent.click(screen.getByRole('button', { name: /长期大目标/ }));
       submitW1Text('测试tasks超5越界');
+      fireEvent.click(await screen.findByRole('button', { name: /确认阶段骨架/ }));
 
       await waitFor(() => {
-        expect(stub.requests).toHaveLength(4);
+        expect(stub.requests).toHaveLength(6);
         expect(screen.getByDisplayValue('合规两任务行动卡')).toBeTruthy();
       });
       expect(queryValueOrText('任务6超限越界')).toBeNull();
@@ -1293,7 +1299,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
       submitW1Text('测试micro_steps超5越界');
 
       await waitFor(() => {
-        expect(stub.requests).toHaveLength(6);
+        expect(stub.requests).toHaveLength(8);
         expect(screen.getByDisplayValue('合规三步骤行动卡')).toBeTruthy();
       });
       expect(queryValueOrText('越界的第6步动作')).toBeNull();
@@ -1759,7 +1765,7 @@ describe('Tier 2: FocusOS v0.1 Slice 1 边界、极值与异常路径黑盒测�
       fireEvent.click(screen.getByRole('button', { name: /完成这一步/ }));
 
       const backBtn = await screen.findByRole('button', {
-        name: /先休息一下|回清单|返回|先做到这儿|关闭/i,
+        name: '先休息一下，回清单',
       });
       fireEvent.click(backBtn);
 

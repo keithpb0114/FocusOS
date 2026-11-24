@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { APP_VERSION } from '../../src/domain';
 import { App } from '../../src/ui/App';
 import {
   createSeededTestStore,
@@ -23,6 +24,7 @@ describe('AppShell & AchievementBar', () => {
       expect(store.getState().hydrated).toBe(true);
     });
     expect(screen.getByText('FocusOS')).toBeInTheDocument();
+    expect(screen.getByLabelText('当前版本')).toHaveTextContent(APP_VERSION);
     expect(screen.getByText('已配置 Key')).toBeInTheDocument();
 
     // 切换今日时段视图

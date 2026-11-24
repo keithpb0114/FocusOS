@@ -139,7 +139,7 @@ describe('SettingsModal', () => {
         () =>
           wrapDeepSeekFrame({
             frame_type: 'action_card',
-            empathy_line: '',
+            empathy_line: '输入已经加密保护。',
             action_card: {
               target_stage_id: null,
               tasks: [
@@ -179,6 +179,8 @@ describe('SettingsModal', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '展开日志明细' }));
     expect(within(dialog).getByText('静默修复通过')).toBeInTheDocument();
     expect(within(dialog).getByText(/第 2 次请求（静默修复重试）/)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent('加密保护');
+    expect(store.getState().debugLogs[0].attempts[0].rawResponseContent).toContain('加密保护');
 
     fireEvent.click(within(dialog).getByRole('button', { name: '清空调试日志' }));
     await waitFor(() => {

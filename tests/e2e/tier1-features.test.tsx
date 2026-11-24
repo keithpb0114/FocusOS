@@ -1164,10 +1164,6 @@ describe('Tier 1: FocusOS v0.1 Slice 1 核心功能黑盒测试 (E2E-F1 ~ E2E-F8
         target: { value: '打开编辑器修改后的第一步' },
       });
 
-      // 删除第二个步骤
-      const deleteButtons = screen.getAllByRole('button', { name: /删除|移除/i });
-      fireEvent.click(deleteButtons[deleteButtons.length - 1]);
-
       // 新增一条步骤
       const addStepBtn = screen.getByRole('button', {
         name: /新增.*步骤|添加.*步骤|补充.*步骤|加一项|加一步|\+.*步骤/i,
@@ -1182,6 +1178,7 @@ describe('Tier 1: FocusOS v0.1 Slice 1 核心功能黑盒测试 (E2E-F1 ~ E2E-F8
         throw new Error('点击新增步骤后未找到新增步骤输入框');
       }
       fireEvent.change(newStepInput, { target: { value: '写完后点击保存按钮' } });
+      fireEvent.click(screen.getByRole('button', { name: '删除任务 1 步骤 2' }));
 
       fireEvent.click(
         screen.getByRole('button', { name: /确认.*(保存|落库|创建|行动|计划)|保存并继续|确认落库|确认/i }),

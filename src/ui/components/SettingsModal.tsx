@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { formatWorkflowDebugPreview } from '../../orchestrator';
 import { useAppStore } from '../store/FocusStoreContext';
 import { CALM_SURFACE_CLASSES } from '../theme/tokens';
 
@@ -436,7 +437,7 @@ export function SettingsModal({
                       </div>
 
                       {log.errorMessage && (
-                        <p className="text-amber-800">说明：{log.errorMessage}</p>
+                        <p className="text-amber-800">说明：{formatWorkflowDebugPreview(log.errorMessage)}</p>
                       )}
 
                       {log.attempts.map((att) => (
@@ -455,17 +456,17 @@ export function SettingsModal({
                                 <p className="font-medium">触发质检修复原因：</p>
                                 <ul className="mt-1 list-inside list-disc space-y-0.5">
                                   {att.validationErrors.map((errText, errIdx) => (
-                                    <li key={errIdx}>{errText}</li>
+                                    <li key={errIdx}>{formatWorkflowDebugPreview(errText)}</li>
                                   ))}
                                 </ul>
                               </div>
                             )}
                             <div>
                               <p className="mb-1 font-medium text-slate-600">
-                                模型原始返回 JSON：
+                                模型返回 JSON 预览：
                               </p>
                               <pre className="max-h-40 overflow-auto rounded-lg bg-slate-900 p-2 text-[11px] leading-relaxed text-slate-100">
-                                {att.rawResponseContent || '(empty)'}
+                                {formatWorkflowDebugPreview(att.rawResponseContent || '(empty)')}
                               </pre>
                             </div>
                             <div>
@@ -473,7 +474,7 @@ export function SettingsModal({
                                 发送的 Prompt Messages（共 {att.requestMessages.length} 条）：
                               </p>
                               <pre className="max-h-48 overflow-auto rounded-lg bg-slate-100 p-2 text-[11px] leading-relaxed text-slate-700">
-                                {JSON.stringify(att.requestMessages, null, 2)}
+                                {formatWorkflowDebugPreview(JSON.stringify(att.requestMessages, null, 2))}
                               </pre>
                             </div>
                           </div>

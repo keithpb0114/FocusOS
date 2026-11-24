@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, Loader2, Plus, RefreshCw, Settings, Trash2, XCircle } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
+import { SKELETON_MAX_STAGES } from '../../orchestrator';
 import { useAppStore } from '../store/FocusStoreContext';
 import { CALM_SURFACE_CLASSES } from '../theme/tokens';
 
@@ -25,6 +26,8 @@ export function SkeletonCardView({ onOpenSettings }: SkeletonCardViewProps) {
     cancelActiveDraft,
     cancelActiveRequest,
     retryPendingW1Action,
+    openDisclosureModal,
+    switchW1Mode,
   } = useAppStore(
     useShallow((s) => ({
       skeletonDraft: s.skeletonDraft,
@@ -42,6 +45,8 @@ export function SkeletonCardView({ onOpenSettings }: SkeletonCardViewProps) {
       cancelActiveDraft: s.cancelActiveDraft,
       cancelActiveRequest: s.cancelActiveRequest,
       retryPendingW1Action: s.retryPendingW1Action,
+      openDisclosureModal: s.openDisclosureModal,
+      switchW1Mode: s.switchW1Mode,
     })),
   );
 
@@ -68,7 +73,17 @@ export function SkeletonCardView({ onOpenSettings }: SkeletonCardViewProps) {
             先定大方向和当前主攻阶段，确认后再只拆这一个阶段的行动
           </span>
         </div>
-        <h2 className="text-lg font-medium text-slate-800">阶段骨架确认卡</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-medium text-slate-800">阶段骨架确认卡</h2>
+          <button
+            type="button"
+            disabled={w1Loading}
+            onClick={() => void switchW1Mode('single_task')}
+            className="rounded-lg px-2.5 py-1.5 text-xs text-[#355A48] underline underline-offset-2 hover:bg-[#EBF3EE] disabled:opacity-60"
+          >
+            切换到眼前一件事
+          </button>
+        </div>
       </div>
 
       {draftValidationError && (
@@ -94,9 +109,7 @@ export function SkeletonCardView({ onOpenSettings }: SkeletonCardViewProps) {
             {w1Error.code === 'DISCLOSURE_REQUIRED' && pendingW1Action && (
               <button
                 type="button"
-                onClick={() => {
-                  void retryPendingW1Action();
-                }}
+                onClick={openDisclosureModal}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F7A65] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#416755]"
               >
                 <span>查看联网说明</span>
@@ -161,7 +174,7 @@ export function SkeletonCardView({ onOpenSettings }: SkeletonCardViewProps) {
           </span>
           <button
             type="button"
-            disabled={w1Loading}
+            disabled={w1Loading || skeletonDraft.stages.length >= SKELETON_MAX_STAGES}
             onClick={() => addSkeletonStage()}
             className={`${CALM_SURFACE_CLASSES.secondaryButton} inline-flex items-center gap-1 px-3 py-1.5 text-xs`}
           >

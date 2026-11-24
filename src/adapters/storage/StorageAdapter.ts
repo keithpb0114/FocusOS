@@ -48,28 +48,110 @@ export interface CommitActionPlanPayload {
   scheduleBlocks?: ScheduleBlock[];
 }
 
+export interface ReplaceMicroStepWithSplitPayload {
+  sourceStepId: string;
+  expectedSourceTitle?: string;
+  replacementSteps: MicroStep[];
+  backgroundPatch?: {
+    goalId?: string | null;
+    taskId?: string | null;
+    mergedSummary: string;
+    expectedSummary?: string;
+  } | null;
+}
+
+export interface ReplaceMicroStepWithSplitResult {
+  removedStepId: string;
+  insertedSteps: MicroStep[];
+  reparentedSessionIds: string[];
+  updatedGoal?: Goal | null;
+  updatedTask?: Task | null;
+}
+
+export interface CommitLocalExpansionPayload {
+  targetType: 'stage' | 'task';
+  expectedTargetTitle?: string;
+  stageId?: string;
+  taskId?: string;
+  newTasks: Task[];
+  newMicroSteps: MicroStep[];
+  backgroundPatch?: {
+    goalId: string;
+    mergedSummary: string;
+    expectedSummary?: string;
+  } | null;
+}
+
+export interface CommitLocalExpansionResult {
+  updatedStage: Stage | null;
+  updatedTask: Task | null;
+  insertedTasks: Task[];
+  insertedSteps: MicroStep[];
+  updatedGoal: Goal | null;
+}
+
+export const ENTITY_NOT_FOUND_OR_CLEARED = 'ENTITY_NOT_FOUND_OR_CLEARED';
+
+export class EntityNotFoundOrClearedError extends Error {
+  readonly code = ENTITY_NOT_FOUND_OR_CLEARED;
+
+  constructor(entity: string, id: string) {
+    super(`${entity}(${id}) 已不存在。`);
+  }
+}
+
+export interface TimerSegment {
+  id: string;
+  startedAtMs: number;
+}
+
+export type CalculateTimerSettlement = (step: MicroStep, segment: TimerSegment) => {
+  updatedStep: MicroStep;
+  newSessions: StepSession[];
+};
+
+export type GoalEdit = Partial<Pick<Goal, 'title' | 'background_summary' | 'updated_at'>>;
+export type StageEdit = Partial<Pick<Stage, 'title' | 'done_signal' | 'updated_at'>>;
+export type TaskEdit = Partial<Pick<Task, 'title' | 'status' | 'background_summary' | 'updated_at'>>;
+export type MicroStepEdit = Partial<
+  Pick<MicroStep, 'title' | 'est_minutes' | 'status' | 'elapsed_seconds' | 'completed_at' | 'updated_at'>
+>;
+
 export interface StorageAdapter {
   // Entities & Tree
   listGoals(): Promise<Goal[]>;
   getGoalTree(): Promise<GoalTree>;
 
   upsertGoal(goal: Goal): Promise<void>;
+  updateGoal(id: string, patch: GoalEdit): Promise<void>;
   deleteGoal(id: string): Promise<void>;
 
   upsertStage(stage: Stage): Promise<void>;
+  updateStage(id: string, patch: StageEdit): Promise<void>;
   deleteStage(id: string): Promise<void>;
 
   upsertTask(task: Task): Promise<void>;
+  updateTask(id: string, patch: TaskEdit): Promise<void>;
   deleteTask(id: string): Promise<void>;
 
   upsertMicroStep(step: MicroStep): Promise<void>;
+  insertMicroStep(step: MicroStep): Promise<void>;
+  updateMicroStep(id: string, patch: MicroStepEdit, expectedStatus?: MicroStep['status']): Promise<boolean>;
   deleteMicroStep(id: string): Promise<void>;
 
+  beginTimerSegment(stepId: string, segment: TimerSegment): Promise<MicroStep | null>;
+  finishTimerSegment(stepId: string, segmentId: string, calculate: CalculateTimerSettlement): Promise<boolean>;
+  recoverTimerSegment(stepId: string, calculate: CalculateTimerSettlement): Promise<boolean>;
+
   commitActionPlan(payload: CommitActionPlanPayload): Promise<void>;
+  replaceMicroStepWithSplit(payload: ReplaceMicroStepWithSplitPayload): Promise<ReplaceMicroStepWithSplitResult>;
+  commitLocalExpansion(payload: CommitLocalExpansionPayload): Promise<CommitLocalExpansionResult>;
 
   // Schedule & Sessions
   listScheduleBlocks(date?: string): Promise<ScheduleBlock[]>;
   upsertScheduleBlock(block: ScheduleBlock): Promise<void>;
+  insertScheduleBlock(block: ScheduleBlock): Promise<void>;
+  completeScheduleBlock(id: string, updatedAt: string): Promise<void>;
 
   listStepSessions(date?: string): Promise<StepSession[]>;
   appendStepSession(session: StepSession): Promise<void>;

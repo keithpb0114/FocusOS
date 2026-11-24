@@ -8,7 +8,14 @@ import {
   toUtcIso,
 } from '../domain';
 import {
+  ACTION_MAX_MICRO_STEPS,
+  ACTION_MAX_TASKS,
+  ACTION_MIN_MICRO_STEPS,
   detectBannedAbstractVerb,
+  LONG_TERM_ACTION_MIN_TASKS,
+  SINGLE_TASK_ACTION_TASK_COUNT,
+  SKELETON_MAX_STAGES,
+  SKELETON_MIN_STAGES,
   type ActionCardPayload,
   type ActionTaskDraft,
   type BannedAbstractVerb,
@@ -23,11 +30,15 @@ import {
 /** 阶段骨架草稿模型（对齐 W1 状态机 SkeletonCardDraft） */
 export type SkeletonDraft = SkeletonCardDraft;
 
+type ActionDraftTask = Omit<ActionTaskDraft, 'micro_steps'> & {
+  micro_steps: Array<MicroStepDraft & { stuck_count?: number }>;
+};
+
 /** 行动确认卡草稿模型 */
 export interface ActionDraft {
   mode: W1TargetMode;
   target_stage_id: string | null;
-  tasks: ActionTaskDraft[];
+  tasks: ActionDraftTask[];
   initial_background_summary: string;
 }
 
@@ -211,6 +222,10 @@ export function addSkeletonStage(
   stage?: Partial<Pick<SkeletonStage, 'temp_id' | 'title' | 'done_signal'>>,
   createId: () => string = createEntityId,
 ): SkeletonDraft {
+  if (draft.stages.length >= SKELETON_MAX_STAGES) {
+    return draft;
+  }
+
   let tempId = stage?.temp_id?.trim() || `stage_${createId().slice(0, 8)}`;
   while (draft.stages.some((existing) => existing.temp_id === tempId)) {
     tempId = `stage_${createId().slice(0, 8)}`;
@@ -233,7 +248,7 @@ export function addSkeletonStage(
   };
 }
 
-/** 删减阶段（防删空：仅剩 1 个阶段时拒绝删减并返回温和提示；删掉当前主攻阶段则自动回退到剩余首个阶段） */
+/** 删减阶段，保留至少两个阶段；删掉主攻阶段时改选剩余首个阶段。 */
 export function removeSkeletonStage(
   draft: SkeletonDraft,
   stageTempId: string,
@@ -246,11 +261,11 @@ export function removeSkeletonStage(
     };
   }
 
-  if (draft.stages.length <= 1) {
+  if (draft.stages.length <= SKELETON_MIN_STAGES) {
     return {
       ok: false,
       draft,
-      error: '至少需要保留 1 个阶段，无法继续删减。',
+      error: `至少需要保留 ${SKELETON_MIN_STAGES} 个阶段。如果只有一件事，可以切换到「眼前一件事」。`,
     };
   }
 
@@ -273,7 +288,7 @@ export function removeSkeletonStage(
   };
 }
 
-function cloneActionTasks(tasks: readonly ActionTaskDraft[]): ActionTaskDraft[] {
+function cloneActionTasks(tasks: readonly ActionDraftTask[]): ActionDraftTask[] {
   return tasks.map((task) => ({
     ...task,
     micro_steps: task.micro_steps.map((step) => ({ ...step })),
@@ -289,7 +304,7 @@ export function createActionDraft(input: {
 }): ActionDraft {
   return {
     mode: input.mode,
-    target_stage_id: input.mode === 'long_term_goal' ? input.target_stage_id : null,
+    target_stage_id: input.target_stage_id,
     tasks: cloneActionTasks(input.tasks),
     initial_background_summary: input.initial_background_summary,
   };
@@ -310,14 +325,9 @@ export function createActionDraftFromSession(session: W1SessionState): ActionDra
           ? 'long_term_goal'
           : 'single_task';
 
-  const targetStageId =
-    mode === 'long_term_goal'
-      ? (session.skeletonDraft?.selected_stage_temp_id ?? session.actionDraft.target_stage_id)
-      : null;
-
   return createActionDraft({
     mode,
-    target_stage_id: targetStageId,
+    target_stage_id: session.actionDraft.target_stage_id,
     tasks: session.actionDraft.tasks,
     initial_background_summary: session.actionDraft.initial_background_summary,
   });
@@ -352,19 +362,20 @@ export function addActionTask(
   input?: Partial<Pick<ActionTaskDraft, 'temp_id' | 'title' | 'is_primary' | 'micro_steps'>>,
   createId: () => string = createEntityId,
 ): ActionDraft {
+  const maxTasks = draft.mode === 'single_task' ? SINGLE_TASK_ACTION_TASK_COUNT : ACTION_MAX_TASKS;
+  if (draft.tasks.length >= maxTasks) {
+    return draft;
+  }
+
+  const shouldBePrimary = draft.tasks.length === 0;
+  if (!shouldBePrimary && (input?.is_primary || input?.micro_steps?.length)) {
+    return draft;
+  }
+
   let tempId = input?.temp_id?.trim() || `task_${createId().slice(0, 8)}`;
   while (draft.tasks.some((existing) => existing.temp_id === tempId)) {
     tempId = `task_${createId().slice(0, 8)}`;
   }
-
-  const shouldBePrimary = Boolean(input?.is_primary) || draft.tasks.length === 0;
-  const baseTasks = shouldBePrimary
-    ? draft.tasks.map((task) => ({
-        ...task,
-        is_primary: false,
-        micro_steps: task.micro_steps.map((step) => ({ ...step })),
-      }))
-    : cloneActionTasks(draft.tasks);
 
   const newTask: ActionTaskDraft = {
     temp_id: tempId,
@@ -373,17 +384,17 @@ export function addActionTask(
     micro_steps: input?.micro_steps
       ? input.micro_steps.map((step) => ({ ...step }))
       : shouldBePrimary
-        ? [{ title: '', est_minutes: DEFAULT_EST_MINUTES }]
+        ? Array.from({ length: ACTION_MIN_MICRO_STEPS }, () => ({ title: '', est_minutes: DEFAULT_EST_MINUTES }))
         : [],
   };
 
   return {
     ...draft,
-    tasks: [...baseTasks, newTask],
+    tasks: [...cloneActionTasks(draft.tasks), newTask],
   };
 }
 
-/** 删减行动草稿中的任务（防删光至 0 个任务） */
+/** 删减行动草稿中的任务，保留该模式的任务下限与已展开的首选任务。 */
 export function removeActionTask(
   draft: ActionDraft,
   taskTempId: string,
@@ -397,28 +408,28 @@ export function removeActionTask(
     };
   }
 
-  if (draft.tasks.length <= 1) {
+  const minTasks = draft.mode === 'single_task' ? SINGLE_TASK_ACTION_TASK_COUNT : LONG_TERM_ACTION_MIN_TASKS;
+  if (draft.tasks.length <= minTasks) {
     return {
       ok: false,
       draft,
-      error: '至少需要保留 1 个任务，无法继续删减。',
+      error: `至少需要保留 ${minTasks} 个任务，无法继续删减。`,
     };
   }
 
-  const remaining = cloneActionTasks(
-    draft.tasks.filter((task) => task.temp_id !== taskTempId),
-  );
-
-  if (!remaining.some((task) => task.is_primary)) {
-    const candidate = remaining.find((task) => task.micro_steps.length > 0) ?? remaining[0];
-    candidate.is_primary = true;
+  if (target.is_primary) {
+    return {
+      ok: false,
+      draft,
+      error: '请保留带有最小步骤的首选任务，你可以修改它的标题和步骤。',
+    };
   }
 
   return {
     ok: true,
     draft: {
       ...draft,
-      tasks: remaining,
+      tasks: cloneActionTasks(draft.tasks.filter((task) => task.temp_id !== taskTempId)),
     },
   };
 }
@@ -429,6 +440,11 @@ export function addDraftMicroStep(
   taskTempId: string,
   step?: Partial<MicroStepDraft>,
 ): ActionDraft {
+  const task = draft.tasks.find((item) => item.temp_id === taskTempId);
+  if (!task?.is_primary || task.micro_steps.length >= ACTION_MAX_MICRO_STEPS) {
+    return draft;
+  }
+
   const nextStep: MicroStepDraft = {
     title: step?.title ?? '',
     est_minutes:
@@ -474,6 +490,7 @@ export function updateDraftMicroStep(
         micro_steps: task.micro_steps.map((step, idx) =>
           idx === stepIndex
             ? {
+                ...step,
                 title: patch.title !== undefined ? patch.title : step.title,
                 est_minutes: patch.est_minutes !== undefined ? patch.est_minutes : step.est_minutes,
               }
@@ -484,7 +501,7 @@ export function updateDraftMicroStep(
   };
 }
 
-/** 删减最小步骤（防主任务或已展开任务删光至 0 步） */
+/** 删减最小步骤，保留首选任务的最小步骤数。 */
 export function removeDraftMicroStep(
   draft: ActionDraft,
   taskTempId: string,
@@ -504,14 +521,11 @@ export function removeDraftMicroStep(
     };
   }
 
-  const expandedTasksCount = draft.tasks.filter((task) => task.micro_steps.length > 0).length;
-  const mustKeepAtLeastOneStep = targetTask.is_primary || expandedTasksCount <= 1;
-
-  if (mustKeepAtLeastOneStep && targetTask.micro_steps.length <= 1) {
+  if (targetTask.is_primary && targetTask.micro_steps.length <= ACTION_MIN_MICRO_STEPS) {
     return {
       ok: false,
       draft,
-      error: '当前行动任务至少需要保留 1 个最小步骤，无法继续删减。',
+      error: `当前行动任务至少需要保留 ${ACTION_MIN_MICRO_STEPS} 个最小步骤，无法继续删减。`,
     };
   }
 
@@ -569,8 +583,8 @@ export function validateSkeletonDraft(draft: SkeletonDraft): GatewayValidationRe
     field = 'goal_title';
   }
 
-  if (draft.stages.length < 1) {
-    errors.push('至少需要保留 1 个阶段。');
+  if (draft.stages.length < SKELETON_MIN_STAGES || draft.stages.length > SKELETON_MAX_STAGES) {
+    errors.push(`长期目标需要保留 ${SKELETON_MIN_STAGES}–${SKELETON_MAX_STAGES} 个阶段。`);
     field = field ?? 'stages';
   }
 
@@ -599,34 +613,53 @@ export function validateSkeletonDraft(draft: SkeletonDraft): GatewayValidationRe
  * 校验行动确认卡草稿。
  * 注意：绝不调用抽象动词黑名单阻断用户手工编辑的步骤！
  */
-export function validateActionDraft(draft: ActionDraft): GatewayValidationResult {
+export function validateActionDraft(
+  draft: ActionDraft,
+  expectedTargetStageId?: string,
+): GatewayValidationResult {
   const errors: string[] = [];
-  let field: 'tasks' | 'steps' | 'summary' | undefined;
+  let field: 'stages' | 'tasks' | 'steps' | 'summary' | undefined;
 
-  if (draft.tasks.length < 1) {
-    errors.push('至少需要保留 1 个任务。');
-    field = 'tasks';
+  const isSingleTask = draft.mode === 'single_task';
+  const hasValidStageTarget = isSingleTask
+    ? draft.target_stage_id === null
+    : Boolean(draft.target_stage_id) &&
+      (expectedTargetStageId === undefined || draft.target_stage_id === expectedTargetStageId);
+  if (!hasValidStageTarget) {
+    errors.push(isSingleTask ? '眼前一件事直接归入「日常零散」。' : '行动卡与选中的主攻阶段不一致，请重新确认主攻阶段。');
+    field = 'stages';
   }
 
-  const primaryTasks = draft.tasks.filter((task) => task.is_primary);
-  if (draft.tasks.length >= 1 && primaryTasks.length < 1) {
-    errors.push('请指定 1 个首选主任务来展开最小步骤。');
+  const hasValidTaskCount = isSingleTask
+    ? draft.tasks.length === SINGLE_TASK_ACTION_TASK_COUNT
+    : draft.tasks.length >= LONG_TERM_ACTION_MIN_TASKS && draft.tasks.length <= ACTION_MAX_TASKS;
+  if (!hasValidTaskCount) {
+    errors.push(isSingleTask
+      ? `眼前一件事需要 ${SINGLE_TASK_ACTION_TASK_COUNT} 个任务。`
+      : `主攻阶段需要保留 ${LONG_TERM_ACTION_MIN_TASKS}–${ACTION_MAX_TASKS} 个任务。`);
     field = field ?? 'tasks';
   }
 
-  let totalSteps = 0;
+  const primaryTasks = draft.tasks.filter((task) => task.is_primary);
+  if (draft.tasks.length > 0 && primaryTasks.length !== 1) {
+    errors.push('请选择 1 个首选任务来展开最小步骤。');
+    field = field ?? 'tasks';
+  }
+
   draft.tasks.forEach((task, taskIdx) => {
+    const stepCount = task.micro_steps.length;
     if (task.title.trim().length === 0) {
       errors.push(`第 ${taskIdx + 1} 个任务的标题不能为空。`);
       field = field ?? 'tasks';
     }
 
-    if (task.is_primary && task.micro_steps.length < 1) {
-      errors.push('主任务至少需要保留 1 个最小步骤。');
+    if (task.is_primary && (stepCount < ACTION_MIN_MICRO_STEPS || stepCount > ACTION_MAX_MICRO_STEPS)) {
+      errors.push(`首选任务需要保留 ${ACTION_MIN_MICRO_STEPS}–${ACTION_MAX_MICRO_STEPS} 个最小步骤。`);
+      field = field ?? 'steps';
+    } else if (!task.is_primary && stepCount > 0) {
+      errors.push('只展开首选任务的最小步骤，其余任务可以之后再拆。');
       field = field ?? 'steps';
     }
-
-    totalSteps += task.micro_steps.length;
     task.micro_steps.forEach((step, stepIdx) => {
       if (step.title.trim().length === 0) {
         errors.push(`任务「${task.title.trim() || `#${taskIdx + 1}`}」的第 ${stepIdx + 1} 个步骤不能为空。`);
@@ -640,11 +673,6 @@ export function validateActionDraft(draft: ActionDraft): GatewayValidationResult
       }
     });
   });
-
-  if (draft.tasks.length >= 1 && totalSteps < 1) {
-    errors.push('至少需要保留 1 个最小步骤，才能放心开始第一步。');
-    field = field ?? 'steps';
-  }
 
   const summaryLength = draft.initial_background_summary.trim().length;
   if (summaryLength === 0) {
@@ -693,7 +721,14 @@ export function collectActionDraftVerbHints(draft: ActionDraft): ActionDraftVerb
 export function buildCommitActionPlanPayload(
   params: BuildCommitPayloadParams,
 ): { ok: true; result: CommittedPlanResult } | { ok: false; errors: string[]; field?: 'goal_title' | 'stages' | 'tasks' | 'steps' | 'summary' } {
-  const actionValidation = validateActionDraft(params.actionDraft);
+  if (params.mode !== params.actionDraft.mode) {
+    return { ok: false, errors: ['当前行动草案与所选模式不一致。'], field: 'tasks' };
+  }
+
+  const actionValidation = validateActionDraft(
+    params.actionDraft,
+    params.skeletonDraft?.selected_stage_temp_id,
+  );
   if (!actionValidation.ok) {
     return actionValidation;
   }
@@ -788,7 +823,7 @@ export function buildCommitActionPlanPayload(
             est_minutes: Math.floor(stepDraft.est_minutes),
             status: 'todo',
             elapsed_seconds: 0,
-            stuck_count: 0,
+            stuck_count: stepDraft.stuck_count ?? 0,
             sort_order: stepIdx,
             completed_at: null,
             created_at: nowIso,
@@ -808,7 +843,7 @@ export function buildCommitActionPlanPayload(
     if (!primaryTaskId || !firstStepId) {
       return {
         ok: false,
-        errors: ['主任务至少需要包含 1 个最小步骤。'],
+        errors: [`首选任务需要保留 ${ACTION_MIN_MICRO_STEPS} 个以上的最小步骤。`],
         field: 'steps',
       };
     }
@@ -866,7 +901,7 @@ export function buildCommitActionPlanPayload(
           est_minutes: Math.floor(stepDraft.est_minutes),
           status: 'todo',
           elapsed_seconds: 0,
-          stuck_count: 0,
+          stuck_count: stepDraft.stuck_count ?? 0,
           sort_order: stepIdx,
           completed_at: null,
           created_at: nowIso,
@@ -886,7 +921,7 @@ export function buildCommitActionPlanPayload(
   if (!primaryTaskId || !firstStepId) {
     return {
       ok: false,
-      errors: ['主任务至少需要包含 1 个最小步骤。'],
+      errors: [`首选任务需要保留 ${ACTION_MIN_MICRO_STEPS} 个以上的最小步骤。`],
       field: 'steps',
     };
   }
@@ -941,3 +976,4 @@ export async function commitActionPlanThroughGateway(
 }
 
 export type { ActionCardPayload, ActionTaskDraft, MicroStepDraft, SkeletonStage };
+export { ACTION_MAX_MICRO_STEPS, ACTION_MAX_TASKS, SKELETON_MAX_STAGES };

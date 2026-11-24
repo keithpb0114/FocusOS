@@ -46,10 +46,13 @@ export function TodayScheduleView() {
     todayDate,
     todayScheduleBlocks,
     goalTree,
+    lastError,
     pendingTaskCompletionPromptTaskId,
     addToTodaySchedule,
     completeScheduleBlock,
     startStepTimer,
+    startW2Split,
+    startW2Expansion,
     completeStep,
     undoStepCompletion,
     completeTask,
@@ -60,10 +63,13 @@ export function TodayScheduleView() {
       todayDate: s.todayDate,
       todayScheduleBlocks: s.todayScheduleBlocks,
       goalTree: s.goalTree,
+      lastError: s.lastError,
       pendingTaskCompletionPromptTaskId: s.pendingTaskCompletionPromptTaskId,
       addToTodaySchedule: s.addToTodaySchedule,
       completeScheduleBlock: s.completeScheduleBlock,
       startStepTimer: s.startStepTimer,
+      startW2Split: s.startW2Split,
+      startW2Expansion: s.startW2Expansion,
       completeStep: s.completeStep,
       undoStepCompletion: s.undoStepCompletion,
       completeTask: s.completeTask,
@@ -114,6 +120,11 @@ export function TodayScheduleView() {
 
   return (
     <section aria-label="今日时段" className="space-y-6">
+      {lastError && (
+        <p role="alert" className={`${CALM_SURFACE_CLASSES.gentleNotice} px-3 py-2 text-sm`}>
+          {lastError}
+        </p>
+      )}
       {/* 顶部说明与快速排入 */}
       <div className={`${CALM_SURFACE_CLASSES.card} space-y-4 p-5`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -303,6 +314,16 @@ export function TodayScheduleView() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
+                            {taskNode?.task.status === 'pending_split' && (
+                              <button
+                                type="button"
+                                aria-label={`AI 帮我拆步骤：${taskNode.task.title}`}
+                                onClick={() => void startW2Expansion('task', taskNode.task.id)}
+                                className={`${CALM_SURFACE_CLASSES.secondaryButton} px-2.5 py-1 text-xs font-medium`}
+                              >
+                                AI 帮我拆步骤
+                              </button>
+                            )}
                             {taskNode && taskNode.microSteps.length > 0 && (
                               <button
                                 type="button"
@@ -372,7 +393,7 @@ export function TodayScheduleView() {
                                     </p>
                                   </div>
 
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     {!isStepDone ? (
                                       <>
                                         <button
@@ -397,6 +418,14 @@ export function TodayScheduleView() {
                                             aria-hidden="true"
                                           />
                                           <span>完成</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={`再拆细：${step.title}`}
+                                          onClick={() => void startW2Split(step.id)}
+                                          className={`${CALM_SURFACE_CLASSES.secondaryButton} px-2.5 py-1 text-xs`}
+                                        >
+                                          再拆细
                                         </button>
                                       </>
                                     ) : (

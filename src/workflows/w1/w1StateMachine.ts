@@ -17,11 +17,15 @@ import type {
   SkeletonStage,
   W1OutputFrame,
 } from '../schemas/frames';
-import type { FrameValidationOptions } from '../validators/frameValidator';
+import {
+  isPickOneQuestion,
+  SINGLE_TASK_ACTION_TASK_COUNT,
+  type FrameValidationOptions,
+} from '../validators/frameValidator';
 
 export const DUMP_CALM_MAX_ROUNDS = 2;
 export const GOAL_STAGE_QA_MAX_ROUNDS = 3;
-export const TASK_QUICK_QA_MAX_ROUNDS = 3;
+export const TASK_QUICK_QA_MAX_ROUNDS = 2;
 export const ACTION_DETAIL_QA_MAX_ROUNDS = 1;
 
 export type W1Stage =
@@ -80,6 +84,7 @@ export interface W1TurnError {
 export type W1TurnAction =
   | { type: 'submit_user_turn'; input: string }
   | { type: 'escape_to_draft'; input?: string }
+  | { type: 'resume_in_mode' }
   | { type: 'start_action_detail' }
   | { type: 'adjust_skeleton'; feedback?: string };
 
@@ -148,18 +153,9 @@ function appendDumpContext(existing: string, addition: string): string {
   return `${existing.trim()}\n${trimmedAddition}`;
 }
 
-function isDumpConvergenceQuestion(question: QuestionPayload): boolean {
-  if (question.quick_options.length < 2) {
-    return false;
-  }
-  const text = question.text.trim();
-  const stillAskingMore = /还有其他|还有什么|还有别|补全|补充|倒出来|哪\s*[23]|列一下|大致就这些/.test(
-    text,
-  );
-  if (stillAskingMore) {
-    return false;
-  }
-  return /(?:卸下|先碰|先做|先处理|挑出|选出|拿出来|选哪)|(?:哪一件|哪一个)/.test(text);
+function hasSubmittedContext(session: W1SessionState): boolean {
+  return session.messages.some((message) => message.role === 'user') ||
+    Boolean(session.dumpContext.trim() || session.pickedItem?.trim() || session.skeletonDraft);
 }
 
 function buildSkeletonDraft(
@@ -264,21 +260,12 @@ export const W1Engine = {
       };
     }
 
-    const trimmed = input?.trim() ?? '';
-    const effectiveInput = trimmed.length > 0 ? trimmed : session.lastUserInput.trim();
-
     return {
       ok: true,
-      session:
-        trimmed.length > 0
-          ? {
-              ...session,
-              lastUserInput: trimmed,
-            }
-          : session,
+      session: input === undefined ? session : { ...session, lastUserInput: input.trim() },
       action: {
         type: 'escape_to_draft',
-        input: effectiveInput.length > 0 ? effectiveInput : undefined,
+        input: input?.trim(),
       },
     };
   },
@@ -344,20 +331,35 @@ export const W1Engine = {
     }
 
     if (session.stage === 'goal_stage_qa' || session.stage === 'task_quick_qa') {
-      return {
-        ...session,
-        mode: targetMode,
-        suggestedTargetMode: targetMode,
-        stage: targetStageForMode(targetMode),
-        qaRound: 0,
-        currentQuestion: null,
-        currentEmpathyLine: '',
-      };
+      return W1Engine.switchModeWithContext(session, targetMode);
     }
 
     return {
       ...session,
       suggestedTargetMode: targetMode,
+    };
+  },
+
+  switchModeWithContext(session: W1SessionState, targetMode: W1TargetMode): W1SessionState {
+    if (
+      session.mode === targetMode ||
+      (session.stage !== 'goal_stage_qa' && session.stage !== 'task_quick_qa' && session.stage !== 'skeleton_card')
+    ) {
+      return session;
+    }
+
+    return {
+      ...session,
+      mode: targetMode,
+      suggestedTargetMode: targetMode,
+      stage: targetStageForMode(targetMode),
+      qaRound: 0,
+      adjustmentCount: 0,
+      currentQuestion: null,
+      currentEmpathyLine: '',
+      skeletonDraft: null,
+      actionDraft: null,
+      adjustmentFeedback: '',
     };
   },
 
@@ -479,6 +481,13 @@ function resolveTurnPlan(
     };
   }
 
+  if (action.type === 'resume_in_mode' && session.stage !== 'goal_stage_qa' && session.stage !== 'task_quick_qa') {
+    return {
+      ok: false,
+      error: { code: 'INVALID_STATE', userMessage: '请先选择要继续梳理的模式。', retryable: false },
+    };
+  }
+
   if (
     action.type === 'adjust_skeleton' &&
     session.stage !== 'skeleton_card' &&
@@ -508,7 +517,17 @@ function resolveTurnPlan(
       userInputForPrompt = undefined;
     }
   } else if (action.type === 'escape_to_draft') {
-    const candidate = action.input?.trim() || workingSession.lastUserInput.trim();
+    const candidate = (action.input ?? workingSession.lastUserInput).trim();
+    if (!candidate && !hasSubmittedContext(workingSession)) {
+      return {
+        ok: false,
+        error: {
+          code: 'EMPTY_INPUT',
+          userMessage: '可以先写一两句当下的想法，再开始梳理。',
+          retryable: true,
+        },
+      };
+    }
     userInputForPrompt = candidate.length > 0 ? candidate : undefined;
   } else if (action.type === 'adjust_skeleton') {
     if (workingSession.stage === 'skeleton_card') {
@@ -553,8 +572,8 @@ function resolveTurnPlan(
             validationOptions: {
               mode: 'single_task',
               expectedFrameTypes: ['action_card'],
-              minTasks: 1,
-              maxTasks: 5,
+              minTasks: SINGLE_TASK_ACTION_TASK_COUNT,
+              maxTasks: SINGLE_TASK_ACTION_TASK_COUNT,
             },
           },
         };
@@ -573,6 +592,7 @@ function resolveTurnPlan(
           validationOptions: {
             mode: 'brain_dump',
             expectedFrameTypes: ['question'],
+            requirePickOneOptions: promptStage === 'pick_one',
           },
         },
       };
@@ -622,6 +642,7 @@ function resolveTurnPlan(
     case 'action_detail_qa': {
       const isEscape = action.type === 'escape_to_draft';
       const capReached = workingSession.qaRound >= ACTION_DETAIL_QA_MAX_ROUNDS;
+      const expectedTargetStageId = workingSession.skeletonDraft?.selected_stage_temp_id;
 
       if (isEscape || capReached) {
         return {
@@ -635,6 +656,7 @@ function resolveTurnPlan(
             validationOptions: {
               mode: 'long_term_goal',
               expectedFrameTypes: ['action_card'],
+              expectedTargetStageId,
             },
           },
         };
@@ -651,6 +673,7 @@ function resolveTurnPlan(
           validationOptions: {
             mode: 'long_term_goal',
             expectedFrameTypes: ['question', 'action_card'],
+            expectedTargetStageId,
           },
         },
       };
@@ -672,6 +695,8 @@ function resolveTurnPlan(
             validationOptions: {
               mode: 'single_task',
               expectedFrameTypes: ['action_card'],
+              minTasks: SINGLE_TASK_ACTION_TASK_COUNT,
+              maxTasks: SINGLE_TASK_ACTION_TASK_COUNT,
             },
           },
         };
@@ -688,6 +713,8 @@ function resolveTurnPlan(
           validationOptions: {
             mode: 'single_task',
             expectedFrameTypes: ['question', 'action_card'],
+            minTasks: SINGLE_TASK_ACTION_TASK_COUNT,
+            maxTasks: SINGLE_TASK_ACTION_TASK_COUNT,
           },
         },
       };
@@ -780,6 +807,7 @@ export async function runW1Turn(
     promptStage: plan.promptStage,
     qaRound: workingSession.qaRound,
     forceDraft: plan.forceDraft,
+    resumeInMode: action.type === 'resume_in_mode',
     history: buildHistoryForPrompt(workingSession.messages),
     userInput: plan.userInputForPrompt,
     dumpContext: workingSession.dumpContext,
@@ -799,7 +827,15 @@ export async function runW1Turn(
       deps,
       {
         messages: promptMessages,
-        validationOptions: plan.validationOptions,
+        validationOptions: {
+          ...plan.validationOptions,
+          knownQuestionContext: plan.modeForPrompt === 'brain_dump' ? undefined : [
+            ...workingSession.messages.filter((message) => message.role === 'user').map((message) => message.content),
+            workingSession.dumpContext,
+            workingSession.pickedItem ?? '',
+            plan.userInputForPrompt ?? '',
+          ],
+        },
       },
       signal,
     );
@@ -827,11 +863,9 @@ export async function runW1Turn(
     if (frame.frame_type === 'question') {
       const nextRound = workingSession.qaRound + 1;
       const isDumpStage = workingSession.stage === 'dump_calm';
+      const isPickOne = isDumpStage && (nextRound >= DUMP_CALM_MAX_ROUNDS || isPickOneQuestion(frame.question));
       const nextStage: W1Stage =
-        isDumpStage &&
-        (nextRound >= DUMP_CALM_MAX_ROUNDS || isDumpConvergenceQuestion(frame.question))
-          ? 'pick_one'
-          : workingSession.stage;
+        isPickOne ? 'pick_one' : workingSession.stage;
 
       return {
         ok: true,
@@ -841,7 +875,7 @@ export async function runW1Turn(
           qaRound: nextRound,
           messages: nextMessages,
           dumpContext: nextDumpContext,
-          dumpItems: isDumpStage ? [...frame.question.quick_options] : workingSession.dumpItems,
+          dumpItems: isPickOne ? [...frame.question.quick_options] : workingSession.dumpItems,
           suggestedTargetMode: isDumpStage
             ? (workingSession.suggestedTargetMode ?? 'single_task')
             : workingSession.suggestedTargetMode,
@@ -891,23 +925,6 @@ export async function runW1Turn(
         ? 'single_task'
         : (workingSession.mode ?? 'single_task');
 
-    const selectedStageId =
-      nextMode === 'long_term_goal'
-        ? workingSession.skeletonDraft
-          ? workingSession.skeletonDraft.selected_stage_temp_id
-          : frame.action_card.target_stage_id
-        : null;
-
-    const normalizedActionCard: ActionCardPayload = {
-      ...frame.action_card,
-      target_stage_id: selectedStageId,
-    };
-
-    const normalizedFrame: W1OutputFrame = {
-      ...frame,
-      action_card: normalizedActionCard,
-    };
-
     return {
       ok: true,
       nextSession: {
@@ -919,11 +936,11 @@ export async function runW1Turn(
         dumpContext: nextDumpContext,
         currentQuestion: null,
         currentEmpathyLine: '',
-        actionDraft: normalizedActionCard,
+        actionDraft: frame.action_card,
         lastUserInput: '',
         adjustmentFeedback: '',
       },
-      frame: normalizedFrame,
+      frame,
       repaired: response.repaired,
       attempts: response.attempts,
     };

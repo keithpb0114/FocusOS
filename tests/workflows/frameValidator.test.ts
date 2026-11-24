@@ -2,6 +2,69 @@ import { describe, expect, it } from 'vitest';
 import { validateWorkflowFrame } from '../../src/workflows/validators';
 
 describe('frameValidator 4 维质检与边界校验', () => {
+  it.each([
+    ['截止是哪天，你手上又有什么资料？', '', 'QUESTION_MULTIPLE_QUESTIONS'],
+    ['先从哪一块开始？', '拖延是不对的。', 'PREACHY_TONE_FORBIDDEN'],
+    ['先从哪一块开始？', '输入已加密保护。', 'FORBIDDEN_SECURITY_CLAIM'],
+  ])('拒绝不符合 v0.2 问答契约的动态文本 %s %s', (question, empathy, code) => {
+    const result = validateWorkflowFrame({
+      frame_type: 'question', empathy_line: empathy,
+      question: { text: question, quick_options: ['列两个标题', '找一份模板'] },
+    });
+    expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code })]));
+  });
+
+  it('区分一题里的备选项、已知期限和未知上手条件', () => {
+    const frame = {
+      frame_type: 'question', question: {
+        text: '手头有哪些现成材料，比如报告还是表格？', quick_options: ['已有数据表', '有一份旧报告'],
+      },
+    };
+    expect(validateWorkflowFrame(frame, { knownQuestionContext: ['周五交材料'] }).ok).toBe(true);
+    const deadlineFrame = { ...frame, question: { ...frame.question, text: '材料什么时候交？' } };
+    expect(validateWorkflowFrame(deadlineFrame, { knownQuestionContext: ['还没定什么时候交'] }).ok).toBe(true);
+    expect(validateWorkflowFrame(deadlineFrame, { knownQuestionContext: ['周五交论文，还需要交材料'] }).ok).toBe(true);
+    const clockFrame = { ...frame, question: { ...frame.question, text: '材料几点交？' } };
+    expect(validateWorkflowFrame(clockFrame, { knownQuestionContext: ['周五交材料'] }).ok).toBe(true);
+  });
+
+  it.each(['没有了', '想不起来', '还有别的事吗', '其他原因', '随便'])('后台收敛或显式 pick_one 均拦截非待办选项 %s', (filler) => {
+    const question = { text: '先选哪一件？', quick_options: ['寄出材料', filler] };
+    for (const result of [
+      validateWorkflowFrame({ frame_type: 'question', question }, { requirePickOneOptions: true }),
+      validateWorkflowFrame({ frame_type: 'question', question: { ...question, question_kind: 'pick_one' } }),
+    ]) {
+      expect(result.errors).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'PICK_ONE_OPTIONS_NOT_ACTIONABLE' }),
+      ]));
+    }
+  });
+
+  it('行动卡与拆细卡各有时长硬边界，范围词不会误杀可验证的微成果', () => {
+    const steps = [5, 15].map((est_minutes) => ({ title: '复制模板里的全部 3 个标题', est_minutes }));
+    const action = (micro_steps = steps, summary = '现有三标题模板') => ({
+      frame_type: 'action_card', action_card: {
+        tasks: [{ temp_id: 't1', title: '复制模板', is_primary: true, micro_steps }],
+        initial_background_summary: summary,
+      },
+    });
+    expect(validateWorkflowFrame(action(), { mode: 'single_task' }).ok).toBe(true);
+    expect(validateWorkflowFrame(action([{ ...steps[0], est_minutes: 1 }, { ...steps[1], est_minutes: 30 }])).errors)
+      .toMatchObject([{ code: 'MICRO_STEP_MINUTES_OUT_OF_RANGE' }, { code: 'MICRO_STEP_MINUTES_OUT_OF_RANGE' }]);
+    expect(validateWorkflowFrame(action(undefined, '资料已加密存储')).errors)
+      .toMatchObject([{ code: 'FORBIDDEN_SECURITY_CLAIM', path: 'action_card.initial_background_summary' }]);
+    const split = {
+      frame_type: 'split_card', split_card: {
+        source_step_id: 'x', replacement_steps: [{ ...steps[0], est_minutes: 2 }, steps[0]],
+      },
+    };
+    expect(validateWorkflowFrame(split).ok).toBe(true);
+    expect(validateWorkflowFrame({ ...split, split_card: { ...split.split_card, replacement_steps: steps } }).errors)
+      .toMatchObject([{ code: 'MICRO_STEP_MINUTES_OUT_OF_RANGE' }]);
+    expect(validateWorkflowFrame({ ...split, background_patch: {
+      has_update: true, change_note: '已有模板', merged_summary: '摘要已加密保护',
+    } }).errors).toMatchObject([{ code: 'FORBIDDEN_SECURITY_CLAIM', path: 'background_patch.merged_summary' }]);
+  });
   it('question 帧严格校验 empathy_line + question.text <= 60 字精确边界', () => {
     const empathy25 = '一二三四五六七八九十一二三四五六七八九十一二三四五';
     const text35 = '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五';
@@ -283,8 +346,8 @@ describe('frameValidator 4 维质检与边界校验', () => {
     }
   });
 
-  it('single_task 默认兼容 1–5 任务（F4-B7 2 任务仅 1 个展开步骤通过），仍拦截 >5 与 0/2 个主任务、est_minutes=0/1.5', () => {
-    const f4b7Compatible = validateWorkflowFrame(
+  it('single_task 严格为 1 个任务，拦截 0/2 个主任务及无效时长', () => {
+    const singleTask = validateWorkflowFrame(
       {
         frame_type: 'action_card',
         action_card: {
@@ -299,19 +362,18 @@ describe('frameValidator 4 维质检与边界校验', () => {
                 { title: '补充两条关键数据并保存', est_minutes: 5 },
               ],
             },
-            { temp_id: 't2', title: '待拆解的后续任务', is_primary: false, micro_steps: [] },
           ],
           initial_background_summary: `   ${'字'.repeat(300)}   `,
         },
       },
       { mode: 'single_task' },
     );
-    expect(f4b7Compatible.ok).toBe(true);
-    if (f4b7Compatible.ok && f4b7Compatible.frame.frame_type === 'action_card') {
-      expect(f4b7Compatible.frame.action_card.initial_background_summary).toHaveLength(300);
+    expect(singleTask.ok).toBe(true);
+    if (singleTask.ok && singleTask.frame.frame_type === 'action_card') {
+      expect(singleTask.frame.action_card.initial_background_summary).toHaveLength(300);
     }
 
-    const narrowedMaxTasks = validateWorkflowFrame(
+    const twoTasks = validateWorkflowFrame(
       {
         frame_type: 'action_card',
         action_card: {
@@ -331,11 +393,11 @@ describe('frameValidator 4 维质检与边界校验', () => {
           initial_background_summary: '摘要',
         },
       },
-      { mode: 'single_task', maxTasks: 1 },
+      { mode: 'single_task' },
     );
-    expect(narrowedMaxTasks.ok).toBe(false);
-    if (!narrowedMaxTasks.ok) {
-      expect(narrowedMaxTasks.errors.some((e) => e.code === 'ACTION_TASKS_COUNT_OUT_OF_RANGE')).toBe(true);
+    expect(twoTasks.ok).toBe(false);
+    if (!twoTasks.ok) {
+      expect(twoTasks.errors.some((e) => e.code === 'ACTION_TASKS_COUNT_OUT_OF_RANGE')).toBe(true);
     }
 
     const sixTasks = validateWorkflowFrame(

@@ -33,9 +33,11 @@ export function FocusTimerView() {
     activeTimer,
     timerNowMs,
     goalTree,
+    lastError,
     pendingTaskCompletionPromptTaskId,
     tickTimer,
     startStepTimer,
+    startW2Split,
     pauseStepTimer,
     completeStep,
     exitTimerForNow,
@@ -47,9 +49,11 @@ export function FocusTimerView() {
       activeTimer: s.activeTimer,
       timerNowMs: s.timerNowMs,
       goalTree: s.goalTree,
+      lastError: s.lastError,
       pendingTaskCompletionPromptTaskId: s.pendingTaskCompletionPromptTaskId,
       tickTimer: s.tickTimer,
       startStepTimer: s.startStepTimer,
+      startW2Split: s.startW2Split,
       pauseStepTimer: s.pauseStepTimer,
       completeStep: s.completeStep,
       exitTimerForNow: s.exitTimerForNow,
@@ -108,6 +112,11 @@ export function FocusTimerView() {
         className="mx-auto max-w-lg py-6 sm:py-12"
       >
         <div className={`${CALM_SURFACE_CLASSES.card} space-y-8 p-6 text-center sm:p-10`}>
+          {lastError && (
+            <p role="alert" className={`${CALM_SURFACE_CLASSES.gentleNotice} px-3 py-2 text-sm`}>
+              {lastError}
+            </p>
+          )}
           <div className="space-y-2">
             <span className={CALM_SURFACE_CLASSES.sageBadge}>
               {isRunning ? '正在专注这一步' : '已暂停 · 进度已保存'}
@@ -163,7 +172,14 @@ export function FocusTimerView() {
             </button>
           </div>
 
-          <div className="pt-2">
+          <div className="flex flex-wrap justify-center gap-4 pt-2">
+            <button
+              type="button"
+              onClick={() => void startW2Split(currentStep.id)}
+              className="text-xs font-medium text-[#355A48] hover:underline"
+            >
+              卡住了，帮我再拆细
+            </button>
             <button
               type="button"
               onClick={() => {

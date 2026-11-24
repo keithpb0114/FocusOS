@@ -67,21 +67,22 @@ export function DisclosureModal({ previewOpen = false, onClosePreview }: Disclos
         <div className="mt-5 space-y-3 rounded-xl bg-[#FAF9F6] p-4 text-sm leading-relaxed text-slate-700">
           <p>
             <span className="font-medium text-slate-800">1. 对接服务方：</span>
-            仅在您主动发起 AI 梳理、切换草案或重调骨架时，使用您自行配置的{' '}
+            您主动发起 AI 梳理、重调草案、再拆细或局部展开时，会使用您自行配置的{' '}
             <span className="font-medium text-[#355A48]">DeepSeek API</span> 发出请求。
           </p>
           <p>
             <span className="font-medium text-slate-800">2. 发送文本范围：</span>
             仅包含当前梳理所需的<span className="font-medium">用户输入</span>、
-            <span className="font-medium">目标背景摘要</span>与
-            <span className="font-medium">当前节点上下文</span>。
+            <span className="font-medium">目标背景摘要</span>、
+            <span className="font-medium">当前节点上下文</span>与
+            <span className="font-medium">同级事项的进度</span>。
           </p>
           <p>
             <span className="font-medium text-slate-800">3. 数据用途：</span>
             仅用于协助拆解目标、生成梳理提问与可执行步骤草案，不用于无关用途。
           </p>
           <p className="text-xs text-slate-500">
-            您的目标列表、步骤进度与 API Key 仅保存在本机浏览器存储中；即使暂不使用 AI，离线查看列表、正计时与勾选完成依然完全可用。
+            应用在本机浏览器保存目标列表、步骤进度与 API Key。离线时仍可查看列表、正计时和勾选完成。
           </p>
         </div>
 

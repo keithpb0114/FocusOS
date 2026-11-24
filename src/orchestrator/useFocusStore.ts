@@ -3,10 +3,10 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import {
   createHttpAdapter,
   createStorageAdapter,
-  type GoalNode,
+  ENTITY_NOT_FOUND_OR_CLEARED,
+  type CalculateTimerSettlement,
   type GoalTree,
   type HttpAdapter,
-  type StageNode,
   type StorageAdapter,
   type TaskNode,
 } from '../adapters';
@@ -23,6 +23,7 @@ import {
   type W1Mode,
 } from '../domain';
 import {
+  FORBIDDEN_ENCRYPTION_CLAIM_RE,
   runW1Turn,
   W1Engine,
   type DeepSeekClientDeps,
@@ -65,12 +66,14 @@ import {
   completeStepWithoutActiveTimer,
   computeTodayAchievement,
   createActiveTimer,
+  observeTimerNow,
   settleTimerSegment,
   sortScheduleBlocks,
   undoStepCompletionState,
   type ActiveTimerState,
   type TodayAchievement,
 } from './timerService';
+import { createW2Controller, type W2StoreState } from './w2Controller';
 
 export type {
   GoalNode,
@@ -116,7 +119,7 @@ export interface FocusStoreDeps {
   createId?: () => string;
 }
 
-export interface FocusStoreState {
+export interface FocusStoreState extends W2StoreState {
   // 视图与生命周期
   activeView: FocusView;
   hydrated: boolean;
@@ -171,6 +174,7 @@ export interface FocusStoreState {
   saveApiKey: (rawKey: string) => Promise<ActionFeedbackResult>;
   clearApiKey: () => Promise<void>;
   acceptDisclosure: () => Promise<void>;
+  openDisclosureModal: () => void;
   dismissDisclosureModal: () => void;
   resetDisclosure: () => Promise<void>;
   clearBusinessData: () => Promise<void>;
@@ -183,6 +187,7 @@ export interface FocusStoreState {
   escapeToDraft: (input?: string) => Promise<W1StepResult>;
   selectDumpItem: (item: string, targetMode?: W1TargetMode) => void;
   switchDumpTargetMode: (targetMode: W1TargetMode) => void;
+  switchW1Mode: (targetMode: W1TargetMode) => Promise<W1StepResult | null>;
   proceedAfterDumpPick: (extraInput?: string) => Promise<W1StepResult>;
   adjustSkeleton: (feedback?: string) => Promise<W1StepResult | null>;
   confirmSkeleton: () => Promise<W1StepResult | null>;
@@ -293,21 +298,8 @@ function createEmptyAchievement(date: string): TodayAchievement {
     totalSeconds: 0,
     totalMinutes: 0,
     completedSteps: [],
+    carriedSteps: [],
   };
-}
-
-function findGoalNode(tree: GoalTree, goalId: string): GoalNode | null {
-  return tree.goals.find((goalNode) => goalNode.goal.id === goalId) ?? null;
-}
-
-function findStageNode(tree: GoalTree, stageId: string): StageNode | null {
-  for (const goalNode of tree.goals) {
-    const found = goalNode.stages.find((stageNode) => stageNode.stage.id === stageId);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
 }
 
 function findTaskNode(tree: GoalTree, taskId: string): TaskNode | null {
@@ -399,6 +391,12 @@ function writePersistedDebugLogs(logs: readonly DeepSeekDebugLogEntry[]): void {
   }
 }
 
+const debugPreviewClaimPattern = new RegExp(FORBIDDEN_ENCRYPTION_CLAIM_RE.source, 'g');
+
+export function formatWorkflowDebugPreview(text: string): string {
+  return text.replace(debugPreviewClaimPattern, '[已隐藏违规文案]');
+}
+
 function printConsoleDebugLog(entry: DeepSeekDebugLogEntry): void {
   try {
     const isVitest =
@@ -413,7 +411,7 @@ function printConsoleDebugLog(entry: DeepSeekDebugLogEntry): void {
         : entry.outcome === 'repaired'
           ? '静默修复通过'
           : `异常(${entry.errorCode ?? 'ERROR'})`;
-    const title = `[FocusOS W1] ${tag} · frame=${entry.frameType ?? 'none'} · ${entry.totalDurationMs}ms (${entry.totalAttempts}次请求)`;
+    const title = `[FocusOS] ${tag} · frame=${entry.frameType ?? 'none'} · ${entry.totalDurationMs}ms (${entry.totalAttempts}次请求)`;
     if (typeof console.groupCollapsed === 'function') {
       console.groupCollapsed(title);
       console.log('概览:', {
@@ -445,6 +443,27 @@ function printConsoleDebugLog(entry: DeepSeekDebugLogEntry): void {
   }
 }
 
+function appendCommittedPlan(tree: GoalTree, { payload }: CommittedPlanResult): GoalTree {
+  const tasks = payload.tasks.map((task): TaskNode => ({
+    task,
+    microSteps: payload.microSteps.filter((step) => step.task_id === task.id),
+  }));
+  if (!payload.goal) {
+    return { ...tree, looseTasks: [...tree.looseTasks, ...tasks] };
+  }
+  return {
+    ...tree,
+    goals: [...tree.goals, {
+      goal: payload.goal,
+      stages: (payload.stages ?? []).map((stage) => ({
+        stage,
+        tasks: tasks.filter(({ task }) => task.stage_id === stage.id),
+      })),
+      directTasks: tasks.filter(({ task }) => task.stage_id === null),
+    }],
+  };
+}
+
 /**
  * 创建独立的 FocusOS Zustand Store 实例（纯 vanilla，支持 Node 单测依赖注入）
  */
@@ -453,6 +472,7 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
   const http = deps.http ?? createHttpAdapter();
   const now = deps.now ?? (() => new Date());
   const createId = deps.createId ?? createEntityId;
+  const monotonicNow = () => deps.now ? undefined : globalThis.performance?.now();
 
   let activeAbortController: AbortController | null = null;
   let activeRequestToken = 0;
@@ -527,8 +547,10 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       const todayAchievement = computeTodayAchievement(todayDate, goalTree, todayStepSessions);
 
       const currentTimer = get().activeTimer;
-      const nextTimer =
-        currentTimer && findStepNode(goalTree, currentTimer.stepId) ? currentTimer : null;
+      const timerStep = currentTimer && findStepNode(goalTree, currentTimer.stepId)?.step;
+      const focusedUnstartedStep = timerStep?.status === 'todo' && currentTimer?.status === 'paused' &&
+        currentTimer.segmentId === undefined;
+      const nextTimer = focusedUnstartedStep || timerStep?.status === currentTimer?.status ? currentTimer : null;
       const currentPromptTaskId = get().pendingTaskCompletionPromptTaskId;
       const nextPromptTaskId =
         currentPromptTaskId && findTaskNode(goalTree, currentPromptTaskId)
@@ -554,34 +576,78 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       };
     };
 
-    const pauseActiveTimerInternal = async (): Promise<void> => {
-      const currentTimer = get().activeTimer;
-      if (!currentTimer || currentTimer.status !== 'running') {
+    const dataChangedMessage = '本地数据已被清空或变更，界面已同步为最新状态。';
+    const timerInUseMessage = '这一步正在另一个页面计时，可以回到那个页面继续。';
+
+    const syncMissingEntity = async (error: unknown): Promise<void> => {
+      if (typeof error !== 'object' || error === null || !('code' in error) ||
+        error.code !== ENTITY_NOT_FOUND_OR_CLEARED) {
+        throw error;
+      }
+      await refreshBusinessState();
+      set({ lastError: dataChangedMessage });
+    };
+
+    const saveEntityEdit = async (write: () => Promise<void>): Promise<ActionFeedbackResult> => {
+      try {
+        await write();
+      } catch (error) {
+        await syncMissingEntity(error);
+        return { ok: false, error: dataChangedMessage };
+      }
+      await refreshBusinessState();
+      set({ lastError: null });
+      return { ok: true };
+    };
+
+    const recoverTimer = (stepId: string): Promise<boolean> => {
+      const recover: CalculateTimerSettlement = (step, segment) => {
+        const nowMs = now().getTime();
+        const timer = createActiveTimer(step, Number.isFinite(segment.startedAtMs) ? segment.startedAtMs : nowMs);
+        let slice = 0;
+        return settleTimerSegment(step, timer, 'paused', nowMs, () => `${segment.id}:${slice++}`);
+      };
+      return storage.recoverTimerSegment(stepId, recover);
+    };
+
+    const getObservedTimerNow = (timer: ActiveTimerState, wallNowMs = now().getTime()): number => (
+      observeTimerNow(timer, get().timerNowMs, wallNowMs, monotonicNow())
+    );
+
+    const finishActiveTimer = async (
+      timer: ActiveTimerState,
+      status: 'paused' | 'completed',
+    ): Promise<void> => {
+      if (!timer.segmentId) {
         return;
       }
-      const nowMs = now().getTime();
-      const found = findStepNode(get().goalTree, currentTimer.stepId);
-      if (!found) {
-        set({ activeTimer: null });
-        return;
-      }
-
-      const settled = settleTimerSegment(
-        found.step,
-        currentTimer,
-        'paused',
-        nowMs,
-        createId,
-      );
-      await storage.upsertMicroStep(settled.updatedStep);
-      for (const session of settled.newSessions) {
-        await storage.appendStepSession(session);
-      }
-
-      set({
-        activeTimer: settled.updatedTimer,
-        timerNowMs: nowMs,
+      const nowMs = getObservedTimerNow(timer);
+      let pausedTimer: ActiveTimerState | null = null;
+      const finished = await storage.finishTimerSegment(timer.stepId, timer.segmentId, (step, segment) => {
+        let slice = 0;
+        const settled = settleTimerSegment(step, timer, status, nowMs, () => `${segment.id}:${slice++}`);
+        if (status === 'paused') {
+          pausedTimer = settled.updatedTimer;
+        }
+        return settled;
       });
+      set({ activeTimer: finished ? pausedTimer : null, timerNowMs: nowMs });
+      if (!finished) {
+        set({ lastError: dataChangedMessage });
+      }
+    };
+
+    const pauseActiveTimerInternal = async (): Promise<void> => {
+      const timer = get().activeTimer;
+      if (timer?.status !== 'running') {
+        return;
+      }
+      try {
+        await finishActiveTimer(timer, 'paused');
+      } catch (error) {
+        await syncMissingEntity(error);
+        return;
+      }
       await refreshBusinessState();
     };
 
@@ -719,7 +785,29 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
         : { ...result, nextSession: nextSessionOnError };
     };
 
+    const { cancelW2Request, ...w2State } = createW2Controller({
+      get,
+      set,
+      storage,
+      clientDeps,
+      now,
+      createId,
+      refreshBusinessState,
+      syncMissingEntity,
+      findStepNode,
+      findTaskNode,
+      prepareTimer: (stepId) => runTimerTransition(async () => {
+        const timer = get().activeTimer;
+        if (timer?.stepId === stepId && timer.status === 'running') {
+          await pauseActiveTimerInternal();
+          return true;
+        }
+        return recoverTimer(stepId);
+      }),
+    });
+
     return {
+      ...w2State,
       activeView: 'home',
       hydrated: false,
       isHydrating: false,
@@ -781,59 +869,22 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           const settings = await storage.getSettings();
           set({ settings, debugLogs: readPersistedDebugLogs() });
 
-          // 恢复并结算上次刷新/关闭页面时仍处于 running 状态的步骤，防止丢失当段秒数或残留 running
           const initialTree = await storage.getGoalTree();
-          const runningSteps: Array<{ step: MicroStep; taskId: string }> = [];
-          for (const goalNode of initialTree.goals) {
-            for (const stageNode of goalNode.stages) {
-              for (const taskNode of stageNode.tasks) {
-                for (const step of taskNode.microSteps) {
-                  if (step.status === 'running') {
-                    runningSteps.push({ step, taskId: taskNode.task.id });
-                  }
-                }
-              }
-            }
-            for (const taskNode of goalNode.directTasks) {
-              for (const step of taskNode.microSteps) {
-                if (step.status === 'running') {
-                  runningSteps.push({ step, taskId: taskNode.task.id });
-                }
-              }
-            }
-          }
-          for (const taskNode of initialTree.looseTasks) {
-            for (const step of taskNode.microSteps) {
+          const tasks = [
+            ...initialTree.looseTasks,
+            ...initialTree.goals.flatMap(({ directTasks, stages }) => [
+              ...directTasks,
+              ...stages.flatMap(({ tasks: stageTasks }) => stageTasks),
+            ]),
+          ];
+          for (const { microSteps } of tasks) {
+            for (const step of microSteps) {
               if (step.status === 'running') {
-                runningSteps.push({ step, taskId: taskNode.task.id });
-              }
-            }
-          }
-
-          if (runningSteps.length > 0) {
-            const nowMs = now().getTime();
-            for (const { step, taskId } of runningSteps) {
-              const parsedStartMs = Date.parse(step.updated_at);
-              const startedAtMs = Number.isFinite(parsedStartMs) ? parsedStartMs : nowMs;
-              const recoveredTimer: ActiveTimerState = {
-                stepId: step.id,
-                taskId,
-                status: 'running',
-                baseElapsedSeconds: step.elapsed_seconds,
-                startedAtMs,
-                startedAtIso: step.updated_at,
-                sessionDate: getLocalDateString(new Date(startedAtMs)),
-              };
-              const settled = settleTimerSegment(
-                step,
-                recoveredTimer,
-                'paused',
-                Math.max(startedAtMs, nowMs),
-                createId,
-              );
-              await storage.upsertMicroStep(settled.updatedStep);
-              for (const sess of settled.newSessions) {
-                await storage.appendStepSession(sess);
+                try {
+                  await recoverTimer(step.id);
+                } catch (error) {
+                  await syncMissingEntity(error);
+                }
               }
             }
           }
@@ -868,13 +919,14 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       },
 
       async clearApiKey() {
+        cancelW2Request();
         const wasInFlight = get().w1Loading || activeAbortController !== null;
         if (wasInFlight) {
           abortInFlightRequest();
         }
         await storage.deleteSetting('api_key');
         const settings = await storage.getSettings();
-        const preservedDraft = get().w1InputDraft || get().pendingW1Action?.preservedDraft || '';
+        const preservedDraft = get().w1InputDraft;
         set({
           settings,
           w1Loading: false,
@@ -889,6 +941,7 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
         await storage.saveSetting('disclosure_accepted_at', toUtcIso(now()));
         const settings = await storage.getSettings();
         const pending = get().pendingW1Action;
+        const retryW2 = get().w2Error?.code === 'DISCLOSURE_REQUIRED';
 
         set({
           settings,
@@ -897,9 +950,15 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           lastError: null,
         });
 
-        if (pending) {
+        if (retryW2) {
+          await get().retryW2();
+        } else if (pending) {
           await get().retryPendingW1Action();
         }
+      },
+
+      openDisclosureModal() {
+        set({ isDisclosureModalOpen: true });
       },
 
       dismissDisclosureModal() {
@@ -909,6 +968,7 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       },
 
       async resetDisclosure() {
+        cancelW2Request();
         const wasInFlight = get().w1Loading || activeAbortController !== null;
         if (wasInFlight) {
           abortInFlightRequest();
@@ -916,7 +976,7 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
         await storage.deleteSetting('disclosure_accepted');
         await storage.deleteSetting('disclosure_accepted_at');
         const settings = await storage.getSettings();
-        const preservedDraft = get().w1InputDraft || get().pendingW1Action?.preservedDraft || '';
+        const preservedDraft = get().w1InputDraft;
         set({
           settings,
           w1Loading: false,
@@ -928,6 +988,7 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
 
       async clearBusinessData() {
         abortInFlightRequest();
+        get().closeW2();
         await storage.clearBusinessData();
         const todayDate = getLocalDateString(now());
 
@@ -990,13 +1051,21 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       },
 
       setW1InputDraft(input) {
-        const currentError = get().w1Error;
+        const { w1Error, w1Session, pendingW1Action } = get();
+        const isClearedEscape = pendingW1Action?.action.type === 'escape_to_draft' && !input.trim();
         set({
           w1InputDraft: input,
+          ...(isClearedEscape ? {
+            w1Session: { ...w1Session, lastUserInput: '' },
+            pendingW1Action: {
+              action: { type: 'escape_to_draft', input: '' },
+              preservedDraft: input,
+            },
+          } : {}),
           w1Error:
-            currentError?.code === 'EMPTY_INPUT' && input.trim().length > 0
+            w1Error?.code === 'EMPTY_INPUT' && input.trim().length > 0
               ? null
-              : currentError,
+              : w1Error,
         });
       },
 
@@ -1071,6 +1140,31 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           w1Session: nextSession,
           w1Error: null,
         });
+      },
+
+      async switchW1Mode(targetMode) {
+        const { w1Session, w1InputDraft, w1Loading } = get();
+        if (w1Loading) {
+          return null;
+        }
+        const nextSession = W1Engine.switchModeWithContext(w1Session, targetMode);
+        if (nextSession === w1Session) {
+          return null;
+        }
+
+        set({
+          w1Session: nextSession,
+          w1Error: null,
+          pendingW1Action: null,
+          skeletonDraft: null,
+          draftValidationError: null,
+        });
+
+        const hasUserContext = nextSession.messages.some((turn) => turn.role === 'user');
+        if (!w1InputDraft.trim() && hasUserContext) {
+          return executeW1Turn({ type: 'resume_in_mode' }, w1InputDraft, nextSession);
+        }
+        return null;
       },
 
       async proceedAfterDumpPick(extraInput) {
@@ -1449,12 +1543,11 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
             return gatewayResult;
           }
 
-          await refreshBusinessState();
-
           const { result } = gatewayResult;
           const committedSession = W1Engine.markCommitted(session);
 
-          set({
+          set((state) => ({
+            goalTree: appendCommittedPlan(state.goalTree, result),
             w1Session: committedSession,
             skeletonDraft: null,
             actionDraft: null,
@@ -1468,7 +1561,13 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
               createdTaskIds: result.createdTaskIds,
             },
             isIcebreakerModalOpen: true,
-          });
+          }));
+
+          try {
+            await refreshBusinessState();
+          } catch {
+            // 计划已保存，先用提交载荷显示清单与破冰出口。
+          }
 
           return gatewayResult;
         } catch (err) {
@@ -1553,16 +1652,6 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       },
 
       async addToTodaySchedule(taskId, slotType = 'morning', options) {
-        let taskNode = findTaskNode(get().goalTree, taskId);
-        if (!taskNode) {
-          const latestTree = await storage.getGoalTree();
-          taskNode = findTaskNode(latestTree, taskId);
-        }
-        if (!taskNode) {
-          set({ lastError: '未找到要排入今日时段的任务。' });
-          return null;
-        }
-
         const scheduleDate = options?.date ?? getLocalDateString(now());
         const existingForDate = await storage.listScheduleBlocks(scheduleDate);
         const sameSlotCount = existingForDate.filter((b) => b.slot_type === slotType).length;
@@ -1581,26 +1670,12 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           updated_at: nowIso,
         };
 
-        await storage.upsertScheduleBlock(block);
-        await refreshBusinessState();
-        return block;
+        const saved = await saveEntityEdit(() => storage.insertScheduleBlock(block));
+        return saved.ok ? block : null;
       },
 
       async completeScheduleBlock(blockId) {
-        const allBlocks = await storage.listScheduleBlocks();
-        const target = allBlocks.find((b) => b.id === blockId);
-        if (!target) {
-          return;
-        }
-
-        const updated: ScheduleBlock = {
-          ...target,
-          status: 'completed',
-          updated_at: toUtcIso(now()),
-        };
-
-        await storage.upsertScheduleBlock(updated);
-        await refreshBusinessState();
+        await saveEntityEdit(() => storage.completeScheduleBlock(blockId, toUtcIso(now())));
       },
 
       async startStepTimer(stepId) {
@@ -1616,34 +1691,30 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
             }
           }
 
-          let found = findStepNode(get().goalTree, stepId);
-          if (!found) {
-            const latestTree = await storage.getGoalTree();
-            set({ goalTree: latestTree });
-            found = findStepNode(latestTree, stepId);
-          }
-          if (!found) {
-            set({ lastError: '未找到要开始计时的步骤。' });
+          const segmentId = createEntityId();
+          const nowMs = now().getTime();
+          const monotonicStartedAtMs = monotonicNow();
+          let step: MicroStep | null;
+          try {
+            const ready = await recoverTimer(stepId);
+            step = ready ? await storage.beginTimerSegment(stepId, { id: segmentId, startedAtMs: nowMs }) : null;
+          } catch (error) {
+            await syncMissingEntity(error);
             return;
           }
-
-          const nowMs = now().getTime();
-          const nextTimer = createActiveTimer(found.step, nowMs);
-          const updatedStep: MicroStep = {
-            ...found.step,
-            status: 'running',
-            completed_at: null,
-            updated_at: toUtcIso(nowMs),
-          };
-
-          await storage.upsertMicroStep(updatedStep);
+          if (!step) {
+            await refreshBusinessState();
+            set({ lastError: timerInUseMessage });
+            return;
+          }
+          const nextTimer = createActiveTimer(step, nowMs, { segmentId, monotonicStartedAtMs });
           set({
             activeTimer: nextTimer,
             timerNowMs: nowMs,
             activeView: 'timer',
             lastError: null,
             pendingTaskCompletionPromptTaskId:
-              get().pendingTaskCompletionPromptTaskId === found.taskNode.task.id
+              get().pendingTaskCompletionPromptTaskId === step.task_id
                 ? null
                 : get().pendingTaskCompletionPromptTaskId,
           });
@@ -1652,8 +1723,11 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       },
 
       tickTimer(nowMs) {
+        const timer = get().activeTimer;
         set({
-          timerNowMs: nowMs ?? now().getTime(),
+          timerNowMs: timer?.status === 'running'
+            ? getObservedTimerNow(timer, nowMs)
+            : nowMs ?? now().getTime(),
         });
       },
 
@@ -1678,40 +1752,36 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
 
       async completeStep(stepId) {
         return runTimerTransition(async () => {
-          const latestTree = await storage.getGoalTree();
-          const found = findStepNode(latestTree, stepId);
-          if (!found) {
-            set({ activeTimer: null });
-            await refreshBusinessState();
+          const currentTimer = get().activeTimer;
+          try {
+            if (currentTimer?.stepId === stepId && currentTimer.status === 'running') {
+              await finishActiveTimer(currentTimer, 'completed');
+            } else {
+              const ready = await recoverTimer(stepId);
+              const latestTree = await storage.getGoalTree();
+              const found = findStepNode(latestTree, stepId);
+              if (!found) {
+                await refreshBusinessState();
+                set({ lastError: dataChangedMessage });
+                return;
+              }
+              const { status, completed_at, updated_at } = completeStepWithoutActiveTimer(found.step, now().getTime());
+              if (!ready || !await storage.updateMicroStep(stepId, { status, completed_at, updated_at })) {
+                await refreshBusinessState();
+                set({ lastError: timerInUseMessage });
+                return;
+              }
+              if (currentTimer?.stepId === stepId) {
+                set({ activeTimer: null });
+              }
+            }
+          } catch (error) {
+            await syncMissingEntity(error);
             return;
           }
 
-          const nowMs = now().getTime();
-          const currentTimer = get().activeTimer;
-
-          if (currentTimer && currentTimer.stepId === stepId) {
-            const settled = settleTimerSegment(
-              found.step,
-              currentTimer,
-              'completed',
-              nowMs,
-              createId,
-            );
-            await storage.upsertMicroStep(settled.updatedStep);
-            for (const session of settled.newSessions) {
-              await storage.appendStepSession(session);
-            }
-            set({
-              activeTimer: null,
-              timerNowMs: nowMs,
-            });
-          } else {
-            const completed = completeStepWithoutActiveTimer(found.step, nowMs);
-            await storage.upsertMicroStep(completed);
-          }
-
           const refreshed = await refreshBusinessState();
-          const updatedTaskNode = findTaskNode(refreshed.goalTree, found.taskNode.task.id);
+          const updatedTaskNode = findStepNode(refreshed.goalTree, stepId)?.taskNode;
           if (
             updatedTaskNode &&
             updatedTaskNode.task.status !== 'completed' &&
@@ -1731,8 +1801,13 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
             return;
           }
 
-          const reverted = undoStepCompletionState(found.step, now().getTime());
-          await storage.upsertMicroStep(reverted);
+          const { status, completed_at, updated_at } = undoStepCompletionState(found.step, now().getTime());
+          try {
+            await storage.updateMicroStep(stepId, { status, completed_at, updated_at }, 'completed');
+          } catch (error) {
+            await syncMissingEntity(error);
+            return;
+          }
 
           if (get().pendingTaskCompletionPromptTaskId === found.taskNode.task.id) {
             set({ pendingTaskCompletionPromptTaskId: null });
@@ -1743,22 +1818,14 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
       },
 
       async completeTask(taskId) {
-        const taskNode = findTaskNode(get().goalTree, taskId);
-        if (!taskNode) {
-          return;
-        }
-
-        await storage.upsertTask({
-          ...taskNode.task,
+        await saveEntityEdit(() => storage.updateTask(taskId, {
           status: 'completed',
           updated_at: toUtcIso(now()),
-        });
+        }));
 
         if (get().pendingTaskCompletionPromptTaskId === taskId) {
           set({ pendingTaskCompletionPromptTaskId: null });
         }
-
-        await refreshBusinessState();
       },
 
       dismissTaskCompletionPrompt() {
@@ -1772,22 +1839,10 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return validation;
         }
 
-        const goalNode = findGoalNode(get().goalTree, goalId);
-        if (!goalNode) {
-          const error = '未找到对应的目标。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
-        await storage.upsertGoal({
-          ...goalNode.goal,
+        return saveEntityEdit(() => storage.updateGoal(goalId, {
           background_summary: summary.trim(),
           updated_at: toUtcIso(now()),
-        });
-
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
+        }));
       },
 
       async updateTaskBackgroundSummary(taskId, summary) {
@@ -1797,22 +1852,10 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return validation;
         }
 
-        const taskNode = findTaskNode(get().goalTree, taskId);
-        if (!taskNode) {
-          const error = '未找到对应的任务。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
-        await storage.upsertTask({
-          ...taskNode.task,
+        return saveEntityEdit(() => storage.updateTask(taskId, {
           background_summary: summary.trim(),
           updated_at: toUtcIso(now()),
-        });
-
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
+        }));
       },
 
       async renameGoal(goalId, title) {
@@ -1823,22 +1866,10 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return { ok: false, error };
         }
 
-        const goalNode = findGoalNode(get().goalTree, goalId);
-        if (!goalNode) {
-          const error = '未找到对应的目标。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
-        await storage.upsertGoal({
-          ...goalNode.goal,
+        return saveEntityEdit(() => storage.updateGoal(goalId, {
           title: trimmed,
           updated_at: toUtcIso(now()),
-        });
-
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
+        }));
       },
 
       async renameStage(stageId, title, doneSignal) {
@@ -1849,24 +1880,11 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return { ok: false, error };
         }
 
-        const stageNode = findStageNode(get().goalTree, stageId);
-        if (!stageNode) {
-          const error = '未找到对应的阶段。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
-        await storage.upsertStage({
-          ...stageNode.stage,
+        return saveEntityEdit(() => storage.updateStage(stageId, {
           title: trimmed,
-          done_signal:
-            doneSignal !== undefined ? doneSignal.trim() : stageNode.stage.done_signal,
+          ...(doneSignal === undefined ? {} : { done_signal: doneSignal.trim() }),
           updated_at: toUtcIso(now()),
-        });
-
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
+        }));
       },
 
       async renameTask(taskId, title) {
@@ -1877,22 +1895,10 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return { ok: false, error };
         }
 
-        const taskNode = findTaskNode(get().goalTree, taskId);
-        if (!taskNode) {
-          const error = '未找到对应的任务。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
-        await storage.upsertTask({
-          ...taskNode.task,
+        return saveEntityEdit(() => storage.updateTask(taskId, {
           title: trimmed,
           updated_at: toUtcIso(now()),
-        });
-
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
+        }));
       },
 
       async renameMicroStep(stepId, title, estMinutes) {
@@ -1903,28 +1909,18 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return { ok: false, error };
         }
 
-        const found = findStepNode(get().goalTree, stepId);
-        if (!found) {
-          const error = '未找到对应的最小步骤。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
         const nextMinutes =
           estMinutes !== undefined && Number.isFinite(estMinutes) && estMinutes >= 1
             ? Math.floor(estMinutes)
-            : found.step.est_minutes;
+            : undefined;
 
-        await storage.upsertMicroStep({
-          ...found.step,
-          title: trimmed,
-          est_minutes: nextMinutes,
-          updated_at: toUtcIso(now()),
+        return saveEntityEdit(async () => {
+          await storage.updateMicroStep(stepId, {
+            title: trimmed,
+            ...(nextMinutes === undefined ? {} : { est_minutes: nextMinutes }),
+            updated_at: toUtcIso(now()),
+          });
         });
-
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
       },
 
       async addMicroStep(taskId, title, estMinutes = 5) {
@@ -1935,26 +1931,12 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           return { ok: false, error };
         }
 
-        const taskNode = findTaskNode(get().goalTree, taskId);
-        if (!taskNode) {
-          const error = '未找到对应的任务。';
-          set({ lastError: error });
-          return { ok: false, error };
-        }
-
         const nowIso = toUtcIso(now());
-        if (taskNode.task.status === 'pending_split') {
-          await storage.upsertTask({
-            ...taskNode.task,
-            status: 'active',
-            updated_at: nowIso,
-          });
-        }
 
         const nextMinutes =
           Number.isFinite(estMinutes) && estMinutes >= 1 ? Math.floor(estMinutes) : 5;
 
-        await storage.upsertMicroStep({
+        const saved = await saveEntityEdit(() => storage.insertMicroStep({
           id: createId(),
           task_id: taskId,
           title: trimmed,
@@ -1962,19 +1944,17 @@ export function createFocusStore(deps: FocusStoreDeps = {}): FocusStoreApi {
           status: 'todo',
           elapsed_seconds: 0,
           stuck_count: 0,
-          sort_order: taskNode.microSteps.length,
+          sort_order: 0,
           completed_at: null,
           created_at: nowIso,
           updated_at: nowIso,
-        });
+        }));
 
-        if (get().pendingTaskCompletionPromptTaskId === taskId) {
+        if (saved.ok && get().pendingTaskCompletionPromptTaskId === taskId) {
           set({ pendingTaskCompletionPromptTaskId: null });
         }
 
-        set({ lastError: null });
-        await refreshBusinessState();
-        return { ok: true };
+        return saved;
       },
 
       async deleteGoal(goalId) {

@@ -147,7 +147,7 @@ export function makeActionPayload(
           is_primary: true,
           micro_steps: [
             { title: '打开空白文档写下 3 句话', est_minutes: 5 },
-            { title: '挑出 1 张近期个人头像', est_minutes: 3 },
+            { title: '挑出 1 张近期个人头像', est_minutes: 5 },
           ],
         },
         ...(targetStageId
