@@ -10,7 +10,16 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 
 - **前置环境**：Windows 10/11 + Edge WebView2、Rust（MSVC 工具链）+ VS C++ Build Tools、Node.js `24.18.1` / npm `11.16.0`。
 - **技术栈**：Tauri 2（Rust 极薄外壳）+ React 19 + TypeScript + Vite + Tailwind CSS v4 + `motion` + Zustand + Zod + SQLite + DeepSeek API + Vitest。
-- **命令清单**：当前处于重写起点（M0 待初始化），M0 搭建完工程后在此补齐精确的 `dev` / `typecheck` / `test` / `tauri dev` / `cargo check` / `build` 命令；每次提交代码前必须运行对应类型检查与单元测试并如实回报结果。
+- **常用命令**：
+  - 安装依赖：`npm install`
+  - 浏览器开发态：`npm run dev`（`http://127.0.0.1:1420`）
+  - 类型检查：`npm run typecheck`
+  - 单元测试：`npm run test`
+  - 前端构建：`npm run build`
+  - 桌面开发态：`npm run tauri:dev`
+  - 桌面打包：`npm run tauri:build`
+  - Rust 检查与单测：`cargo check --manifest-path src-tauri/Cargo.toml` / `cargo test --manifest-path src-tauri/Cargo.toml`
+  - 每次提交代码前必须运行 `npm run typecheck`、`npm run test` 及（改动 Rust 时）`cargo check` 并如实回报结果。
 
 ---
 

@@ -4,7 +4,7 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 
 ## 项目状态
 
-当前阶段：**设计完成，准备启动 M0 技术验证**
+当前阶段：**M0 桌面底座与技术验证已完成，正在推进 M1 破冰闭环**
 
 - 完整产品需求与技术架构设计：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)
 - 核心特性：
@@ -28,8 +28,8 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 
 | 里程碑 | 核心交付内容 | 状态 |
 | --- | --- | --- |
-| **M0** | Tauri 2 底座初始化 + 三项技术验证（无焦点悬浮窗 / SetForegroundWindow / 代码签名调研） | 待启动 |
-| **M1** | SQLite 存储 + W1/W2 破冰闭环 + 卡片裂变动效 | 待启动 |
+| **M0** | Tauri 2 底座初始化 + 三项技术验证（无焦点悬浮窗 / SetForegroundWindow / 代码签名调研） | ✅ 已完成 |
+| **M1** | SQLite 存储 + W1/W2 破冰闭环 + 卡片裂变动效 | 进行中 |
 | **M2** | 悬浮微条 + 护航拉回联动 + Windows 凭据管理器 | 待启动 |
 | **M3** | 长期大目标模式 + 执行偏好记忆 + 其余动效 | 待启动 |
 | **M4** | Windows 安装包 + 10–20 人内测 | 待启动 |
@@ -38,6 +38,15 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 
 - [完整设计方案](docs/Win-v0.1/design-proposal-v0.1.md)：产品需求、核心业务流程、架构设计、实施里程碑
 - [Agent 协作与工程约束](AGENTS.md)：多 Agent 研发流水线、架构分层边界与红线
+
+## 快速启动
+
+```bash
+npm install
+npm run dev        # 浏览器开发态（无需原生窗口即可调试前端）
+npm run tauri:dev  # 启动 Windows 原生桌面端
+npm run test       # 运行单元测试
+```
 
 ## 开发前置条件
 
