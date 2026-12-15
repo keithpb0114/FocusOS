@@ -1,3 +1,4 @@
+mod db;
 mod monotonic_clock;
 mod win32_poc;
 
@@ -49,7 +50,11 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_http::init())
         .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            app.manage(db::init(rusqlite::Connection::open(dir.join("focusos.db"))?)?);
             let menu = MenuBuilder::new(app)
                 .text("main", "显示主窗")
                 .text("pill", "切换悬浮微条")
@@ -102,6 +107,16 @@ pub fn run() {
             win32_poc::restore_work_window,
             monotonic_clock::get_monotonic_ms,
             exit_app,
+            db::db_load_state,
+            db::db_commit_w1_single_task,
+            db::db_commit_w2_split,
+            db::db_change,
+            db::db_upsert_active_timer,
+            db::db_settle_timer_sessions,
+            db::db_save_settings,
+            db::db_append_debug_log,
+            db::db_clear_debug_logs,
+            db::db_clear_business_data,
         ])
         .run(tauri::generate_context!())
         .expect("FocusOS 启动失败");

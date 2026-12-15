@@ -1,9 +1,242 @@
-@import "tailwindcss";
+@import 'tailwindcss';
 
-body { @apply bg-slate-50 text-slate-900 antialiased; }
-section { @apply rounded-2xl border border-slate-200 bg-white p-5; }
-h2 { @apply mb-3 flex items-center gap-2 font-semibold; }
-h2 svg { @apply size-5 text-teal-700; }
-section p { @apply mb-4 text-sm text-slate-600; }
-button { @apply cursor-pointer rounded-lg bg-teal-700 px-3 py-2 text-sm text-white hover:bg-teal-800 disabled:cursor-wait disabled:opacity-60; }
-section button + button { @apply ml-2 bg-teal-50 text-teal-900 hover:bg-teal-100; }
+:root {
+  font:
+    15px/1.6 'Segoe UI',
+    'Microsoft YaHei UI',
+    sans-serif;
+  color: #234840;
+  background: #f4f7f3;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 830px;
+  margin: auto;
+  padding: 26px 32px 60px;
+  overflow-wrap: anywhere;
+}
+header {
+  padding-bottom: 10px;
+}
+header strong,
+h1 {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+}
+nav,
+strong,
+h2,
+button,
+label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+strong {
+  font-weight: 600;
+}
+svg {
+  height: 17px;
+  width: 17px;
+  flex-shrink: 0;
+}
+header strong svg {
+  height: 26px;
+  width: 26px;
+}
+section {
+  padding: 23px 25px;
+  border-radius: 22px;
+  background: #fff;
+  border: 1px solid #e2ebe4;
+  box-shadow: 0 5px 20px #264c3606;
+}
+p,
+small,
+label {
+  font-size: 14px;
+  color: #58756c;
+}
+input:not([type='checkbox']),
+textarea {
+  background: #f5f8f6;
+  padding: 9px 12px;
+  border: 1px solid #dce8e0;
+  border-radius: 11px;
+  min-width: 0;
+  width: 100%;
+}
+input[type='number'] {
+  max-width: 68px;
+}
+textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+input.inline:not(:focus) {
+  background: transparent;
+  border-color: transparent;
+}
+input.inline:hover {
+  border-color: #b0cec2;
+}
+button {
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.45;
+  padding: 9px 14px;
+  color: #305f53;
+  background: #edf4f0;
+  border-radius: 12px;
+  justify-content: center;
+  transition: background 0.2s;
+  flex-shrink: 0;
+}
+button:hover:not(:disabled),
+button[aria-pressed='true'] {
+  background: #d6eade;
+  color: #154f42;
+}
+button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+button.primary {
+  background: #276756;
+  color: white;
+}
+button.primary:hover:not(:disabled) {
+  background: #174f40;
+  color: white;
+}
+nav button {
+  background: transparent;
+}
+:focus-visible {
+  outline: 2px solid #6ba899;
+  outline-offset: 2px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.stack > button {
+  align-self: flex-start;
+}
+.actions,
+.row,
+.between {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.row {
+  white-space: nowrap;
+}
+.actions,
+.between {
+  flex-wrap: wrap;
+}
+.between {
+  justify-content: space-between;
+}
+.between > div {
+  min-width: 0;
+  flex: 1;
+}
+.intro {
+  background: linear-gradient(115deg, #e4f0df, #e9f3ed);
+  border-color: #d7e8d9;
+}
+.intro h2 {
+  font-size: 20px;
+}
+.intro .primary {
+  padding: 13px 20px;
+  font-size: 16px;
+}
+.focus {
+  background: linear-gradient(125deg, #fff, #fdf9ed);
+  border-color: #efe9d7;
+}
+.time {
+  font:
+    500 26px Consolas,
+    monospace;
+  letter-spacing: 1px;
+}
+.notice {
+  padding: 14px 18px;
+  background: #fff3d8;
+  border-radius: 15px;
+  color: #74592b;
+}
+.fragment,
+.pieces div {
+  padding: 12px;
+  border-radius: 15px;
+  background: #edf5ec;
+}
+.pieces {
+  display: flex;
+  gap: 10px;
+}
+.pieces div {
+  flex: 1;
+  height: 58px;
+  background: #c9e4db;
+}
+.logs {
+  max-height: 250px;
+  overflow: auto;
+}
+.logs p {
+  padding: 6px;
+  border-bottom: 1px solid #e8eee8;
+}
+progress {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+}
+progress::-webkit-progress-bar {
+  border-radius: 8px;
+  background: #eaf0ed;
+}
+progress::-webkit-progress-value {
+  border-radius: 8px;
+  background: #79b69e;
+}
+aside button {
+  padding: 6px 9px;
+}
+@media (max-width: 650px) {
+  main {
+    padding: 16px;
+  }
+  section {
+    padding: 16px;
+  }
+  button {
+    padding: 8px 9px;
+  }
+  header nav {
+    gap: 2px;
+  }
+  .row {
+    gap: 5px;
+  }
+  .fragment {
+    padding: 7px;
+  }
+}

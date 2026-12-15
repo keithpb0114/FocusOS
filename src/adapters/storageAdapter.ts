@@ -1,0 +1,246 @@
+import { invoke } from '@tauri-apps/api/core'
+import type {
+  ActiveTimerState,
+  AppSettings,
+  DataState,
+  DebugLogEntry,
+  Plan,
+  Settlement,
+  Split,
+  StepInput,
+} from '../domain/entities'
+
+export type Change =
+  | { kind: 'task_title' | 'step_title'; id: string; title: string }
+  | { kind: 'focus'; id: string; value: boolean }
+  | { kind: 'add'; id: string; step: StepInput }
+  | { kind: 'delete'; id: string }
+  | { kind: 'complete'; id: string; at: number }
+export type Mutation =
+  | ['commit_w1_single_task', Plan]
+  | ['commit_w2_split', Split]
+  | ['change', Change]
+  | ['upsert_active_timer', ActiveTimerState]
+  | ['settle_timer_sessions', Settlement]
+  | ['save_settings', Partial<AppSettings>]
+  | ['append_debug_log', DebugLogEntry]
+  | ['clear_debug_logs']
+  | ['clear_business_data']
+
+export interface StorageAdapter {
+  load(): Promise<DataState>
+  write(...mutation: Mutation): Promise<void>
+}
+export class SqliteStorageAdapter implements StorageAdapter {
+  load() {
+    return invoke<DataState>('db_load_state')
+  }
+  write(...[command, payload]: Mutation) {
+    return invoke<void>('db_' + command, { payload })
+  }
+}
+export function emptyData(): DataState {
+  return {
+    goals: [],
+    stages: [],
+    tasks: [],
+    micro_steps: [],
+    schedule_blocks: [],
+    step_sessions: [],
+    active_timer_state: null,
+    settings: { disclosure_accepted: false, api_key: null },
+    execution_preferences: { step_mode: 'standard', resistance: {}, habits: [] },
+    debug_logs: [],
+  }
+}
+function check(ok: unknown): asserts ok {
+  if (!ok) throw new Error('数据已变化，请刷新后重试')
+}
+function apply(d: DataState, ...[command, p]: Mutation) {
+  function task(id: string) {
+    const t = d.tasks.find((t) => t.id === id)
+    check(t)
+    return t
+  }
+  function step(id: string) {
+    const s = d.micro_steps.find((s) => s.id === id && !s.is_deleted)
+    check(s)
+    task(s.task_id)
+    return s
+  }
+  function add(task_id: string, input: StepInput, sort_order: number, stuck_count = 0) {
+    task(task_id)
+    check(
+      input.title.trim() &&
+        Number.isInteger(input.est_minutes) &&
+        input.est_minutes > 0 &&
+        !d.micro_steps.some((s) => s.id === input.id),
+    )
+    d.micro_steps.push({
+      id: input.id,
+      title: input.title,
+      est_minutes: input.est_minutes,
+      task_id,
+      sort_order,
+      stuck_count,
+      is_deleted: false,
+      status: 'todo',
+      completed_at: null,
+    })
+  }
+  function upsert(t: ActiveTimerState) {
+    const s = step(t.micro_step_id)
+    check(
+      s.status !== 'completed' &&
+        (!d.active_timer_state || d.active_timer_state.micro_step_id === s.id) &&
+        t.accumulated_sec >= 0,
+    )
+    s.status = 'running'
+    d.active_timer_state = t
+  }
+  function settle(seg: Settlement) {
+    const s = step(seg.micro_step_id)
+    check(
+      d.active_timer_state?.micro_step_id === s.id &&
+        seg.sessions.length &&
+        seg.sessions.reduce((a, b) => a + b.duration_sec, 0) >= d.active_timer_state.accumulated_sec,
+    )
+    for (const entry of seg.sessions) {
+      check(
+        entry.micro_step_id === s.id &&
+          entry.duration_sec >= 0 &&
+          !d.step_sessions.some((x) => x.id === entry.id),
+      )
+      d.step_sessions.push(entry)
+    }
+    s.status = seg.completed_at == null ? 'paused' : 'completed'
+    s.completed_at = seg.completed_at ?? null
+    d.active_timer_state = null
+  }
+  switch (command) {
+    case 'commit_w1_single_task': {
+      const { steps, ...t } = p
+      check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && steps.length >= 2 && steps.length <= 5)
+      d.tasks.push({ ...t, status: 'active', goal_id: null, stage_id: null })
+      steps.forEach((s, i) => {
+        check(s.est_minutes >= 3 && s.est_minutes <= 15)
+        add(t.id, s, i)
+      })
+      break
+    }
+    case 'commit_w2_split': {
+      const old = step(p.id),
+        running = d.active_timer_state?.micro_step_id === p.id
+      check(
+        old.status !== 'completed' &&
+          p.steps.length >= 2 &&
+          p.steps.length <= 3 &&
+          running === !!p.timer &&
+          running === !!p.settlement,
+      )
+      if (p.settlement) {
+        check(p.settlement.micro_step_id === p.id)
+        settle(p.settlement)
+      }
+      d.micro_steps = d.micro_steps.filter((s) => s !== old)
+      for (const s of d.micro_steps)
+        if (s.task_id === old.task_id && s.sort_order > old.sort_order) s.sort_order += p.steps.length - 1
+      p.steps.forEach((s, i) => {
+        check(s.id !== old.id && s.est_minutes >= 2 && s.est_minutes <= 5)
+        add(old.task_id, s, old.sort_order + i, old.stuck_count + 1)
+      })
+      const first = p.steps[0].id
+      for (const row of d.step_sessions)
+        if (row.micro_step_id === old.id) {
+          row.micro_step_id = first
+          row.carried_from_split = true
+        }
+      if (p.timer) {
+        check(p.timer.micro_step_id === first)
+        upsert(p.timer)
+      }
+      const t = task(old.task_id)
+      if (p.background_patch) t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
+      break
+    }
+    case 'change': {
+      switch (p.kind) {
+        case 'task_title':
+          task(p.id).title = p.title
+          break
+        case 'step_title':
+          step(p.id).title = p.title
+          break
+        case 'focus':
+          task(p.id).is_today_focus = p.value
+          break
+        case 'complete': {
+          const s = step(p.id)
+          check(s.status === 'todo' || s.status === 'paused')
+          s.status = 'completed'
+          s.completed_at = p.at
+          break
+        }
+        case 'add':
+          add(
+            p.id,
+            p.step,
+            d.micro_steps.reduce((n, s) => (s.task_id === p.id ? Math.max(s.sort_order + 1, n) : n), 0),
+          )
+          break
+        case 'delete': {
+          const s = step(p.id)
+          check(d.active_timer_state?.micro_step_id !== s.id)
+          s.is_deleted = true
+          const first = d.micro_steps.find((x) => !x.is_deleted && x.task_id === s.task_id)
+          if (first)
+            for (const row of d.step_sessions) if (row.micro_step_id === p.id) row.micro_step_id = first.id
+          break
+        }
+      }
+      break
+    }
+    case 'upsert_active_timer':
+      upsert(p)
+      break
+    case 'settle_timer_sessions':
+      settle(p)
+      break
+    case 'save_settings':
+      Object.assign(d.settings, p)
+      break
+    case 'append_debug_log':
+      d.debug_logs.unshift(p)
+      d.debug_logs = d.debug_logs.slice(0, 50)
+      break
+    case 'clear_debug_logs':
+      d.debug_logs = []
+      break
+    case 'clear_business_data':
+      return {
+        ...emptyData(),
+        settings: d.settings,
+        execution_preferences: d.execution_preferences,
+        debug_logs: d.debug_logs,
+      }
+  }
+  d.micro_steps.sort((a, b) => a.sort_order - b.sort_order)
+  return d
+}
+
+export class BrowserStorageAdapter implements StorageAdapter {
+  private key = 'focusos.m1'
+  constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage) {}
+  private read(): DataState {
+    const value = this.storage.getItem(this.key)
+    return value ? JSON.parse(value) : emptyData()
+  }
+  async load() {
+    return this.read()
+  }
+  async write(...mutation: Mutation) {
+    // Mutate a private snapshot synchronously; publish only after all checks succeed.
+    const next = apply(this.read(), ...mutation)
+    this.storage.setItem(this.key, JSON.stringify(next))
+  }
+}

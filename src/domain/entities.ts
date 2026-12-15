@@ -38,6 +38,7 @@ export interface MicroStep {
   status: MicroStepStatus
   sort_order: number
   is_deleted: boolean
+  completed_at?: number | null
 }
 
 export interface ScheduleBlock {
@@ -66,4 +67,51 @@ export interface ActiveTimerState {
   accumulated_sec: number
   last_checkpoint_wall: number
   guard_enabled: boolean
+}
+
+export interface AppSettings {
+  disclosure_accepted: boolean
+  api_key: string | null
+}
+export interface DebugLogEntry {
+  id: string
+  created_at: number
+  workflow: 'W1' | 'W2'
+  attempt: number
+  result: string
+  local_ms: number
+  api_ms: number
+}
+export interface ExecutionPreferences {
+  step_mode: 'standard' | 'ultra_light'
+  resistance: Record<string, number>
+  habits: string[]
+}
+export interface DataState {
+  goals: Goal[]
+  stages: Stage[]
+  tasks: Task[]
+  micro_steps: MicroStep[]
+  schedule_blocks: ScheduleBlock[]
+  step_sessions: StepSession[]
+  active_timer_state: ActiveTimerState | null
+  settings: AppSettings
+  execution_preferences: ExecutionPreferences
+  debug_logs: DebugLogEntry[]
+}
+export type StepInput = Pick<MicroStep, 'id' | 'title' | 'est_minutes'>
+export interface Plan extends Pick<Task, 'id' | 'title' | 'background_summary' | 'is_today_focus'> {
+  steps: StepInput[]
+}
+export interface Settlement {
+  micro_step_id: string
+  sessions: StepSession[]
+  completed_at?: number
+}
+export interface Split {
+  id: string
+  steps: StepInput[]
+  background_patch?: string
+  settlement?: Settlement
+  timer?: ActiveTimerState
 }
