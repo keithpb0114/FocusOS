@@ -120,7 +120,7 @@ flowchart TD
     FastSplit --> SplitCard["弹出轻量「替换确认卡」（支持行内编辑）"]
     TargetedSplit --> SplitCard
 
-    SplitCard -->|"用户确认替换"| Tx["确认网关原子事务落库：\n1. 新子步骤原位替换原步骤，每个子步骤继承 stuck_count + 1\n2. 原步骤名下所有 step_sessions 计时流水原子重挂载至第 1 个新子步骤\n   （carried_from_split = true），若该子步骤被删除则流水自动切换至首个剩余子步骤\n3. 可选合并 background_patch 更新目标背景"]
+    SplitCard -->|"用户确认替换"| Tx["确认网关原子事务落库：\n1. 若原步骤正在运行，先结算当前活跃计时段写入 step_sessions\n2. 新子步骤原位替换原步骤，每个子步骤继承 stuck_count + 1\n3. 原步骤名下所有 step_sessions 计时流水原子重挂载至第 1 个新子步骤\n   （carried_from_split = true），若该子步骤被删除则流水自动切换至首个剩余子步骤\n4. 将 active_timer_state 原子切换指向第 1 个新子步骤并重建单调时钟基准\n5. 可选合并 background_patch 更新目标背景"]
     SplitCard -->|"用户取消或选择「换一件 / 先存着 / 手动改」"| Exit["退出 W2 流程，返回当前步骤或目标清单"]
     Tx --> Resume["无缝进入第 1 个新微步骤，今日已投入时长零丢失"]
 ```
@@ -147,13 +147,13 @@ sequenceDiagram
     Note over MainUI: 主窗可选 hide() 到托盘（WebView 不销毁，Orch 常驻）
     Orch->>Rust: invoke("start_foreground_watch", { titleKeywords, processNames })
 
-    loop 每 2 秒低开销轮询（仅 running 且护航开启时）
+    loop 每 2 秒低开销轮询（running 且护航开启时执行分心采样 + 空闲检测）
         Rust->>OS: GetForegroundWindow() -> GetWindowText() + QueryFullProcessImageNameW()
         OS-->>Rust: 返回窗口标题 + 进程名
         Rust->>Rust: 内存中用关键词匹配标题或精确匹配进程名\n5 分钟滑动窗口内累计停留秒数（连续工作 ≥ 15 秒重置）
         alt 空闲超 3 分钟（无输入）
             Rust-->>Orch: emit("guard:idle_detected")
-            Note over Orch: 自动暂停计时，待用户输入后弹窗询问是否继续
+            Note over Orch,Rust: 自动暂停计时进入"等待恢复"态；停止分心窗口采样，\n但保留低频键鼠输入检测，检测到重新输入即弹窗询问是否继续
         end
     end
 
@@ -357,15 +357,17 @@ erDiagram
     ACTIVE_TIMER_STATE {
         string id PK "singleton: 'current'"
         string micro_step_id FK
-        int started_at_mono "单调时钟基准（毫秒）"
-        int started_at_wall "墙钟时间戳"
+        int started_at_mono "当前运行段单调时钟基准（毫秒）"
+        int started_at_wall "当前运行段墙钟时间戳"
+        int accumulated_sec "定期持久化累计有效秒数检查点（每 15 秒）"
+        int last_checkpoint_wall "最近检查点墙钟时间戳"
         boolean guard_enabled
     }
 ```
 
 **SQLite 标准多表结构**：
-- **业务实体表**（6 张）：`goals` / `stages` / `tasks` / `micro_steps` / `schedule_blocks` / `step_sessions`，每次更新强制校验完整祖先链存在性；**清空业务数据仅清理这 6 张表**。
-- **活跃计时恢复表**（1 张）：`active_timer_state`（单行），防强杀/断电丢计时。
+- **业务实体表**（6 张）：`goals` / `stages` / `tasks` / `micro_steps` / `schedule_blocks` / `step_sessions`，每次更新强制校验完整祖先链存在性。**清空业务数据流程**：先停止当前计时与护航盾，并在同一事务内先清空 `active_timer_state`，再按外键顺序清理这 6 张业务表（保留设置、偏好与调试日志），防止外键约束冲突或悬空计时。
+- **活跃计时恢复表**（1 张）：`active_timer_state`（单行），通过定期检查点防强杀/断电丢计时。
 - **设置与偏好表**（2 张）：`settings`（DeepSeek API Key 引用 / 联网披露状态 / 护航盾配置）、`execution_preferences`（起步微步长偏好 / 阻力走神统计 / 用户显式习惯）。
 - **调试日志表**（1 张）：`debug_logs`（最近 50 条 AI 工作流调试日志）。
 
@@ -373,7 +375,7 @@ erDiagram
 - `TASK.is_today_focus`：标记是否为今日焦点池（1–3 件核心事），与普通 `schedule_blocks` 区分。
 - `MICRO_STEP.is_deleted`：软删除标记，防止 `step_sessions` 外键失效。当任务下所有子步骤都被删光时，已投入时长仍保留在 `step_sessions` 中（`micro_step_id` 指向已软删除记录），确保今日成就时长不倒扣。
 - `STEP_SESSION.deducted_for_distraction`：标记该段是否因走神被回溯扣除，今日成就条统计时排除。
-- `ACTIVE_TIMER_STATE`：记录当前正在运行的步骤，包含单调时钟基准（`started_at_mono`）和墙钟时间戳（`started_at_wall`），用于断电恢复和防墙钟回拨。
+- `ACTIVE_TIMER_STATE`：记录当前活跃步骤的单调时钟基准（`started_at_mono`）、墙钟时间戳（`started_at_wall`）及每 15 秒刷盘一次的有效计时检查点（`accumulated_sec` / `last_checkpoint_wall`）；跨重启仅恢复至最后检查点，避免单调时钟失效或误算关机时长。
 
 **数据导出与导入**：提供完整 JSON 格式导出（包含所有实体、执行偏好、护航盾配置），**不含 API Key**，明确标注"导入后需重新配置 Key 并确认联网披露"。
 
@@ -384,10 +386,10 @@ erDiagram
 - **走神期间计时归属**：
   - **分心累计规则**：5 分钟滑动时间窗内累计停留分心窗口/进程达宽限阈值（如 45 秒）触发拉回卡；连续回到工作窗口 ≥ 15 秒即重置计数器。
   - **回溯扣时粒度**：检测到走神时，仅回溯扣除本次触发对应的实际分心时长（如本次停留了 50 秒），该段时长标记 `deducted_for_distraction = true`，今日成就条统计时排除，不扣中间的正常工作时段。
-  - **空闲超时**：超过 3 分钟无用户输入视为离开，自动暂停计时并标记"等待恢复"态；检测到输入后弹轻提示"继续吗？"，用户点击才恢复。
+  - **空闲超时**：超过 3 分钟无用户输入视为离开，自动暂停计时并进入"等待恢复"态；等待恢复期间停止分心窗口采样，但保留低频键鼠输入检测，检测到重新输入后弹轻提示"继续吗？"，用户点击才恢复计时与护航采样。
   - **休息到期**：选择"先歇 5 分钟"后，计时暂停，5 分钟到期后弹轻提示"休息结束，准备好了吗？"，用户点击才恢复计时。
 - **主窗 hide 不销毁与计时租约**：主窗口点击关闭仅执行 `hide()` 到托盘，WebView 不销毁，TS 调度层（`Store` / `TimerService` / `GuardController`）常驻，计时租约由 `Orch` 持有；悬浮微条与拉回卡为纯薄视图，仅通过 Tauri 事件收发状态和指令。托盘右键菜单"退出"需二次确认，真退出才销毁 WebView。
-- **断电恢复**：`active_timer_state` 表记录当前正在运行的步骤（包含单调时钟基准与墙钟时间戳），应用重启后自动恢复"等待继续"态，用户确认后接续计时。
+- **断电恢复**：运行期间每 15 秒将单调时钟计算出的累计有效秒数持久化至 `active_timer_state.accumulated_sec` 检查点；应用崩溃或断电重启后，通过 `last_checkpoint_wall` 比对距今时间差——若已跨自然日或超过恢复窗口（如 4 小时），直接将 `accumulated_sec` 自动结算入账并清空活跃态；否则从最后检查点恢复进入"等待继续"态（不复用失效单调时钟、不误算关机时长），用户确认继续后重建单调时钟基准并续跑。
 - **确认落库幂等性**：确认网关完成原子写入后即刻锁定草案为 `committed` 状态，防止界面刷新异常导致用户重复点击保存多份计划。
 
 ### 4.5 AI 工作流可靠性与安全守卫
@@ -403,7 +405,7 @@ erDiagram
      - 对于提权或受保护进程无法打开句柄时安全忽略为 `unknown`，不报错不中断执行；
    - **分心检测与放行粒度**：
      - 5 分钟滑动窗口内累计停留分心窗口/进程达宽限阈值（如 45 秒）触发拉回卡；连续回到工作窗口 ≥ 15 秒重置计数器；
-     - 超过 3 分钟无输入视为离开，自动暂停计时不弹卡；
+     - 超过 3 分钟无输入视为离开，自动暂停计时不弹卡；等待恢复期间停止分心窗口采样但保留低频键鼠输入检测，用户恢复操作后弹出轻提示询问是否继续；
      - 临时放行按**本次命中的标题关键词**粒度（如放行 `bilibili` 而不是 `msedge.exe`），仅对当前步骤生效；
      - 设置页"从当前运行程序选择"明确区分「分心进程」（如 `douyin.exe`）与「分心网页关键词」（如 `bilibili`），防止误将浏览器本体加入黑名单；
    - **拉回工作窗口**：在进入分心应用前记住最后一个有效非分心非自身窗口句柄（校验句柄有效性 + 非 FocusOS 窗口），尝试通过 `SetForegroundWindow` 切回（受系统前台锁限制，可能仅闪任务栏）；

@@ -6,7 +6,7 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 
 当前阶段：**设计完成，准备启动 M0 技术验证**
 
-- 完整产品需求与技术架构设计：[`docs/desktop-v0.1/design-proposal-v0.1.md`](docs/desktop-v0.1/design-proposal-v0.1.md)
+- 完整产品需求与技术架构设计：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)
 - 核心特性：
   - W1 破冰拆解（三模式入口 + 一问一答低压力梳理 + 两段式确认卡）
   - W2 防卡死再拆细（二段式降维 + 计时流水零丢失重挂载）
@@ -36,7 +36,8 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 
 ## 文档索引
 
-- [完整设计方案](docs/desktop-v0.1/design-proposal-v0.1.md)：产品需求、核心业务流程、架构设计、实施里程碑
+- [完整设计方案](docs/Win-v0.1/design-proposal-v0.1.md)：产品需求、核心业务流程、架构设计、实施里程碑
+- [Agent 协作与工程约束](AGENTS.md)：多 Agent 研发流水线、架构分层边界与红线
 
 ## 开发前置条件
 
