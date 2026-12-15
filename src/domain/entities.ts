@@ -4,6 +4,7 @@ export type TaskStatus = 'pending_split' | 'active' | 'completed'
 export type MicroStepStatus = 'todo' | 'running' | 'paused' | 'completed'
 
 export interface Goal {
+  is_deleted?: boolean
   id: string
   title: string
   background_summary: string
@@ -12,6 +13,7 @@ export interface Goal {
 }
 
 export interface Stage {
+  is_deleted?: boolean
   id: string
   goal_id: string
   title: string
@@ -20,6 +22,7 @@ export interface Stage {
 }
 
 export interface Task {
+  is_deleted?: boolean
   id: string
   goal_id: string | null
   stage_id: string | null
@@ -39,6 +42,7 @@ export interface MicroStep {
   sort_order: number
   is_deleted: boolean
   completed_at?: number | null
+  split_group_id?: string | null
 }
 
 export interface ScheduleBlock {
@@ -118,6 +122,17 @@ export interface Backup extends Entities {
 export type StepInput = Pick<MicroStep, 'id' | 'title' | 'est_minutes'>
 export interface Plan extends Pick<Task, 'id' | 'title' | 'background_summary' | 'is_today_focus'> {
   steps: StepInput[]
+}
+export interface StagePlan {
+  goal_id: string
+  stage_id: string
+  tasks: Plan[]
+}
+export interface GoalPlan extends StagePlan {
+  title: string
+  background_summary: string
+  created_at: number
+  stages: { id: string; title: string }[]
 }
 export interface Settlement {
   idle_sec?: number

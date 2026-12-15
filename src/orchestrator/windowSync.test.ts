@@ -68,12 +68,29 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   await sendPill({ id: first.id, action: 'stuck' })
   await w.tick()
   expect(state().card?.stuck_count).toBe(1)
+  expect(state().data.execution_preferences.resistance).toEqual({ 走神拉回后卡住: 1, 普通卡住: 1 })
   expect(post).toHaveBeenCalledOnce()
+  await sendCard({ token: state().card!.token, action: 'reason', reason: '缺前置资料或工具' })
+  await w.tick()
+  expect(state().data.execution_preferences.resistance['缺前置资料或工具']).toBe(1)
   await sendCard({ token: state().card!.token, action: 'cancel' })
   await w.tick()
   expect(state().pill?.id).toBe(first.id)
   const text = exportData(state().data)
+  const task = state().data.tasks[0]
+  await w.change({ kind: 'task_title', id: task.id, title: '导出后修改' })
+  const before = storage.get('focusos.m1')
+  vi.spyOn(localStorage, 'removeItem').mockImplementationOnce(() => {
+    throw new Error('无法删除凭据')
+  })
   await w.restore(text)
+  expect(state().error).toContain('无法清除旧 API Key')
+  expect(storage.get('focusos.m1')).toBe(before)
+  expect(state().data.tasks[0].title).toBe('导出后修改')
+  expect(state().hasKey).toBe(true)
+  expect(state().data.settings.disclosure_accepted).toBe(true)
+  await w.restore(text)
+  expect(state().data.tasks[0].title).toBe(task.title)
   expect(state().data.settings.disclosure_accepted).toBe(false)
   expect(state().hasKey).toBe(false)
   expect(storage.has('focusos.deepseek.apiKey')).toBe(false)
@@ -84,6 +101,7 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
 it('M2 单向依赖：薄视图不访问桥接、存储或网络，下层不依赖上层', () => {
   for (const [layer, forbidden] of Object.entries({
     ui: /@tauri-apps|\.\.\/(adapters|workflows)\/|\b(localStorage|sessionStorage|fetch|invoke)\b/,
+    workflows: /@tauri-apps|\b(?:react|zustand)\b|\.\.\/(?:ui|orchestrator)\//,
     orchestrator: /\.\.\/ui\//,
     adapters: /\.\.\/(ui|orchestrator|workflows)\//,
     domain: /\.\.\/(ui|orchestrator|workflows|adapters)\//,

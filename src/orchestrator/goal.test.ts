@@ -1,0 +1,102 @@
+import { expect, it, vi } from 'vitest'
+import { progress, reasons, useWorkspace } from './useFocusStore'
+import { bridge } from './windowSync'
+import { exportData, parseBackup } from './dataPortability'
+
+it('两次确认、局部展开、偏好统计与删除正在计时的子树，导入后账本不变', async () => {
+  const storage = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => storage.set(k, v),
+    removeItem: (k: string) => storage.delete(k),
+  })
+  let mono = 0
+  vi.spyOn(bridge, 'getMonotonicMs').mockImplementation(async () => mono)
+  const steps = [
+    { title: '打开资料', est_minutes: 3 },
+    { title: '写下标题', est_minutes: 5 },
+  ]
+  const action = { type: 'action_card', title: '修订', steps }
+  const detail = { type: 'goal_detail_card', tasks: [{ title: '初稿', steps }, { title: '修订' }] }
+  const frames = [
+    {
+      type: 'skeleton_card',
+      title: '论文',
+      background_summary: '目标背景',
+      stages: [{ title: '材料' }, { title: '写作' }],
+      recommended_stage_index: 0,
+    },
+    detail,
+    detail,
+    action,
+    { type: 'split_card', steps },
+    { type: 'split_card', steps },
+  ]
+  const post = vi.fn(async () =>
+    Response.json({ choices: [{ message: { content: JSON.stringify(frames.shift()) } }] }),
+  )
+  vi.stubGlobal('fetch', post)
+  try {
+    const state = useWorkspace.getState,
+      w = state(),
+      data = () => state().data
+    await w.init()
+    await w.saveKey('test')
+    await w.consent(true)
+    await w.savePreferences({ step_mode: 'ultra_light', habits: ['复制标题'] })
+    await w.begin('long_term_goal', '论文')
+    expect(state().flow?.pace).toBe('ultra_light')
+    const skeleton = state().frame!
+    if (skeleton.type !== 'skeleton_card') throw Error('缺少骨架')
+    await w.refine({ ...skeleton, title: '新标题', recommended_stage_index: 1 })
+    expect(data().goals).toHaveLength(0)
+    const draft = state().draft!
+    await Promise.all([w.confirm(draft, 'today'), w.confirm(draft, 'today')])
+    expect(draft.committed).toBe(true)
+    expect(data().goals.map((g) => g.title)).toEqual(['新标题'])
+    const goal = data().goals[0],
+      [other, main] = data().stages
+    expect([other.status, main.status]).toEqual(['unexpanded', 'active'])
+    expect(data().tasks.map((t) => t.is_today_focus)).toEqual([true, false])
+    await w.expand(goal.id, other.id)
+    expect(data().tasks.length).toBe(2)
+    await w.confirm(state().draft!, 'later')
+    expect(data().tasks.length).toBe(4)
+    const pending = data().tasks[1]
+    await w.expand(goal.id, main.id, pending.id)
+    expect(data().tasks[1].status).toBe('pending_split')
+    await w.confirm(state().draft!, 'start')
+    expect(data().tasks[1].status).toBe('active')
+    await w.split(data().active_timer_state!.micro_step_id)
+    await w.confirm(state().draft!)
+    const first = data().active_timer_state!.micro_step_id
+    await w.split(first)
+    await w.split(first, reasons[0] + ' 仅供本次')
+    expect(data().execution_preferences.resistance).toEqual({ 普通卡住: 2, [reasons[0]]: 1 })
+    w.cancel()
+    await w.configure({ guard_enabled_default: true })
+    for (const [parent, id] of [
+      ['task', pending.id],
+      ['stage', main.id],
+      ['goal', goal.id],
+    ] as const) {
+      const before = progress(state()).duration()
+      mono += 12000
+      await w.change({ kind: 'delete_parent', parent, id })
+      expect(state().guardState).toBe('off')
+      expect(data().active_timer_state).toBeNull()
+      expect(progress(state()).duration()).toBe(before + 12)
+      const next = data().micro_steps.find((s) => !s.is_deleted)
+      if (next) await w.start(next.id)
+    }
+    const backup = parseBackup(exportData(data()))
+    expect(backup.micro_steps.every((s) => s.is_deleted)).toBe(true)
+    expect(backup.step_sessions.reduce((n, s) => n + s.duration_sec, 0)).toBe(36)
+    expect(backup.execution_preferences).toEqual(data().execution_preferences)
+    await w.clearPreferences()
+    expect(data().execution_preferences).toEqual({ step_mode: 'standard', resistance: {}, habits: [] })
+  } finally {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  }
+})
