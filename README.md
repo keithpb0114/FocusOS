@@ -4,7 +4,7 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 
 ## 项目状态
 
-当前阶段：**M2 悬浮微条与护航拉回已完成，正在推进 M3 长期大目标与执行偏好记忆**
+当前阶段：**M0–M3 功能开发与两路全局终审已完成，待启动 M4 打包与实机内测**
 
 - 完整产品需求与技术架构设计：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)
 - 核心特性：
@@ -21,7 +21,7 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 | 前端框架 | React 19 + TypeScript + Vite |
 | 样式与动效 | Tailwind CSS v4 + motion |
 | 状态与校验 | Zustand + Zod |
-| 持久化 | SQLite（rusqlite / tauri-plugin-sql） |
+| 持久化 | SQLite（rusqlite） |
 | 模型接入 | DeepSeek API（deepseek-chat） |
 
 ## 分阶段实施里程碑
@@ -31,7 +31,7 @@ FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解�
 | **M0** | Tauri 2 底座初始化 + 三项技术验证（无焦点悬浮窗 / SetForegroundWindow / 代码签名调研） | ✅ 已完成 |
 | **M1** | SQLite 存储 + W1/W2 破冰闭环 + 卡片裂变动效 | ✅ 已完成 |
 | **M2** | 悬浮微条 + 护航拉回联动 + Windows 凭据管理器 | ✅ 已完成 |
-| **M3** | 长期大目标模式 + 执行偏好记忆 + 其余动效 | 进行中 |
+| **M3** | 长期大目标模式 + 执行偏好记忆 + 其余动效 | ✅ 已完成 |
 | **M4** | Windows 安装包 + 10–20 人内测 | 待启动 |
 
 ## 文档索引
@@ -53,7 +53,3 @@ npm run test       # 运行单元测试
 - Rust（MSVC 工具链）+ Microsoft Visual Studio C++ Build Tools
 - Node.js 24.18.1 + npm 11.16.0
 - Windows 10/11 + WebView2 运行时
-
----
-
-**本仓库已清空历史基线，仅保留设计文档，准备从 M0 重新开始实施。**
