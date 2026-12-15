@@ -25,6 +25,30 @@ pub fn init(c: Connection) -> Result<Db> {
     CREATE TABLE IF NOT EXISTS execution_preferences(id INTEGER PRIMARY KEY CHECK(id=1), step_mode TEXT DEFAULT 'standard', resistance TEXT DEFAULT '{}', habits TEXT DEFAULT '[]');
     INSERT OR IGNORE INTO execution_preferences(id) VALUES(1);
     CREATE TABLE IF NOT EXISTS debug_logs(id TEXT PRIMARY KEY, created_at INTEGER, workflow TEXT, attempt INTEGER, result TEXT, local_ms INTEGER, api_ms INTEGER);")?;
+    for (column, definition) in [
+        ("guard_enabled_default", "INTEGER NOT NULL DEFAULT 0"),
+        ("guard_grace_sec", "INTEGER NOT NULL DEFAULT 45"),
+        (
+            "distraction_keywords",
+            r#"TEXT NOT NULL DEFAULT '["bilibili","哔哩哔哩","抖音","微博","Steam"]'"#,
+        ),
+        (
+            "distraction_processes",
+            r#"TEXT NOT NULL DEFAULT '["douyin.exe","WeChat.exe","steam.exe"]'"#,
+        ),
+        ("onboarding_completed", "INTEGER NOT NULL DEFAULT 0"),
+        ("false_positive_count", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('settings') WHERE name=?)",
+            [column],
+            |r| r.get::<_, bool>(0),
+        )? {
+            c.execute_batch(&format!(
+                "ALTER TABLE settings ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
     Ok(Db(Mutex::new(c)))
 }
 
@@ -50,9 +74,13 @@ fn rows(c: &Connection, query: &str) -> Result<Vec<Value>> {
                 | "carried_from_split"
                 | "deducted_for_distraction"
                 | "guard_enabled"
+                | "guard_enabled_default"
+                | "onboarding_completed"
                 | "disclosure_accepted" => json!(row.get::<_, bool>(i)?),
-                "habits" | "resistance" => serde_json::from_str(&row.get::<_, String>(i)?)
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                "distraction_keywords" | "distraction_processes" | "habits" | "resistance" => {
+                    serde_json::from_str(&row.get::<_, String>(i)?)
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?
+                }
                 _ => match row.get_ref(i)? {
                     ValueRef::Integer(n) => json!(n),
                     ValueRef::Text(_) => json!(row.get::<_, String>(i)?),
@@ -73,7 +101,7 @@ fn load(c: &Connection) -> Result<Value> {
         "schedule_blocks":rows(c,"SELECT * FROM schedule_blocks")?,
         "step_sessions":rows(c,"SELECT * FROM step_sessions")?,
         "active_timer_state":rows(c,"SELECT * FROM active_timer_state")?.pop(),
-        "settings":rows(c,"SELECT api_key, disclosure_accepted FROM settings")?.pop(),
+        "settings":rows(c,"SELECT api_key,disclosure_accepted,guard_enabled_default,guard_grace_sec,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
         "execution_preferences":rows(c,"SELECT step_mode,resistance,habits FROM execution_preferences")?.pop(),
         "debug_logs":rows(c,"SELECT * FROM debug_logs ORDER BY rowid DESC LIMIT 50")?
     }))
@@ -106,6 +134,8 @@ pub struct Timer {
     started_at_wall: i64,
     accumulated_sec: i64,
     last_checkpoint_wall: i64,
+    #[serde(default)]
+    guard_enabled: bool,
 }
 #[derive(Deserialize)]
 pub struct Session {
@@ -115,12 +145,18 @@ pub struct Session {
     started_at: i64,
     ended_at: i64,
     duration_sec: i64,
+    #[serde(default)]
+    deducted_for_distraction: bool,
 }
 #[derive(Deserialize)]
 pub struct Settlement {
     micro_step_id: String,
     sessions: Vec<Session>,
     completed_at: Option<i64>,
+    #[serde(default)]
+    idle_sec: u64,
+    #[serde(default)]
+    false_positive: bool,
 }
 #[derive(Deserialize)]
 pub struct Split {
@@ -162,13 +198,14 @@ fn upsert(c: &Connection, t: Timer) -> Result<()> {
     require(active(c)?.is_none_or(|id| id == t.micro_step_id))?;
     require(c.execute("UPDATE micro_steps SET status='running' WHERE id=? AND NOT is_deleted AND status!='completed'",[&t.micro_step_id])?==1)?;
     c.execute(
-        "INSERT OR REPLACE INTO active_timer_state VALUES('current',?,?,?,?,?,0)",
+        "INSERT OR REPLACE INTO active_timer_state VALUES('current',?,?,?,?,?,?)",
         params![
             t.micro_step_id,
             t.started_at_mono,
             t.started_at_wall,
             t.accumulated_sec,
-            t.last_checkpoint_wall
+            t.last_checkpoint_wall,
+            t.guard_enabled
         ],
     )?;
     Ok(())
@@ -179,10 +216,19 @@ fn settle(c: &Connection, p: Settlement) -> Result<()> {
         c.query_row("SELECT accumulated_sec FROM active_timer_state", [], |r| {
             r.get(0)
         })?;
-    require(p.sessions.iter().map(|s| s.duration_sec).sum::<i64>() >= checkpoint)?;
+    require(
+        p.sessions.iter().map(|s| s.duration_sec).sum::<i64>()
+            >= checkpoint.saturating_sub(p.idle_sec.min(i64::MAX as u64) as i64),
+    )?;
     for s in p.sessions {
         require(s.micro_step_id == p.micro_step_id)?;
-        c.execute("INSERT INTO step_sessions(id,micro_step_id,local_date,started_at,ended_at,duration_sec) VALUES(?,?,?,?,?,?)",params![s.id,s.micro_step_id,s.local_date,s.started_at,s.ended_at,s.duration_sec])?;
+        c.execute("INSERT INTO step_sessions(id,micro_step_id,local_date,started_at,ended_at,duration_sec,deducted_for_distraction) VALUES(?,?,?,?,?,?,?)",params![s.id,s.micro_step_id,s.local_date,s.started_at,s.ended_at,s.duration_sec,s.deducted_for_distraction])?;
+    }
+    if p.false_positive {
+        c.execute(
+            "UPDATE settings SET false_positive_count=false_positive_count+1",
+            [],
+        )?;
     }
     c.execute("DELETE FROM active_timer_state", [])?;
     c.execute(
@@ -208,7 +254,10 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     let running = active(c)?.as_ref() == Some(&p.id);
-    require(running == p.timer.is_some() && running == p.settlement.is_some())?;
+    require(running == p.settlement.is_some() && (!running || p.timer.is_some()))?;
+    if !running && p.timer.is_some() {
+        require(active(c)?.is_none())?;
+    }
     if let Some(seg) = p.settlement {
         require(seg.micro_step_id == p.id)?;
         settle(c, seg)?;
@@ -321,17 +370,62 @@ pub fn db_clear_business_data(db: State<Db>) -> Result<(), String> {
 }
 #[tauri::command]
 pub fn db_save_settings(db: State<Db>, payload: Value) -> Result<(), String> {
+    db.write(|c| save_settings(c, &payload))
+}
+fn save_settings(c: &Connection, p: &Value) -> Result<()> {
+    c.execute(
+        "UPDATE settings SET
+        disclosure_accepted=coalesce(?1->>'disclosure_accepted',disclosure_accepted),
+        guard_enabled_default=coalesce(?1->>'guard_enabled_default',guard_enabled_default),
+        guard_grace_sec=coalesce(?1->>'guard_grace_sec',guard_grace_sec),
+        distraction_keywords=coalesce(?1->>'distraction_keywords',distraction_keywords),
+        distraction_processes=coalesce(?1->>'distraction_processes',distraction_processes),
+        onboarding_completed=coalesce(?1->>'onboarding_completed',onboarding_completed),
+        false_positive_count=coalesce(?1->>'false_positive_count',false_positive_count)",
+        [p.to_string()],
+    )?;
+    Ok(())
+}
+#[tauri::command]
+pub fn db_clear_plaintext_api_key(db: State<Db>) -> Result<(), String> {
+    db.write(|c| c.execute_batch("UPDATE settings SET api_key=NULL"))
+}
+
+fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
+    for (table,columns) in [
+        ("goals","id,title,background_summary,status,created_at"),
+        ("stages","id,goal_id,title,sort_order,status"),
+        ("tasks","id,goal_id,stage_id,title,background_summary,status,is_today_focus"),
+        ("micro_steps","id,task_id,title,est_minutes,stuck_count,status,sort_order,is_deleted,completed_at"),
+        ("schedule_blocks","id,task_id,local_date,sort_order"),
+        ("step_sessions","id,micro_step_id,local_date,started_at,ended_at,duration_sec,carried_from_split,deducted_for_distraction")
+    ]{
+        require(p[table].is_array())?;
+        let fields=columns.split(',').map(|key|format!("value->>'{key}'")).collect::<Vec<_>>().join(",");
+        c.execute(&format!("INSERT INTO {table}({columns}) SELECT {fields} FROM json_each(?)"),[p[table].to_string()])?;
+    }
+    Ok(())
+}
+fn import_data(c: &Connection, p: &Value) -> Result<()> {
+    clear(c)?;
+    insert_entities(c, p)?;
+    save_settings(c, &p["settings"])?;
+    c.execute_batch("UPDATE settings SET disclosure_accepted=0,api_key=NULL; UPDATE micro_steps SET status='paused' WHERE status='running'")?;
+    c.execute("UPDATE execution_preferences SET step_mode=?1->>'step_mode',resistance=?1->>'resistance',habits=?1->>'habits'",[p["execution_preferences"].to_string()])?;
+    Ok(())
+}
+#[tauri::command]
+pub fn db_import_data(db: State<Db>, payload: Value) -> Result<(), String> {
+    db.write(|c| import_data(c, &payload))
+}
+#[tauri::command]
+pub fn db_load_demo(db: State<Db>, payload: Value) -> Result<(), String> {
     db.write(|c| {
-        c.execute(
-            "UPDATE settings SET api_key=CASE WHEN ? THEN ? ELSE api_key END,
-             disclosure_accepted=coalesce(?,disclosure_accepted)",
-            params![
-                payload.get("api_key").is_some(),
-                payload["api_key"].as_str(),
-                payload["disclosure_accepted"].as_bool()
-            ],
-        )?;
-        Ok(())
+        require(!c.query_row("SELECT EXISTS(SELECT 1 FROM tasks)", [], |r| {
+            r.get::<_, bool>(0)
+        })?)?;
+        insert_entities(c, &payload)?;
+        c.execute_batch("UPDATE settings SET onboarding_completed=1")
     })
 }
 

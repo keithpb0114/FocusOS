@@ -12,7 +12,9 @@ mod platform {
     use std::sync::Mutex;
     use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
 
-    // 仅存一次主动记录的 HWND 与 PID，不读取窗口标题。
+    pub fn remember(hwnd: usize, pid: u32) {
+        *LAST.lock().unwrap() = Some((hwnd, pid));
+    }
     static LAST: Mutex<Option<(usize, u32)>> = Mutex::new(None);
 
     pub fn show(pill: &WebviewWindow) -> tauri::Result<()> {
@@ -21,7 +23,12 @@ mod platform {
             let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
             SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as i32);
             SetWindowPos(
-                hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -54,19 +61,31 @@ mod platform {
     pub fn capture() -> WindowResult {
         let hwnd = unsafe { GetForegroundWindow() };
         let Some(pid) = external_pid(hwnd) else {
-            return WindowResult { ok: false, message: "未记录，请先切到其他应用" };
+            return WindowResult {
+                ok: false,
+                message: "未记录，请先切到其他应用",
+            };
         };
         *LAST.lock().unwrap() = Some((hwnd as usize, pid));
-        WindowResult { ok: true, message: "已记录工作窗口" }
+        WindowResult {
+            ok: true,
+            message: "已记录工作窗口",
+        }
     }
 
     pub fn restore() -> WindowResult {
         let Some((handle, pid)) = *LAST.lock().unwrap() else {
-            return WindowResult { ok: false, message: "请先记录工作窗口" };
+            return WindowResult {
+                ok: false,
+                message: "请先记录工作窗口",
+            };
         };
         let hwnd = handle as HWND;
         if external_pid(hwnd) != Some(pid) {
-            return WindowResult { ok: false, message: "窗口已失效，请重新记录" };
+            return WindowResult {
+                ok: false,
+                message: "窗口已失效，请重新记录",
+            };
         }
         unsafe {
             if IsIconic(hwnd) != 0 {
@@ -75,7 +94,11 @@ mod platform {
             let ok = SetForegroundWindow(hwnd) != 0;
             WindowResult {
                 ok,
-                message: if ok { "已切回工作窗口" } else { "系统未允许切回，请查看任务栏" },
+                message: if ok {
+                    "已切回工作窗口"
+                } else {
+                    "系统未允许切回，请查看任务栏"
+                },
             }
         }
     }
@@ -98,7 +121,10 @@ mod platform {
     }
 
     pub fn capture() -> WindowResult {
-        WindowResult { ok: false, message: "仅支持 Windows" }
+        WindowResult {
+            ok: false,
+            message: "仅支持 Windows",
+        }
     }
 
     pub fn restore() -> WindowResult {
@@ -106,7 +132,30 @@ mod platform {
     }
 }
 
-pub use platform::{hide, is_visible, show};
+#[cfg(windows)]
+pub use platform::remember;
+pub use platform::{hide, is_visible, show as show_no_activate};
+
+pub fn set_window_focusable(window: &WebviewWindow, focusable: bool) -> tauri::Result<()> {
+    window.set_focusable(focusable)?;
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let h = window.hwnd()?.0 as windows_sys::Win32::Foundation::HWND;
+        let style = GetWindowLongW(h, GWL_EXSTYLE);
+        let flag = WS_EX_NOACTIVATE as i32;
+        SetWindowLongW(
+            h,
+            GWL_EXSTYLE,
+            if focusable {
+                style & !flag
+            } else {
+                style | flag
+            },
+        );
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub fn capture_last_work_window() -> WindowResult {

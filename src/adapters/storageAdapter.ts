@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
   ActiveTimerState,
+  Backup,
+  Entities,
   AppSettings,
   DataState,
   DebugLogEntry,
@@ -26,6 +28,9 @@ export type Mutation =
   | ['append_debug_log', DebugLogEntry]
   | ['clear_debug_logs']
   | ['clear_business_data']
+  | ['clear_plaintext_api_key']
+  | ['import_data', Backup]
+  | ['load_demo', Entities]
 
 export interface StorageAdapter {
   load(): Promise<DataState>
@@ -48,7 +53,16 @@ export function emptyData(): DataState {
     schedule_blocks: [],
     step_sessions: [],
     active_timer_state: null,
-    settings: { disclosure_accepted: false, api_key: null },
+    settings: {
+      disclosure_accepted: false,
+      api_key: null,
+      guard_enabled_default: false,
+      guard_grace_sec: 45,
+      distraction_keywords: ['bilibili', '哔哩哔哩', '抖音', '微博', 'Steam'],
+      distraction_processes: ['douyin.exe', 'WeChat.exe', 'steam.exe'],
+      onboarding_completed: false,
+      false_positive_count: 0,
+    },
     execution_preferences: { step_mode: 'standard', resistance: {}, habits: [] },
     debug_logs: [],
   }
@@ -103,7 +117,8 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     check(
       d.active_timer_state?.micro_step_id === s.id &&
         seg.sessions.length &&
-        seg.sessions.reduce((a, b) => a + b.duration_sec, 0) >= d.active_timer_state.accumulated_sec,
+        seg.sessions.reduce((a, b) => a + b.duration_sec, 0) >=
+          d.active_timer_state.accumulated_sec - (seg.idle_sec ?? 0),
     )
     for (const entry of seg.sessions) {
       check(
@@ -114,6 +129,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       d.step_sessions.push(entry)
     }
     s.status = seg.completed_at == null ? 'paused' : 'completed'
+    if (seg.false_positive) d.settings.false_positive_count++
     s.completed_at = seg.completed_at ?? null
     d.active_timer_state = null
   }
@@ -135,7 +151,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         old.status !== 'completed' &&
           p.steps.length >= 2 &&
           p.steps.length <= 3 &&
-          running === !!p.timer &&
+          (!running || !!p.timer) &&
           running === !!p.settlement,
       )
       if (p.settlement) {
@@ -160,7 +176,8 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         upsert(p.timer)
       }
       const t = task(old.task_id)
-      if (p.background_patch) t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
+      if (p.background_patch)
+        t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
       break
     }
     case 'change': {
@@ -206,6 +223,23 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     case 'settle_timer_sessions':
       settle(p)
       break
+    case 'import_data':
+      return {
+        ...p,
+        settings: { ...p.settings, api_key: null, disclosure_accepted: false },
+        active_timer_state: null,
+        debug_logs: d.debug_logs,
+      }
+    case 'load_demo':
+      check(!d.tasks.length)
+      d.goals.push(...p.goals)
+      d.tasks.push(...p.tasks)
+      d.micro_steps.push(...p.micro_steps)
+      d.settings.onboarding_completed = true
+      break
+    case 'clear_plaintext_api_key':
+      d.settings.api_key = null
+      break
     case 'save_settings':
       Object.assign(d.settings, p)
       break
@@ -233,7 +267,9 @@ export class BrowserStorageAdapter implements StorageAdapter {
   constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage) {}
   private read(): DataState {
     const value = this.storage.getItem(this.key)
-    return value ? JSON.parse(value) : emptyData()
+    const data: DataState = value ? JSON.parse(value) : emptyData()
+    data.settings = { ...emptyData().settings, ...data.settings }
+    return data
   }
   async load() {
     return this.read()

@@ -1,4 +1,6 @@
+mod credential_store;
 mod db;
+mod foreground_watch;
 mod monotonic_clock;
 mod win32_poc;
 
@@ -6,10 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::MenuBuilder,
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent,
+    AppHandle, Emitter, Manager, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
+use tauri_plugin_notification::NotificationExt;
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 fn show_main(app: &AppHandle) {
@@ -23,13 +28,104 @@ fn show_main(app: &AppHandle) {
 #[tauri::command]
 fn show_focus_pill(app: AppHandle) -> Result<(), String> {
     let pill = app.get_webview_window("focus-pill").ok_or("微条不可用")?;
-    win32_poc::show(&pill).map_err(|e| e.to_string())
+    win32_poc::show_no_activate(&pill).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn hide_focus_pill(app: AppHandle) -> Result<(), String> {
     let pill = app.get_webview_window("focus-pill").ok_or("微条不可用")?;
     win32_poc::hide(&pill).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_main(app: AppHandle) {
+    show_main(&app)
+}
+
+#[tauri::command]
+fn snap_pill(window: tauri::WebviewWindow) -> tauri::Result<()> {
+    if window.label() == "focus-pill" {
+        if let Some(m) = window.current_monitor()? {
+            let mut pos = window.outer_position()?;
+            let area = m.work_area();
+            let size = window.outer_size()?;
+            let snap = |value: i32, origin: i32, extent: u32, length: u32| {
+                let far = origin + extent as i32 - length as i32;
+                if (value - origin).abs() < 24 {
+                    origin
+                } else if (value - far).abs() < 24 {
+                    far
+                } else {
+                    value
+                }
+            };
+            let x = snap(pos.x, area.position.x, area.size.width, size.width);
+            let y = snap(pos.y, area.position.y, area.size.height, size.height);
+            if x != pos.x || y != pos.y {
+                pos.x = x;
+                pos.y = y;
+                window.set_position(pos)?;
+            }
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+fn set_pullback_card(app: AppHandle, visible: bool, editing: bool) -> Result<(), String> {
+    let card = app
+        .get_webview_window("pullback-card")
+        .ok_or("拉回卡不可用")?;
+    let update = || -> tauri::Result<()> {
+        if !visible {
+            return win32_poc::hide(&card);
+        }
+        win32_poc::set_window_focusable(&card, editing)?;
+        card.set_size(tauri::LogicalSize::new(
+            490.,
+            if editing { 610. } else { 360. },
+        ))?;
+        card.center()?;
+        if editing {
+            card.show()?;
+            card.set_focus()
+        } else {
+            win32_poc::show_no_activate(&card)
+        }
+    };
+    update().map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn update_tray(app: AppHandle, running: bool) {
+    RUNNING.store(running, Ordering::Relaxed);
+    if let Some(icon) = app.tray_by_id("focusos") {
+        let _ = icon.set_tooltip(Some(if running {
+            "FocusOS · 专注中"
+        } else {
+            "FocusOS · 空闲"
+        }));
+    }
+}
+#[tauri::command]
+fn send_fallback_notification(app: AppHandle, message: String) -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::UI::Shell::*;
+        let mut state = 0;
+        if SHQueryUserNotificationState(&mut state) == 0
+            && !matches!(
+                state,
+                QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_BUSY | QUNS_PRESENTATION_MODE
+            )
+        {
+            return Ok(());
+        }
+    }
+    app.notification()
+        .builder()
+        .title("FocusOS")
+        .body(message)
+        .show()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -48,22 +144,28 @@ fn exit_app(app: AppHandle) {
 
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main(app)
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            app.manage(db::init(rusqlite::Connection::open(dir.join("focusos.db"))?)?);
+            app.manage(db::init(rusqlite::Connection::open(
+                dir.join("focusos.db"),
+            )?)?);
             let menu = MenuBuilder::new(app)
                 .text("main", "显示主窗")
                 .text("pill", "切换悬浮微条")
+                .text("guard", "暂停/恢复护航")
                 .separator()
                 .text("exit", "退出应用")
                 .build()?;
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id("focusos")
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("FocusOS")
+                .tooltip("FocusOS · 空闲")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, event| {
@@ -71,18 +173,22 @@ pub fn run() {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } = event {
+                    } = event
+                    {
                         show_main(tray.app_handle());
                     }
                 })
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "main" => show_main(app),
-                    "pill" => {
+                    "guard" => {
+                        let _ = app.emit("tray:guard", ());
+                    }
+                    "pill" if RUNNING.load(Ordering::Relaxed) => {
                         if let Some(pill) = app.get_webview_window("focus-pill") {
                             if win32_poc::is_visible(&pill).unwrap_or(false) {
                                 let _ = win32_poc::hide(&pill);
                             } else {
-                                let _ = win32_poc::show(&pill);
+                                let _ = win32_poc::show_no_activate(&pill);
                             }
                         }
                     }
@@ -96,11 +202,31 @@ pub fn run() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !EXITING.load(Ordering::SeqCst) {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if window.label() == "pullback-card" {
+                        let _ = window.app_handle().emit("card:close", ());
+                    } else if window.label() == "focus-pill" {
+                        if let Some(pill) = window.app_handle().get_webview_window("focus-pill") {
+                            let _ = win32_poc::hide(&pill);
+                        }
+                    } else {
+                        let _ = window.hide();
+                    }
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            open_main,
+            snap_pill,
+            set_pullback_card,
+            update_tray,
+            send_fallback_notification,
+            foreground_watch::start_foreground_watch,
+            foreground_watch::stop_foreground_watch,
+            foreground_watch::pause_distraction_watch,
+            foreground_watch::list_running_processes,
+            credential_store::cred_get_api_key,
+            credential_store::cred_set_api_key,
+            credential_store::cred_delete_api_key,
             show_focus_pill,
             hide_focus_pill,
             win32_poc::capture_last_work_window,
@@ -108,6 +234,9 @@ pub fn run() {
             monotonic_clock::get_monotonic_ms,
             exit_app,
             db::db_load_state,
+            db::db_import_data,
+            db::db_clear_plaintext_api_key,
+            db::db_load_demo,
             db::db_commit_w1_single_task,
             db::db_commit_w2_split,
             db::db_change,

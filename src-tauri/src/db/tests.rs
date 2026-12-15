@@ -31,12 +31,15 @@ fn timer(id: &str, mono: i64) -> Timer {
         started_at_wall: 1000,
         accumulated_sec: 0,
         last_checkpoint_wall: 1000,
+        guard_enabled: false,
     }
 }
 fn segment(id: &str) -> Settlement {
     Settlement {
         micro_step_id: "a".into(),
         completed_at: None,
+        idle_sec: 0,
+        false_positive: false,
         sessions: vec![Session {
             id: id.into(),
             micro_step_id: "a".into(),
@@ -44,6 +47,7 @@ fn segment(id: &str) -> Settlement {
             started_at: 1000,
             ended_at: 9000,
             duration_sec: 8,
+            deducted_for_distraction: false,
         }],
     }
 }
@@ -60,6 +64,52 @@ fn snapshot(db: &Db) -> Value {
     load(&db.0.lock().unwrap()).unwrap()
 }
 
+#[test]
+fn paused_split_resumes_and_reassigns_ledger() {
+    let db = setup();
+    let mut input = segment("s");
+    input.false_positive = true;
+    db.write(|c| {
+        upsert(c, timer("a", 0))?;
+        settle(c, input)?;
+        let mut p = split("y");
+        p.settlement = None;
+        w2(c, p)
+    })
+    .unwrap();
+    let d = snapshot(&db);
+    assert_eq!(d["settings"]["false_positive_count"], 1);
+    assert_eq!(d["step_sessions"][0]["micro_step_id"], "x");
+    assert_eq!(d["active_timer_state"]["micro_step_id"], "x");
+}
+
+#[test]
+fn import_and_deduction() {
+    let db = setup();
+    let mut s = segment("d");
+    s.sessions[0].deducted_for_distraction = true;
+    db.write(|c| {
+        upsert(c, timer("a", 0))?;
+        settle(c, s)?;
+        upsert(c, timer("b", 0))
+    })
+    .unwrap();
+    let mut backup = snapshot(&db);
+    assert_eq!(backup["settings"]["guard_grace_sec"], 45);
+    backup["settings"]["api_key"] = json!("never");
+    backup["settings"]["disclosure_accepted"] = json!(true);
+    backup["settings"]["distraction_keywords"] = json!(["video"]);
+    db.write(|c| import_data(c, &backup)).unwrap();
+    let d = snapshot(&db);
+    assert!(d["active_timer_state"].is_null());
+    assert!(d["settings"]["api_key"].is_null());
+    assert_eq!(d["settings"]["disclosure_accepted"], false);
+    assert_eq!(d["settings"]["distraction_keywords"], json!(["video"]));
+    assert_eq!(d["step_sessions"][0]["deducted_for_distraction"], true);
+    backup["micro_steps"][0]["task_id"] = json!("missing");
+    assert!(db.write(|c| import_data(c, &backup)).is_err());
+    assert_eq!(snapshot(&db), d);
+}
 #[test]
 fn schema_and_plan() {
     let db = setup();

@@ -69,7 +69,15 @@ export interface ActiveTimerState {
   guard_enabled: boolean
 }
 
-export interface AppSettings {
+export interface GuardSettings {
+  guard_enabled_default: boolean
+  guard_grace_sec: number
+  distraction_keywords: string[]
+  distraction_processes: string[]
+  onboarding_completed: boolean
+  false_positive_count: number
+}
+export interface AppSettings extends GuardSettings {
   disclosure_accepted: boolean
   api_key: string | null
 }
@@ -99,11 +107,21 @@ export interface DataState {
   execution_preferences: ExecutionPreferences
   debug_logs: DebugLogEntry[]
 }
+export type Entities = Pick<
+  DataState,
+  'goals' | 'stages' | 'tasks' | 'micro_steps' | 'schedule_blocks' | 'step_sessions'
+>
+export interface Backup extends Entities {
+  settings: GuardSettings & { disclosure_accepted: false }
+  execution_preferences: ExecutionPreferences
+}
 export type StepInput = Pick<MicroStep, 'id' | 'title' | 'est_minutes'>
 export interface Plan extends Pick<Task, 'id' | 'title' | 'background_summary' | 'is_today_focus'> {
   steps: StepInput[]
 }
 export interface Settlement {
+  idle_sec?: number
+  false_positive?: boolean
   micro_step_id: string
   sessions: StepSession[]
   completed_at?: number

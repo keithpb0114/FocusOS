@@ -1,5 +1,15 @@
 import { create } from 'zustand'
-import { BrowserMockBridge, TauriDesktopBridge, type DesktopBridge } from '../adapters/desktopBridge'
+import type { DesktopBridge } from '../adapters/desktopBridge'
+import type { GuardSettings } from '../domain/entities'
+import {
+  DistractionGuardController,
+  type CardIntent,
+  type CardView,
+  type GuardState,
+  type PillView,
+} from './distractionGuardController'
+import { bridge, desktop, listenMain, WindowSync } from './windowSync'
+import { demoGoals, exportData, parseBackup } from './dataPortability'
 import { detectRuntime } from '../adapters/runtime'
 import {
   BrowserStorageAdapter,
@@ -10,7 +20,8 @@ import {
 } from '../adapters/storageAdapter'
 import {
   BrowserPlaintextStore,
-  DesktopPlaintextStore,
+  WindowsCredentialStore,
+  migrateLegacyKey,
   type SecretStoreAdapter,
 } from '../adapters/secretStore'
 import { TauriHttpAdapter, ViteProxyHttpAdapter } from '../adapters/httpAdapter'
@@ -103,8 +114,6 @@ export function createFocusStore(bridge: DesktopBridge, runtime: FocusState['run
 }
 
 const runtime = detectRuntime()
-const desktop = runtime === 'tauri'
-const bridge = desktop ? new TauriDesktopBridge() : new BrowserMockBridge()
 export const useFocusStore = createFocusStore(bridge, runtime)
 
 export { reasons }
@@ -112,6 +121,10 @@ export type { Draft, W1 }
 type Page = '今日焦点' | '目标清单' | '设置中心'
 const initial = {
   data: emptyData(),
+  guardState: 'off' as GuardState,
+  card: null as CardView | null,
+  pill: null as PillView | null,
+  processes: [] as string[],
   page: '今日焦点' as Page,
   ready: false,
   error: '',
@@ -130,6 +143,8 @@ const initial = {
 
 function workspace(set: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
   let db: StorageAdapter, secrets: SecretStoreAdapter, timer: TimerService, client: DeepSeekClient
+  let guard: DistractionGuardController
+  const windows = new WindowSync()
   let serial = Promise.resolve()
   let generation = 0,
     revoked = false
@@ -137,13 +152,27 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     serial = serial.then(action).catch((error) => set({ error: String(error) }))
     return serial
   }
+  async function publish(force = false) {
+    const id = timer.current?.micro_step_id
+    const step = get().data.micro_steps.find((s) => s.id === id)
+    const pill =
+      step && !timer.waiting
+        ? { id: step.id, title: step.title, seconds: progress(get()).duration(step.id) }
+        : null
+    const card = guard.card ? { ...guard.card } : null
+    set({ guardState: guard.state, card, pill })
+    await windows.publish(pill, card, force)
+  }
   async function refresh() {
     const data = await db.load()
     data.settings.api_key = null
+    await guard.sync(data)
     set({ data, seconds: timer.seconds, waiting: timer.waiting, today: toLocalDateString() })
+    await publish()
   }
-  function mutate(action: () => Promise<void>) {
+  function mutate(action: () => Promise<void>, internal = false) {
     return enqueue(async () => {
+      if (guard.locked && !internal) return set({ error: '请先在拉回卡上选择下一步' })
       set({ error: '' })
       try {
         await action()
@@ -173,13 +202,126 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       if (token === generation) set({ loading: false })
     }
   }
+  async function askCard(view: CardView, reason = '') {
+    if (view.loading || view.draft) return
+    const data = get().data,
+      step = data.micro_steps.find((s) => s.id === view.id)!
+    const spec = requestW2(
+      data.tasks.find((t) => t.id === step.task_id)!,
+      step,
+      reason,
+    )
+    if (!spec) return
+    view.loading = true
+    view.error = ''
+    try {
+      const key = await secrets.get()
+      if (guard.card !== view) return
+      const frame = await client.run(spec, key ?? '', () => guard.card === view)
+      if (frame.type === 'split_card') view.draft = { source: view.id, mode: spec.mode, card: frame }
+    } catch (e) {
+      view.error = String(e)
+    } finally {
+      view.loading = false
+      if (guard.card === view) void enqueue(() => publish())
+    }
+  }
+  function cardIntent(p: CardIntent) {
+    return mutate(async () => {
+      const view = guard.card
+      if (!view || view.token !== p.token) return
+      try {
+        if (p.action === 'confirm') {
+          if (!view.draft || p.card?.type !== 'split_card') return
+          view.draft.card = p.card
+          const id = await confirmDraft(db, timer, view.draft, 'start', true)
+          if (!id) return
+          if (get().source === view.id) cancel()
+          await guard.reset()
+          set({ selected: id, page: '今日焦点' })
+          await windows.publish(null, null)
+          await bridge.openMain()
+        } else if (p.action === 'ask') {
+          if (view.mode === 'split') void askCard(view, p.reason)
+        } else {
+          await guard.choose(get().data, p.action)
+          if (p.action === 'stuck' && guard.card?.mode === 'split') void askCard(guard.card)
+        }
+      } catch (e) {
+        view.error = String(e)
+      }
+    }, true)
+  }
+  function configure(settings: Partial<GuardSettings>) {
+    return mutate(() => db.write('save_settings', settings), true)
+  }
+  async function connect() {
+    await listenMain({
+      ready: () => enqueue(() => publish(true)),
+      detected: (e) => mutate(() => guard.detected(get().data, e), true),
+      idle: (e) => mutate(() => guard.idle(e), true),
+      returned: (token) => mutate(async () => guard.returned(get().data, token), true),
+      tray: () => configure({ guard_enabled_default: !get().data.settings.guard_enabled_default }),
+      close: () => guard.card && cardIntent({ token: guard.card.token, action: 'cancel' }),
+      card: cardIntent,
+      pill: (p) =>
+        mutate(async () => {
+          if (timer.current?.micro_step_id !== p.id || timer.waiting) return
+          if (p.action === 'main') return bridge.openMain()
+          if (p.action === 'stuck') {
+            await guard.split(get().data, p.id)
+            if (guard.card) void askCard(guard.card)
+          } else if (p.action === 'pause' || p.action === 'complete') {
+            if (get().source === p.id) cancel()
+            await timer.pause(p.action === 'complete')
+            set({ selected: p.action === 'pause' ? p.id : '' })
+          }
+        }),
+    })
+  }
   return {
     ...initial,
+    configure,
+    listProcesses: () => enqueue(async () => set({ processes: await bridge.processes() })),
+    onboard: (demo: boolean) =>
+      mutate(() =>
+        demo
+          ? db.write('load_demo', demoGoals())
+          : db.write('save_settings', { onboarding_completed: true }),
+      ),
+    backup: () =>
+      enqueue(async () => {
+        await timer.tick()
+        const json = exportData(await db.load(), timer.seconds)
+        const link = document.createElement('a')
+        link.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
+        link.download = 'FocusOS-' + toLocalDateString() + '.json'
+        link.click()
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+      }),
+    restore: (text: string) =>
+      mutate(async () => {
+        const backup = parseBackup(text)
+        revoked = true
+        cancel()
+        await guard.reset()
+        await db.write('import_data', backup)
+        await timer.recover()
+        set({ selected: '', hasKey: false, error: '已导入。请重新配置 API Key 并确认联网披露。' })
+        await secrets.clear()
+      }),
     init: () =>
       enqueue(async () => {
         if (get().ready) return
         db = desktop ? new SqliteStorageAdapter() : new BrowserStorageAdapter()
-        secrets = desktop ? new DesktopPlaintextStore(db) : new BrowserPlaintextStore()
+        secrets = desktop ? new WindowsCredentialStore() : new BrowserPlaintextStore()
+        let hasKey = false
+        try {
+          if (desktop) await migrateLegacyKey(db, secrets)
+          hasKey = !!(await secrets.get())
+        } catch (error) {
+          set({ error: '凭据服务不可用，本地任务仍可使用。' + String(error) })
+        }
         timer = new TimerService(db, bridge)
         client = new DeepSeekClient({
           http: desktop ? new TauriHttpAdapter() : new ViteProxyHttpAdapter(),
@@ -193,16 +335,25 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
               await refresh()
             }),
         })
+        guard = new DistractionGuardController(timer, bridge)
+        await guard.reset()
         await timer.recover()
+        await connect()
         await refresh()
-        set({ ready: true, encrypted: secrets.isEncrypted, hasKey: !!(await secrets.get()) })
+        if (desktop) await publish(true)
+        set({ ready: true, encrypted: secrets.isEncrypted, hasKey })
       }),
     tick: () =>
       enqueue(async () => {
         if (!get().ready) return
         await timer.tick()
         const today = toLocalDateString()
-        if (timer.seconds !== get().seconds || today !== get().today) set({ seconds: timer.seconds, today })
+        const card = guard.card
+        await guard.tick(get().data)
+        if (timer.seconds !== get().seconds || today !== get().today || guard.card !== card) {
+          set({ seconds: timer.seconds, today })
+          await publish()
+        }
       }),
     navigate: (page: Page) => set({ page }),
     dismiss: () => set({ error: '' }),
@@ -232,19 +383,21 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       mutate(async () => {
         if (key) await secrets.set(key)
         else await secrets.clear()
+        if (desktop) await db.write('clear_plaintext_api_key')
         set({ hasKey: !!key })
-      }),
+      }, true),
     consent: (value: boolean) => {
       if (!value) revoked = true
       return mutate(async () => {
         await db.write('save_settings', { disclosure_accepted: value })
         revoked = !value
-      })
+      }, true)
     },
     clearLogs: () => mutate(() => db.write('clear_debug_logs')),
     clear: () =>
       mutate(async () => {
         cancel()
+        await guard.reset()
         await timer.clear()
         set({ selected: '' })
       }),
@@ -301,7 +454,9 @@ export const useWorkspace = create<ReturnType<typeof workspace>>(workspace)
 
 export function progress({ data, seconds, today }: typeof initial) {
   const active = data.active_timer_state
-  const live = active ? splitSessionAcrossMidnight(active.micro_step_id, active.started_at_wall, seconds) : []
+  const live = active
+    ? splitSessionAcrossMidnight(active.micro_step_id, active.started_at_wall, seconds)
+    : []
   const ledger = data.step_sessions.filter((s) => !s.deducted_for_distraction)
   const duration = (id?: string) =>
     [...ledger, ...live].reduce(

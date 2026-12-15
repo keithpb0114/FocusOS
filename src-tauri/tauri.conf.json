@@ -16,7 +16,7 @@
         "label": "focus-pill",
         "title": "FocusOS · 微条",
         "url": "index.html?window=pill",
-        "width": 440,
+        "width": 540, "transparent": true,
         "height": 64,
         "x": 60,
         "y": 60,
@@ -28,6 +28,12 @@
         "resizable": false,
         "skipTaskbar": true,
         "shadow": false
+      },
+      {
+        "label": "pullback-card", "title": "FocusOS · 护航",
+        "url": "index.html?window=pullback", "width": 490, "height": 420,
+        "center": true, "visible": false, "focus": false, "focusable": false,
+        "alwaysOnTop": true, "decorations": false, "skipTaskbar": true, "resizable": false
       }
     ]
   },

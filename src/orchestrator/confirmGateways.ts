@@ -15,6 +15,7 @@ export async function confirmDraft(
   timer: TimerService,
   draft: Draft,
   exit: Exit = 'later',
+  resumePaused = false,
 ) {
   if (draft.pending || draft.committed) return
   draft.pending = true
@@ -44,7 +45,7 @@ export async function confirmDraft(
       })
     } else {
       if (!draft.source) throw new Error('找不到原步骤')
-      await timer.split({ id: draft.source, steps, background_patch: card.background_patch })
+      await timer.split({ id: draft.source, steps, background_patch: card.background_patch }, resumePaused)
     }
     draft.committed = true
     if (!split && exit === 'start') await timer.start(steps[0].id)

@@ -1,7 +1,7 @@
 {
   "identifier": "default",
   "description": "Allow dragging the frameless focus pill",
-  "windows": ["main", "focus-pill"],
+  "windows": ["main", "focus-pill", "pullback-card"],
   "permissions": [{ "identifier": "http:default", "allow": [{ "url": "https://api.deepseek.com/**" }] },
-    "core:default", "core:window:allow-start-dragging"]
+    "notification:default", "core:default", "core:window:allow-start-dragging"]
 }

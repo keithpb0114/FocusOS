@@ -15,40 +15,87 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react'
-import {
-  useFocusStore,
-  useWorkspace,
-  progress,
-  reasons,
-  type Draft,
-  type W1,
-} from '../orchestrator/useFocusStore'
+import { useWorkspace, progress, reasons, type Draft, type W1 } from '../orchestrator/useFocusStore'
+import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
+import type { CardView, CardIntent, PillView, PillIntent } from '../orchestrator/distractionGuardController'
+import { GuardSettings, GuardSwitch, Backup } from './GuardSettings'
 import './styles.css'
 
-function Pill() {
-  const state = useFocusStore()
+function Pill({ pill }: { pill: PillView }) {
+  const send = (action: PillIntent['action']) => sendPill({ id: pill.id, action })
   return (
-    <aside className="flex h-16 select-none items-center gap-2 bg-slate-900 px-3 text-sm text-white">
-      <span data-tauri-drag-region className="flex-1 cursor-move truncate py-4" role="status">
-        {state.message === '等待操作' ? '⠿  FocusOS · 拖动微条' : state.message}
+    <aside className="flex h-16 select-none items-center gap-2 rounded-3xl bg-slate-900/95 px-3 text-sm text-white backdrop-blur">
+      <span data-tauri-drag-region className="flex-1 cursor-move truncate py-4" title={pill.title}>
+        ⠿　{pill.title}
       </span>
-      <button disabled={state.busy} onClick={() => state.captureLastWorkWindow()}>
-        记录
-      </button>
-      <button disabled={state.busy} onClick={state.restoreWorkWindow}>
-        切回
-      </button>
-      <button disabled={state.busy} aria-label="隐藏微条" onClick={state.hideFocusPill}>
-        <X size={18} />
-      </button>
+      <span className="font-mono">{clock(pill.seconds)}</span>
+      <button onClick={() => send('complete')}>完成</button>
+      <button onClick={() => send('stuck')}>卡住了</button>
+      <button onClick={() => send('pause')}>暂停</button>
+      <button onClick={() => send('main')}>展开主窗</button>
     </aside>
+  )
+}
+function PillWindow() {
+  const [pill, set] = useState<PillView | null>(null)
+  useEffect(() => subscribeView<PillView>('pill', set), [])
+  return pill && <Pill pill={pill} />
+}
+function CardWindow() {
+  const [card, set] = useState<CardView | null>(null)
+  useEffect(() => subscribeView<CardView | null>('card', set), [])
+  return card && <Pullback view={card} key={card.token} />
+}
+function Pullback({ view }: { view: CardView }) {
+  const send = (action: CardIntent['action'], extra: Partial<CardIntent> = {}) =>
+    sendCard({ token: view.token, action, ...extra })
+  return (
+    <div className="stack p-3">
+      {view.error && <p className="notice">{view.error}</p>}
+      {view.mode === 'split' ? (
+        <SplitPanel
+          source={view.id}
+          step={view}
+          loading={!!view.loading}
+          draft={view.draft}
+          cancel={() => send('cancel')}
+          confirm={(draft) => send('confirm', { card: draft.card })}
+          split={(_, reason) => send('ask', { reason })}
+        />
+      ) : (
+        <section className="focus stack">
+          <small>FocusOS · 护航盾</small>
+          <h2 className="break-all">{view.message}</h2>
+          <p className="truncate">{view.title}</p>
+          {view.mode === 'choice' ? (
+            <div className="grid gap-2">
+              <button className="primary" onClick={() => send('restore')}>
+                拉我回去
+              </button>
+              <button onClick={() => send('stuck')}>其实刚才那步卡住了</button>
+              <div className="actions">
+                <button onClick={() => send('rest')}>先歇 5 分钟</button>
+                <button onClick={() => send('allow')}>本次放行</button>
+              </div>
+            </div>
+          ) : (
+            <div className="actions">
+              <button className="primary" onClick={() => send('resume')}>
+                继续
+              </button>
+              <button onClick={() => send('cancel')}>先暂停</button>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
   )
 }
 function clock(sec: number) {
   return [Math.floor(sec / 60), sec % 60].map((x) => String(x).padStart(2, '0')).join(':')
 }
-function DraftEditor({ draft }: { draft: Draft }) {
-  const { confirm, cancel } = useWorkspace()
+type EditorActions = Pick<ReturnType<typeof useWorkspace.getState>, 'confirm' | 'cancel'>
+function DraftEditor({ draft, confirm, cancel }: { draft: Draft } & EditorActions) {
   const [card, edit] = useState(draft.card)
   const split = card.type === 'split_card'
   const min = split ? 2 : draft.mode === 'standard' ? 5 : 3,
@@ -157,7 +204,7 @@ function Icebreaker() {
     await w.answer(value, skip)
     if (useWorkspace.getState().frame !== f) setAnswer('')
   }
-  if (w.draft) return <DraftEditor draft={w.draft} />
+  if (w.draft) return <DraftEditor draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
   return (
     <div className="stack">
       <fieldset className="stack" disabled={w.loading}>
@@ -172,7 +219,11 @@ function Icebreaker() {
               ))}
             </div>
             <div className="row">
-              <input placeholder="也可以自己说…" value={answer} onChange={(e) => setAnswer(e.target.value)} />
+              <input
+                placeholder="也可以自己说…"
+                value={answer}
+                onChange={(e) => setAnswer(e.target.value)}
+              />
               <button disabled={!answer.trim()} onClick={() => reply(answer)}>
                 继续
               </button>
@@ -236,15 +287,22 @@ function Icebreaker() {
     </div>
   )
 }
-function SplitPanel() {
-  const w = useWorkspace()
+function SplitPanel(
+  w: EditorActions & {
+    source: string
+    step: { title: string; stuck_count: number }
+    loading: boolean
+    draft?: Draft | null
+    split: (id: string, reason?: string) => unknown
+  },
+) {
   const [reason, choose] = useState(''),
     [extra, setExtra] = useState('')
-  const step = w.data.micro_steps.find((s) => s.id === w.source)!
+  const step = w.step
   if (w.draft)
     return (
       <section>
-        <DraftEditor draft={w.draft} />
+        <DraftEditor draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
       </section>
     )
   return (
@@ -307,6 +365,21 @@ function Today() {
   }, [w.draft])
   return (
     <div className="stack">
+      {!d.settings.onboarding_completed && !d.tasks.length && (
+        <section className="stack">
+          <h2>30 秒体验 · 从一件小事开始</h2>
+          <p>
+            载入论文、复盘和产品体验三个演示目标。选一步开始，微条会跟着你。护航盾可选，随时能暂停。无需 API
+            Key。
+          </p>
+          <div className="actions">
+            <button className="primary" onClick={() => w.onboard(true)}>
+              载入 3 个演示目标
+            </button>
+            <button onClick={() => w.onboard(false)}>跳过</button>
+          </div>
+        </section>
+      )}
       {!w.source && (
         <section className="intro stack">
           <div className="between">
@@ -337,14 +410,14 @@ function Today() {
           {open && <Icebreaker />}
         </section>
       )}
-      {w.waiting && active && (
+      {w.waiting && active && !w.card && (
         <div className="actions notice">
           上次计时已保存到检查点，等待继续。<button onClick={() => w.start(active)}>继续</button>
           <button onClick={w.pause}>先结算</button>
         </div>
       )}
       {w.source ? (
-        <SplitPanel />
+        <SplitPanel {...w} step={d.micro_steps.find((s) => s.id === w.source)!} />
       ) : (
         step && (
           <motion.section layoutId={'step-' + step.id} className="focus stack">
@@ -353,6 +426,20 @@ function Today() {
               <span className="time">{clock(duration(step.id))}</span>
             </div>
             <h1>{step.title}</h1>
+            <GuardSwitch />
+            {!desktop && (
+              <div className="actions">
+                {w.guardState === 'watching' && (
+                  <>
+                    <button onClick={() => simulate('distraction')}>模拟走神</button>
+                    <button onClick={() => simulate('idle')}>模拟空闲</button>
+                  </>
+                )}
+                {w.guardState === 'idle_paused' && !w.card && (
+                  <button onClick={() => simulate('returned')}>模拟归来</button>
+                )}
+              </div>
+            )}
             <div className="actions">
               {active && !w.waiting ? (
                 <button className="primary" onClick={w.pause}>
@@ -456,7 +543,10 @@ function List() {
             .map((s) => (
               <div className="row" key={s.id}>
                 <small>{s.est_minutes} 分</small>
-                <Title value={s.title} save={(title) => w.change({ kind: 'step_title', id: s.id, title })} />
+                <Title
+                  value={s.title}
+                  save={(title) => w.change({ kind: 'step_title', id: s.id, title })}
+                />
                 {s.status === 'completed' ? (
                   <Check />
                 ) : (
@@ -505,12 +595,7 @@ function Settings() {
     <div className="stack">
       <section className="stack">
         <h2>DeepSeek API Key</h2>
-        <p>
-          {w.encrypted
-            ? '由系统凭据服务保管'
-            : (useFocusStore.getState().runtime === 'browser' ? '开发模式，无加密 · 浏览器' : '桌面 SQLite') +
-              ' 本机明文存储，请仅在可信设备使用。'}
-        </p>
+        <p>{w.encrypted ? '已由 Windows 凭据管理器加密存储' : '开发模式，无加密'}</p>
         <div className="row">
           <input
             type="password"
@@ -554,6 +639,10 @@ function Settings() {
           ))}
         </div>
       </section>
+      <section className="stack">
+        <GuardSettings />
+      </section>
+      <Backup clearKey={() => setKey('')} />
       <section className="stack">
         <h2>本地数据</h2>
         {sure ? (
@@ -612,6 +701,13 @@ function Dashboard() {
         )}
         {w.ready ? (
           <>
+            {!desktop && w.pill && <Pill pill={w.pill} />}
+            {w.card &&
+              (!desktop ? (
+                <Pullback key={w.card.token} view={w.card} />
+              ) : (
+                <div className="notice">请在护航拉回卡中选择下一步。</div>
+              ))}
             <div hidden={w.page !== '今日焦点'}>
               <Today />
             </div>
@@ -626,12 +722,7 @@ function Dashboard() {
   )
 }
 const view = new URLSearchParams(location.search).get('window')
+if (view === 'pill') document.documentElement.style.background = 'transparent'
 createRoot(document.getElementById('root')!).render(
-  view === 'pill' ? (
-    <Pill />
-  ) : view === 'pullback' ? (
-    <section>FocusOS · 拉回卡薄视图（M0 占位）</section>
-  ) : (
-    <Dashboard />
-  ),
+  view === 'pill' ? <PillWindow /> : view === 'pullback' ? <CardWindow /> : <Dashboard />,
 )
