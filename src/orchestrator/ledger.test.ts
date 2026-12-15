@@ -3,6 +3,7 @@ import { BrowserStorageAdapter } from '../adapters/storageAdapter'
 import { DesktopPlaintextStore } from '../adapters/secretStore'
 import { shouldAutoSettleRecovery, splitSessionAcrossMidnight } from '../domain/time'
 import { confirmDraft, type Draft } from './confirmGateways'
+import { exportData, parseBackup } from './dataPortability'
 import { TimerService } from './timerService'
 
 const start = new Date(2026, 0, 10, 23, 59, 50).getTime()
@@ -120,8 +121,32 @@ it('W2 原位替换和计时切换；回滚与删光步骤不倒扣账本', asyn
   await t.pause()
   for (const s of d.micro_steps) await db.write('change', { kind: 'delete', id: s.id })
   const rows = (await db.load()).step_sessions
-  expect(rows.every((r) => r.micro_step_id === d.micro_steps[2].id)).toBe(true)
+  expect(rows.every((r) => r.micro_step_id === d.micro_steps[1].id)).toBe(true)
   expect(rows.reduce((n, r) => n + r.duration_sec, 0)).toBe(33)
+})
+it('删除 B1 只重挂到同组 B2，删光该组后不转移给 A 或 C', async () => {
+  const { db, timer, advance } = setup()
+  const t = timer()
+  const step = (id: string) => ({ id, title: '写下' + id, est_minutes: 5 })
+  await db.write('commit_w1_single_task', {
+    id: 'task',
+    title: '写报告',
+    background_summary: '',
+    is_today_focus: true,
+    steps: ['A', 'B', 'C'].map(step),
+  })
+  await t.start('B')
+  advance(8000)
+  await t.pause()
+  await t.split({ id: 'B', steps: [step('B1'), step('B2')] })
+  const backup = parseBackup(exportData(await db.load()))
+  expect(backup.step_sessions[0].micro_step_id).toBe('B1')
+  expect(backup.micro_steps.map((s) => s.split_group_id)).toEqual([null, 'B', 'B', null])
+  await db.write('import_data', backup)
+  for (const id of ['B1', 'B2']) {
+    await db.write('change', { kind: 'delete', id })
+    expect((await db.load()).step_sessions).toMatchObject([{ micro_step_id: 'B2', duration_sec: 8 }])
+  }
 })
 it('清空业务保留设置与最近五十条日志', async () => {
   const { db, timer, draft } = setup(),

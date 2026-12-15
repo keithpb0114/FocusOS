@@ -45,7 +45,7 @@ export class WindowSync {
   private card = 0
   async publish(pill: PillView | null, card: CardView | null, force = false) {
     const id = pill?.id ?? ''
-    if (pill) await bridge.send('pill:state', pill)
+    if (pill || this.pill) await bridge.send('pill:state', pill)
     if (this.pill !== id || force) {
       await bridge.tray(!!id)
       if (id) await bridge.showFocusPill()

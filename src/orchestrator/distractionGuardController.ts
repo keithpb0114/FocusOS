@@ -12,13 +12,14 @@ export type CardView = {
   stuck_count: number
   mode: 'choice' | 'split' | 'resume'
   message: string
-  draft?: Draft
+  reason?: string
+  draft?: Draft & { card: Extract<Draft['card'], { type: 'split_card' }> }
   loading?: boolean
   error?: string
 }
 export type CardIntent = {
   token: number
-  action: Choice | 'ask' | 'confirm'
+  action: Choice | 'ask' | 'confirm' | 'reason'
   reason?: string
   card?: Draft['card']
 }

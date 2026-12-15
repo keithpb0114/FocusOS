@@ -126,7 +126,7 @@ fn schema_and_plan() {
         .unwrap(),
         10
     );
-    assert!(insert_step(&c, "missing", &step("c"), 2, 0).is_err());
+    assert!(insert_step(&c, "missing", &step("c"), 2, 0, None).is_err());
 }
 #[test]
 fn running_split_is_atomic() {
@@ -162,11 +162,53 @@ fn deleting_all_keeps_ledger() {
         change(c, Change::Delete { id: "a".into() })
     })
     .unwrap();
-    assert_eq!(snapshot(&db)["step_sessions"][0]["micro_step_id"], "b");
+    assert_eq!(snapshot(&db)["step_sessions"][0]["micro_step_id"], "a");
     db.write(|c| change(c, Change::Delete { id: "b".into() }))
         .unwrap();
     assert_eq!(snapshot(&db)["step_sessions"][0]["duration_sec"], 8);
     assert_eq!(snapshot(&db)["micro_steps"][1]["is_deleted"], true);
+}
+#[test]
+fn deleting_split_children_keeps_sessions_in_their_group() {
+    let db = setup();
+    db.write(|c| {
+        change(
+            c,
+            Change::Add {
+                id: "task".into(),
+                step: step("c"),
+            },
+        )?;
+        upsert(c, timer("b", 0))?;
+        let mut seg = segment("spent");
+        seg.micro_step_id = "b".into();
+        seg.sessions[0].micro_step_id = "b".into();
+        settle(c, seg)?;
+        w2(
+            c,
+            Split {
+                id: "b".into(),
+                steps: vec![step("b1"), step("b2")],
+                settlement: None,
+                timer: None,
+                background_patch: None,
+            },
+        )
+    })
+    .unwrap();
+    let backup = snapshot(&db);
+    assert_eq!(backup["step_sessions"][0]["micro_step_id"], "b1");
+    assert_eq!(backup["micro_steps"][1]["split_group_id"], "b");
+    db.write(|c| import_data(c, &backup)).unwrap();
+    for id in ["b1", "b2"] {
+        db.write(|c| change(c, Change::Delete { id: id.into() }))
+            .unwrap();
+        let data = snapshot(&db);
+        let ledger = data["step_sessions"].as_array().unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0]["micro_step_id"], "b2");
+        assert_eq!(ledger[0]["duration_sec"], 8);
+    }
 }
 #[test]
 fn logs_keep_latest_fifty() {

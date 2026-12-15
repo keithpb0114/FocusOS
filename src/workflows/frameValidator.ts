@@ -33,9 +33,10 @@ export function validateFrame(input: unknown, mode: Mode = 'standard'): Frame {
   } else if (f.type === 'brain_dump_pick') {
     f.items = [...new Set(f.items.filter((x) => !filler.test(x)))]
     if (!f.items.length) throw new Error('只列出具体待办，不能全是虚词')
-  } else {
+  } else if (f.type !== 'skeleton_card') {
+    const steps = f.type === 'goal_detail_card' ? f.tasks.flatMap((t) => t.steps ?? []) : f.steps
     const [min, max] = f.type === 'split_card' ? [2, 5] : [mode === 'standard' ? 5 : 3, 15]
-    f.steps.forEach(({ title, est_minutes }, i) => {
+    steps.forEach(({ title, est_minutes }, i) => {
       if (abstract.test(title) || !verbs.some((v) => title.startsWith(v) && title.length > v.length))
         throw new Error('第' + (i + 1) + '步请用具体物理动词开头并写明对象')
       if (est_minutes < min || est_minutes > max)

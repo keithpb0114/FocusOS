@@ -6,13 +6,20 @@ import type {
   AppSettings,
   DataState,
   DebugLogEntry,
+  ExecutionPreferences,
+  GoalPlan,
+  StagePlan,
   Plan,
   Settlement,
   Split,
   StepInput,
 } from '../domain/entities'
 
+export type Parent = 'goal' | 'stage' | 'task'
 export type Change =
+  | { kind: 'delete_parent'; parent: Parent; id: string }
+  | { kind: 'goal' | 'task_background' | 'stage_title'; id: string; title: string }
+  | { kind: 'goal_background'; id: string; title: string }
   | { kind: 'task_title' | 'step_title'; id: string; title: string }
   | { kind: 'focus'; id: string; value: boolean }
   | { kind: 'add'; id: string; step: StepInput }
@@ -20,6 +27,10 @@ export type Change =
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
   | ['commit_w1_single_task', Plan]
+  | ['commit_w1_long_term_goal', GoalPlan]
+  | ['commit_expand_stage', StagePlan]
+  | ['commit_expand_task', Plan]
+  | ['save_execution_preferences', ExecutionPreferences]
   | ['commit_w2_split', Split]
   | ['change', Change]
   | ['upsert_active_timer', ActiveTimerState]
@@ -41,6 +52,12 @@ export class SqliteStorageAdapter implements StorageAdapter {
     return invoke<DataState>('db_load_state')
   }
   write(...[command, payload]: Mutation) {
+    if (
+      command.startsWith('commit_expand_') ||
+      command === 'commit_w1_long_term_goal' ||
+      command === 'save_execution_preferences'
+    )
+      return invoke<void>('db_change', { payload: { kind: command, payload } })
     return invoke<void>('db_' + command, { payload })
   }
 }
@@ -71,9 +88,22 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('数据已变化，请刷新后重试')
 }
 function apply(d: DataState, ...[command, p]: Mutation) {
+  function goal(id: string) {
+    const g = d.goals.find((g) => g.id === id && !g.is_deleted)
+    check(g)
+    return g
+  }
+  function stage(id: string) {
+    const s = d.stages.find((s) => s.id === id && !s.is_deleted)
+    check(s)
+    goal(s.goal_id)
+    return s
+  }
   function task(id: string) {
     const t = d.tasks.find((t) => t.id === id)
-    check(t)
+    check(t && !t.is_deleted)
+    if (t.goal_id) goal(t.goal_id)
+    if (t.stage_id) check(stage(t.stage_id).goal_id === t.goal_id)
     return t
   }
   function step(id: string) {
@@ -82,7 +112,13 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     task(s.task_id)
     return s
   }
-  function add(task_id: string, input: StepInput, sort_order: number, stuck_count = 0) {
+  function add(
+    task_id: string,
+    input: StepInput,
+    sort_order: number,
+    stuck_count = 0,
+    split_group_id: string | null = null,
+  ) {
     task(task_id)
     check(
       input.title.trim() &&
@@ -97,6 +133,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       task_id,
       sort_order,
       stuck_count,
+      split_group_id,
       is_deleted: false,
       status: 'todo',
       completed_at: null,
@@ -133,7 +170,64 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     s.completed_at = seg.completed_at ?? null
     d.active_timer_state = null
   }
+  function expand(plan: Plan) {
+    check(plan.steps.length >= 2 && plan.steps.length <= 5)
+    plan.steps.forEach((s, i) => {
+      check(s.est_minutes >= 3 && s.est_minutes <= 15)
+      add(plan.id, s, i)
+    })
+  }
   switch (command) {
+    case 'save_execution_preferences':
+      d.execution_preferences = p
+      break
+    case 'commit_w1_long_term_goal':
+    case 'commit_expand_stage': {
+      const { goal_id, stage_id, tasks } = p
+      if (command === 'commit_w1_long_term_goal') {
+        check(
+          p.stages.length >= 2 &&
+            p.stages.length <= 5 &&
+            p.title.trim() &&
+            p.background_summary.length <= 300 &&
+            !d.goals.some((g) => g.id === goal_id) &&
+            p.stages.some((s) => s.id === stage_id),
+        )
+        d.goals.push({
+          id: goal_id,
+          title: p.title,
+          background_summary: p.background_summary,
+          created_at: p.created_at,
+          status: 'active',
+        })
+        p.stages.forEach(({ id, title }, sort_order) => {
+          check(title.trim() && !d.stages.some((s) => s.id === id))
+          d.stages.push({ id, title, goal_id, sort_order, status: 'unexpanded' })
+        })
+      }
+      const target = stage(stage_id)
+      check(target.goal_id === goal_id && target.status === 'unexpanded')
+      target.status = 'active'
+      check(tasks.length >= 2 && tasks.length <= 5 && tasks.filter((t) => t.steps.length).length === 1)
+      for (const { steps, ...t } of tasks) {
+        check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && (steps.length || !t.is_today_focus))
+        d.tasks.push({ ...t, goal_id, stage_id, status: steps.length ? 'active' : 'pending_split' })
+        if (steps.length) expand({ ...t, steps })
+      }
+      break
+    }
+    case 'commit_expand_task': {
+      const t = task(p.id)
+      check(t.status === 'pending_split' && p.title.trim())
+      Object.assign(t, {
+        title: p.title,
+        background_summary: p.background_summary,
+        status: 'active',
+        is_today_focus: p.is_today_focus,
+      })
+      expand(p)
+      break
+    }
     case 'commit_w1_single_task': {
       const { steps, ...t } = p
       check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && steps.length >= 2 && steps.length <= 5)
@@ -163,7 +257,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         if (s.task_id === old.task_id && s.sort_order > old.sort_order) s.sort_order += p.steps.length - 1
       p.steps.forEach((s, i) => {
         check(s.id !== old.id && s.est_minutes >= 2 && s.est_minutes <= 5)
-        add(old.task_id, s, old.sort_order + i, old.stuck_count + 1)
+        add(old.task_id, s, old.sort_order + i, old.stuck_count + 1, p.id)
       })
       const first = p.steps[0].id
       for (const row of d.step_sessions)
@@ -176,12 +270,45 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         upsert(p.timer)
       }
       const t = task(old.task_id)
-      if (p.background_patch)
-        t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
+      if (p.background_patch) t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
       break
     }
     case 'change': {
       switch (p.kind) {
+        case 'goal':
+          goal(p.id).title = p.title
+          break
+        case 'goal_background':
+          check(p.title.length <= 300)
+          goal(p.id).background_summary = p.title
+          break
+        case 'stage_title':
+          stage(p.id).title = p.title
+          break
+        case 'task_background':
+          task(p.id).background_summary = p.title
+          break
+        case 'delete_parent': {
+          if (p.parent === 'goal') {
+            goal(p.id).is_deleted = true
+            for (const s of d.stages) if (s.goal_id === p.id) s.is_deleted = true
+          } else if (p.parent === 'stage') stage(p.id).is_deleted = true
+          else task(p.id).is_deleted = true
+          const ids = new Set<string>()
+          for (const t of d.tasks) {
+            if ((p.parent === 'goal' ? t.goal_id : p.parent === 'stage' ? t.stage_id : t.id) !== p.id)
+              continue
+            t.is_deleted = true
+            t.is_today_focus = false
+            ids.add(t.id)
+          }
+          for (const s of d.micro_steps)
+            if (ids.has(s.task_id)) {
+              check(d.active_timer_state?.micro_step_id !== s.id)
+              s.is_deleted = true
+            }
+          break
+        }
         case 'task_title':
           task(p.id).title = p.title
           break
@@ -199,6 +326,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           break
         }
         case 'add':
+          check(task(p.id).status !== 'pending_split')
           add(
             p.id,
             p.step,
@@ -209,7 +337,10 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           const s = step(p.id)
           check(d.active_timer_state?.micro_step_id !== s.id)
           s.is_deleted = true
-          const first = d.micro_steps.find((x) => !x.is_deleted && x.task_id === s.task_id)
+          if (!s.split_group_id) break
+          const first = d.micro_steps.find(
+            (x) => !x.is_deleted && x.task_id === s.task_id && x.split_group_id === s.split_group_id,
+          )
           if (first)
             for (const row of d.step_sessions) if (row.micro_step_id === p.id) row.micro_step_id = first.id
           break

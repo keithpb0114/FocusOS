@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { DesktopBridge } from '../adapters/desktopBridge'
-import type { GuardSettings } from '../domain/entities'
+import type { ExecutionPreferences, GuardSettings } from '../domain/entities'
 import {
   DistractionGuardController,
   type CardIntent,
@@ -31,6 +31,10 @@ import {
   answerW1,
   beginW1,
   pickW1,
+  refineW1,
+  requestExpandStage,
+  requestExpandTask,
+  type Skeleton,
   requestW1,
   requestW2,
   reasons,
@@ -117,7 +121,7 @@ const runtime = detectRuntime()
 export const useFocusStore = createFocusStore(bridge, runtime)
 
 export { reasons }
-export type { Draft, W1 }
+export type { Draft, W1, Skeleton }
 type Page = '今日焦点' | '目标清单' | '设置中心'
 const initial = {
   data: emptyData(),
@@ -137,8 +141,10 @@ const initial = {
   loading: false,
   flow: null as W1 | null,
   source: '',
+  reason: '',
   frame: null as Frame | null,
   draft: null as Draft | null,
+  target: undefined as Draft['target'],
 }
 
 function workspace(set: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
@@ -183,34 +189,70 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   function cancel() {
     generation++
-    set({ loading: false, flow: null, source: '', frame: null, draft: null, error: '' })
+    set({
+      loading: false,
+      flow: null,
+      source: '',
+      reason: '',
+      frame: null,
+      draft: null,
+      target: undefined,
+      error: '',
+    })
   }
-  async function ask(spec: RequestSpec, flow: W1 | null, source = '') {
+  async function ask(spec: RequestSpec, flow: W1 | null, source = '', target?: Draft['target']) {
     if (get().loading) return
     const token = ++generation
-    set({ loading: true, error: '', source })
+    set({ loading: true, error: '', source, target })
     try {
       const key = await secrets.get()
       if (token !== generation) return
       const frame = await client.run(spec, key ?? '', () => token === generation)
       if (token !== generation) return
-      const draft = 'steps' in frame ? { card: frame, source, mode: spec.mode } : null
+      const draft =
+        'steps' in frame || frame.type === 'goal_detail_card'
+          ? { card: frame, source, mode: spec.mode, skeleton: flow?.skeleton, target }
+          : null
       set({ frame, draft, flow })
     } catch (error) {
-      if (token === generation) set({ error: String(error) })
+      if (token === generation) set({ error: String(error), target: undefined })
     } finally {
       if (token === generation) set({ loading: false })
     }
   }
-  async function askCard(view: CardView, reason = '') {
-    if (view.loading || view.draft) return
-    const data = get().data,
-      step = data.micro_steps.find((s) => s.id === view.id)!
-    const spec = requestW2(
-      data.tasks.find((t) => t.id === step.task_id)!,
+  const prefs = () => get().data.execution_preferences
+  function advance(flow: W1, skip = false) {
+    return ask(requestW1(flow, skip, prefs()), flow)
+  }
+  async function savePreferences(next: ExecutionPreferences) {
+    if (
+      next.habits.length > 3 ||
+      next.habits.some((h) => h.length > 50) ||
+      Object.values(next.resistance).some((n) => !Number.isSafeInteger(n) || n < 0)
+    )
+      throw new Error('请检查执行偏好')
+    await db.write('save_execution_preferences', next)
+    set({ data: { ...get().data, execution_preferences: next } })
+  }
+  async function count(key: string) {
+    const p = prefs()
+    await savePreferences({ ...p, resistance: { ...p.resistance, [key]: (p.resistance[key] ?? 0) + 1 } })
+  }
+  function splitSpec(id: string, reason: string) {
+    const { data } = get()
+    const step = data.micro_steps.find((s) => s.id === id && !s.is_deleted)!
+    const task = data.tasks.find((t) => t.id === step.task_id)!
+    return requestW2(
+      task,
       step,
       reason,
+      prefs(),
+      data.goals.find((g) => g.id === task.goal_id),
     )
+  }
+  async function askCard(view: CardView, reason = '') {
+    if (view.loading || view.draft) return
+    const spec = splitSpec(view.id, reason)
     if (!spec) return
     view.loading = true
     view.error = ''
@@ -241,11 +283,20 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           set({ selected: id, page: '今日焦点' })
           await windows.publish(null, null)
           await bridge.openMain()
-        } else if (p.action === 'ask') {
-          if (view.mode === 'split') void askCard(view, p.reason)
+        } else if (p.action === 'ask' || p.action === 'reason') {
+          if (view.mode !== 'split' || view.loading || view.draft) return
+          const reason = reasons.find((r) => p.reason?.startsWith(r))
+          if (reason && view.reason !== reason) {
+            await count(reason)
+            view.reason = reason
+          }
+          if (p.action === 'ask') void askCard(view, p.reason)
         } else {
           await guard.choose(get().data, p.action)
-          if (p.action === 'stuck' && guard.card?.mode === 'split') void askCard(guard.card)
+          if (p.action === 'stuck' && view.mode === 'choice' && guard.card?.mode === 'split') {
+            await count('走神拉回后卡住')
+            void askCard(guard.card)
+          }
         }
       } catch (e) {
         view.error = String(e)
@@ -269,6 +320,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           if (timer.current?.micro_step_id !== p.id || timer.waiting) return
           if (p.action === 'main') return bridge.openMain()
           if (p.action === 'stuck') {
+            await count('普通卡住')
             await guard.split(get().data, p.id)
             if (guard.card) void askCard(guard.card)
           } else if (p.action === 'pause' || p.action === 'complete') {
@@ -282,12 +334,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   return {
     ...initial,
     configure,
+    savePreferences: (patch: Partial<ExecutionPreferences>) =>
+      mutate(() => savePreferences({ ...prefs(), ...patch }), true),
+    clearPreferences: () => mutate(() => savePreferences(emptyData().execution_preferences), true),
     listProcesses: () => enqueue(async () => set({ processes: await bridge.processes() })),
     onboard: (demo: boolean) =>
       mutate(() =>
-        demo
-          ? db.write('load_demo', demoGoals())
-          : db.write('save_settings', { onboarding_completed: true }),
+        demo ? db.write('load_demo', demoGoals()) : db.write('save_settings', { onboarding_completed: true }),
       ),
     backup: () =>
       enqueue(async () => {
@@ -302,13 +355,18 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     restore: (text: string) =>
       mutate(async () => {
         const backup = parseBackup(text)
+        try {
+          await secrets.clear()
+        } catch {
+          throw new Error('无法清除旧 API Key，已中止导入，原数据未覆盖。请检查凭据存储后重试。')
+        }
+        set({ hasKey: false })
         revoked = true
         cancel()
         await guard.reset()
         await db.write('import_data', backup)
         await timer.recover()
-        set({ selected: '', hasKey: false, error: '已导入。请重新配置 API Key 并确认联网披露。' })
-        await secrets.clear()
+        set({ selected: '', error: '已导入。请重新配置 API Key 并确认联网披露。' })
       }),
     init: () =>
       enqueue(async () => {
@@ -373,6 +431,23 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     change: (p: Change) =>
       mutate(async () => {
         if (p.kind === 'delete' && timer.current?.micro_step_id === p.id) await timer.pause()
+        if (p.kind === 'delete_parent') {
+          const { data, source, target } = get()
+          const children = new Set(
+            data.tasks
+              .filter(
+                (t) => (p.parent === 'goal' ? t.goal_id : p.parent === 'stage' ? t.stage_id : t.id) === p.id,
+              )
+              .map((t) => t.id),
+          )
+          const inside = (id?: string) => data.micro_steps.some((s) => s.id === id && children.has(s.task_id))
+          if (inside(timer.current?.micro_step_id)) {
+            await timer.pause()
+            await guard.reset()
+          }
+          if (inside(source) || target) cancel()
+          if (inside(get().selected)) set({ selected: '' })
+        }
         await db.write('change', p)
       }),
     add: (id: string, title: string) =>
@@ -402,39 +477,63 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         set({ selected: '' })
       }),
     cancel,
-    begin: (mode: W1['mode'], input: string, pace: W1['pace']) => {
-      const flow = beginW1(mode, input, pace)
-      return ask(requestW1(flow), flow)
+    begin: (mode: W1['mode'], input: string, pace: W1['pace'] = prefs().step_mode) => {
+      return advance(beginW1(mode, input, pace))
     },
     answer: (answer: string, skip = false) => {
       const { flow, frame } = get()
       if (!flow || frame?.type !== 'question') return
       const next = answerW1(flow, frame.question, answer)
-      return ask(requestW1(next, skip), next)
+      return advance(next, skip)
     },
-    switchFlow: (answer: string) => {
+    refine: (skeleton: Skeleton) => {
+      const { flow, frame } = get()
+      if (flow && frame?.type === 'skeleton_card') return advance(refineW1(flow, skeleton))
+    },
+    switchFlow: (answer: string, mode: W1['mode']) => {
       const { flow, frame } = get()
       if (!flow || frame?.type !== 'question') return
       const next = answerW1(flow, frame.question, answer)
-      next.mode = flow.mode === 'single_task' ? 'brain_dump' : 'single_task'
-      next.questions = 0
-      return ask(requestW1(next), next)
+      return advance({ ...next, mode, questions: 0, skeleton: undefined })
     },
-    pick: (item: string) => {
-      const next = pickW1(get().flow!, item)
-      return ask(requestW1(next), next)
+    pick: (item: string, mode: 'single_task' | 'long_term_goal') => advance(pickW1(get().flow!, item, mode)),
+    expand: (goal_id: string, stage_id: string, task_id?: string) => {
+      const { data, loading, frame, source } = get()
+      if (loading || frame || source) return set({ error: '请先完成或取消当前草案' })
+      const goal = data.goals.find((g) => g.id === goal_id)!
+      const stage = data.stages.find((s) => s.id === stage_id)
+      const spec = task_id
+        ? requestExpandTask(
+            goal,
+            stage,
+            data.tasks.find((t) => t.id === task_id)!,
+            prefs(),
+          )
+        : requestExpandStage(goal, stage!, data.stages, prefs())
+      return ask(spec, null, '', { goal_id, stage_id, task_id })
     },
-    split: (id: string, reason = '') => {
-      const { data } = get()
-      const step = data.micro_steps.find((s) => s.id === id && !s.is_deleted)
-      if (!step) return
-      const spec = requestW2(
-        data.tasks.find((t) => t.id === step.task_id)!,
-        step,
-        reason,
-      )
-      if (spec) return ask(spec, null, id)
-      set({ source: id, error: '' })
+    chooseReason: (reason: string) =>
+      enqueue(async () => {
+        if (!get().source || get().reason === reason || !reasons.includes(reason)) return
+        await count(reason)
+        set({ reason })
+      }),
+    split: async (id: string, reason = '') => {
+      let request: Promise<void> | undefined
+      await enqueue(async () => {
+        const { data, loading, source, target } = get()
+        if (loading || guard.locked || target || !data.micro_steps.some((s) => s.id === id && !s.is_deleted))
+          return
+        const choice = reasons.find((r) => reason.startsWith(r))
+        if (choice && get().reason !== choice) {
+          await count(choice)
+          set({ reason: choice })
+        } else if (!reason && source !== id) await count('普通卡住')
+        const spec = splitSpec(id, reason)
+        if (spec) request = ask(spec, null, id)
+        else set({ source: id, error: '' })
+      })
+      await request
     },
     confirm: (draft: Draft, exit?: Exit) =>
       mutate(async () => {
@@ -454,9 +553,7 @@ export const useWorkspace = create<ReturnType<typeof workspace>>(workspace)
 
 export function progress({ data, seconds, today }: typeof initial) {
   const active = data.active_timer_state
-  const live = active
-    ? splitSessionAcrossMidnight(active.micro_step_id, active.started_at_wall, seconds)
-    : []
+  const live = active ? splitSessionAcrossMidnight(active.micro_step_id, active.started_at_wall, seconds) : []
   const ledger = data.step_sessions.filter((s) => !s.deducted_for_distraction)
   const duration = (id?: string) =>
     [...ledger, ...live].reduce(

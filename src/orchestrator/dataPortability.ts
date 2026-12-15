@@ -10,15 +10,17 @@ const date = z.iso.date()
 const schema = z.object({
   goals: z.array(
     z.object({
+      is_deleted: flag.default(false),
       id,
       title,
-      background_summary: z.string(),
+      background_summary: z.string().max(300),
       status: z.enum(['active', 'completed', 'paused']),
       created_at: count,
     }),
   ),
   stages: z.array(
     z.object({
+      is_deleted: flag.default(false),
       id,
       title,
       goal_id: id,
@@ -28,6 +30,7 @@ const schema = z.object({
   ),
   tasks: z.array(
     z.object({
+      is_deleted: flag.default(false),
       id,
       title,
       goal_id: id.nullable(),
@@ -48,6 +51,7 @@ const schema = z.object({
       sort_order: count,
       is_deleted: flag,
       completed_at: count.nullish(),
+      split_group_id: id.nullish(),
     }),
   ),
   schedule_blocks: z.array(z.object({ id, task_id: id, local_date: date, sort_order: count })),
@@ -94,6 +98,14 @@ function normalize(value: unknown): Backup {
     d.step_sessions.some((s) => !steps.has(s.micro_step_id) || s.ended_at < s.started_at)
   )
     throw new Error('备份存在重复 ID 或无效关联')
+  const deletedGoals = new Set(d.goals.filter((g) => g.is_deleted).map((g) => g.id))
+  for (const s of d.stages) if (deletedGoals.has(s.goal_id)) s.is_deleted = true
+  const deletedStages = new Set(d.stages.filter((s) => s.is_deleted).map((s) => s.id))
+  for (const t of d.tasks)
+    if ((t.goal_id && deletedGoals.has(t.goal_id)) || (t.stage_id && deletedStages.has(t.stage_id)))
+      t.is_deleted = true
+  const deletedTasks = new Set(d.tasks.filter((t) => t.is_deleted).map((t) => t.id))
+  for (const s of d.micro_steps) if (deletedTasks.has(s.task_id)) s.is_deleted = true
   for (const s of d.micro_steps) if (s.status === 'running') s.status = 'paused'
   d.micro_steps.sort((a, b) => a.sort_order - b.sort_order)
   return { ...d, settings: { ...d.settings, disclosure_accepted: false } }
@@ -123,12 +135,7 @@ export function demoGoals(): Entities {
     step_sessions: [],
   }
   for (const [goal, title, ...steps] of [
-    [
-      '准备论文开题',
-      '整理两篇核心文献',
-      '打开文献库，复制两篇相关论文的标题',
-      '在每个标题下写一句研究问题',
-    ],
+    ['准备论文开题', '整理两篇核心文献', '打开文献库，复制两篇相关论文的标题', '在每个标题下写一句研究问题'],
     [
       '完成季度复盘',
       '做一页成果对比',
