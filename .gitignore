@@ -1,36 +1,6 @@
-# Dependencies
 node_modules/
-
-# Build outputs
 dist/
-dist-ssr/
-*.tsbuildinfo
-
-# Environment & local secrets (API Key is stored in runtime local storage/settings, never in .env)
-.env
-.env.*
-!.env.example
-*.local
-
-# Test & coverage
-coverage/
-.vitest/
-
-# Logs
-logs/
-*.log
-npm-debug.log*
-
-# Editor & OS
-.vscode/*
-!.vscode/extensions.json
-.idea/
 .DS_Store
-Thumbs.db
-
-# Tauri future build artifacts (reserved)
-src-tauri/target/
-
-# Local AI agent rules & internal phase specifications/audits (kept locally)
-AGENTS.md
-docs/
+*.log
+.env
+.env.local
