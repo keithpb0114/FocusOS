@@ -26,7 +26,7 @@ function SkeletonEditor({ value }: { value: Skeleton }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <span className="subtle-text">长期目标骨架 · 选一个先推进的主攻阶段</span>
+        <span className="subtle-text">先定大致阶段 · 选一个现在主攻的方向</span>
         <input
           aria-label="目标标题"
           className="field-input text-base font-semibold"
@@ -77,7 +77,7 @@ function SkeletonEditor({ value }: { value: Skeleton }) {
           disabled={!card.title.trim() || card.stages.some((s) => !s.title.trim())}
           onClick={() => refine(card)}
         >
-          确认骨架并细化主攻阶段
+          确定阶段，开始细化任务
           <ArrowRight size={15} />
         </button>
       </div>
@@ -123,7 +123,7 @@ export function DraftEditor({ draft, confirm, cancel }: { draft: Draft } & Edito
     <fieldset disabled={saving} className="m-0 flex flex-col gap-4 border-0 p-0">
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-col gap-0.5">
-          <h2 className="m-0 text-lg font-semibold">{split ? '换成更轻的几小步' : '确认行动草案'}</h2>
+          <h2 className="m-0 text-lg font-semibold">{split ? '换成更轻的几小步' : '确认接下来的步骤'}</h2>
           <span className="subtle-text">可直接修改，确认后才会保存 · 每步 {min}–{max} 分钟</span>
         </div>
         <button type="button" className="icon-btn" aria-label="取消草案" onClick={cancel}>
@@ -396,7 +396,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <button type="button" className="btn btn-ghost btn-sm" onClick={() => reply(answer, true)}>
-                  不用问了，先出草案
+                  不用问了，直接帮我拆
                 </button>
                 <div className="flex flex-wrap gap-1.5">
                   {modes
@@ -521,7 +521,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                   <span className="soft-switch-track">
                     <span className="soft-switch-thumb" />
                   </span>
-                  <span>轻一点 · 3 分钟起</span>
+                  <span>拆更细 · 3 分钟起</span>
                 </label>
               </div>
 
@@ -533,7 +533,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                     onClick={() => w.setSettingsOpen(true)}
                   >
                     <SlidersHorizontal size={13} />
-                    {w.hasKey ? '同意联网披露以启用 AI 梳理' : '配置 API Key 以启用 AI 梳理'}
+                    {w.hasKey ? '开启 AI 联网后即可使用 AI 梳理' : '填写 API Key 后即可使用 AI 梳理'}
                   </button>
                 ) : (
                   <span className="subtle-text">Ctrl + Enter 快速提交</span>
@@ -568,7 +568,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
       {w.loading && (
         <div role="status" className="flex items-center gap-2.5 pt-1">
           <span className="guard-dot watching" />
-          <span className="muted-text">正在轻声梳理，一会儿就好…</span>
+          <span className="muted-text">正在帮你拆解步骤…</span>
         </div>
       )}
     </motion.section>

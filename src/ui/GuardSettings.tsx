@@ -34,12 +34,12 @@ export function GuardSettings() {
         <GuardSwitch label={s.guard_enabled_default ? '已开启' : '未开启'} />
       </div>
       <p className="subtle-text m-0">
-        仅在计时运行时于本机轻量匹配，不保存或上传窗口标题；无输入 3 分钟自动暂停。
+        只在你开始计时后生效，超过 3 分钟没操作电脑会自动暂停；窗口标题仅在本地识别，不会保存或上传。
       </p>
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <span className="muted-text">走神宽限</span>
-        <div className="segment-group" role="group" aria-label="走神宽限时长">
+        <span className="muted-text">多久后提醒</span>
+        <div className="segment-group" role="group" aria-label="多久后提醒">
           {[15, 30, 45, 60].map((n) => (
             <button
               key={n}
@@ -48,14 +48,14 @@ export function GuardSettings() {
               aria-pressed={s.guard_grace_sec === n}
               onClick={() => w.configure({ guard_grace_sec: n })}
             >
-              {n}s
+              {n} 秒
             </button>
           ))}
         </div>
       </div>
 
       {s.false_positive_count > 0 && (
-        <p className="subtle-text m-0">累计已放行误报 {s.false_positive_count} 次</p>
+        <p className="subtle-text m-0">累计已忽略误提醒 {s.false_positive_count} 次</p>
       )}
 
       {(['distraction_keywords', 'distraction_processes'] as const).map((field) => {
@@ -70,7 +70,7 @@ export function GuardSettings() {
         return (
           <div key={field} className="flex flex-col gap-2 pt-1">
             <span className="muted-text font-medium">
-              {isProcess ? '分心应用进程' : '浏览器分心标题关键词'}
+              {isProcess ? '容易分心的软件' : '容易分心的网页关键词'}
             </span>
             {list.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
@@ -100,7 +100,7 @@ export function GuardSettings() {
               <input
                 name="target"
                 className="field-input"
-                placeholder={isProcess ? '输入进程名（不要添加浏览器本体）' : '输入标题关键词'}
+                placeholder={isProcess ? '输入软件名（不用加浏览器）' : '输入网页名称或关键词'}
               />
               <button type="submit" className="btn btn-glass btn-sm">
                 <Plus size={14} />
@@ -111,16 +111,16 @@ export function GuardSettings() {
               <div className="flex flex-wrap items-center gap-2">
                 <button type="button" className="btn btn-ghost btn-sm" onClick={w.listProcesses}>
                   <RefreshCw size={13} />
-                  读取运行中程序
+                  查看正在运行的软件
                 </button>
                 {w.processes.length > 0 && (
                   <select
                     className="field-select flex-1"
                     value=""
                     onChange={(e) => add(e.target.value)}
-                    aria-label="从运行中程序添加"
+                    aria-label="从正在运行的软件添加"
                   >
-                    <option value="">点击选择要加入的进程</option>
+                    <option value="">点击选择要加入的软件</option>
                     {w.processes.map((x) => (
                       <option key={x} value={x}>
                         {x}
@@ -144,16 +144,16 @@ export function Backup({ clearKey }: { clearKey: () => void }) {
   return (
     <div className="flex flex-col gap-3">
       <p className="subtle-text m-0">
-        导出不含 API Key 与凭据；导入会替换现有任务和计时，并需重新配置 Key 与联网披露。
+        导出备份不会包含 API Key；导入会替换当前全部任务与计时，导入后需重新填写 Key 并开启 AI 联网。
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className="btn btn-glass btn-sm" onClick={w.backup}>
           <Download size={14} />
-          导出 JSON
+          导出备份
         </button>
         <label className="btn btn-glass btn-sm cursor-pointer">
           <Upload size={14} />
-          导入 JSON
+          导入备份
           <input
             type="file"
             accept=".json,application/json"

@@ -327,7 +327,7 @@ export function OnboardingTour({
                     <span className="font-medium" style={{ color: 'var(--text-1)' }}>
                       长期目标
                     </span>
-                    <span className="subtle-text">先搭阶段骨架，再聚焦当下</span>
+                    <span className="subtle-text">先分几个阶段，再从当下开始</span>
                   </div>
                   <div className="tour-mini-item">
                     <span className="font-medium" style={{ color: 'var(--text-1)' }}>
@@ -362,7 +362,7 @@ export function OnboardingTour({
                   </span>
                 </div>
                 <p className="subtle-text m-0">
-                  开始计时后右上角会出现不抢键盘焦点的<strong>悬浮微条</strong>，切去工作窗口也能一眼看见当前步骤。中途卡住就点「太难了，再拆小」，<strong>已投入的时间一秒不丢</strong>。
+                  开始计时后右上角会出现不打断打字的<strong>悬浮条</strong>，切去工作窗口也能一眼看见当前步骤。中途卡住就点「太难了，再拆小」，<strong>已投入的时间不会丢失</strong>。
                 </p>
               </div>
             )}
@@ -419,9 +419,9 @@ export function OnboardingTour({
                   <div className="tour-step-point">
                     <span className="tour-step-num">设</span>
                     <div>
-                      <div className="text-[13px] font-medium">设置抽屉</div>
+                      <div className="text-[13px] font-medium">设置</div>
                       <div className="subtle-text">
-                        一键切换浅色/深色质感、配置 DeepSeek API Key、定制轻提醒规则与备份数据，也能随时重看本引导。
+                        切换浅色/深色主题、填写 DeepSeek API Key、调整轻提醒和备份数据，也能随时重看引导。
                       </div>
                     </div>
                   </div>

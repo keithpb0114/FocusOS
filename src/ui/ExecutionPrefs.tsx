@@ -58,8 +58,8 @@ export function ExecutionPrefs() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="muted-text">默认拆解步长</span>
-        <div className="segment-group" role="group" aria-label="步长偏好">
+        <span className="muted-text">默认每步时长</span>
+        <div className="segment-group" role="group" aria-label="默认每步时长">
           {(['standard', 'ultra_light'] as const).map((step_mode) => (
             <button
               key={step_mode}
@@ -68,16 +68,16 @@ export function ExecutionPrefs() {
               aria-pressed={p.step_mode === step_mode}
               onClick={() => savePreferences({ step_mode })}
             >
-              {step_mode === 'standard' ? '标准 5–15 分' : '轻一点 3 分起'}
+              {step_mode === 'standard' ? '常规 5–15 分钟' : '拆更细 3 分钟起'}
             </button>
           ))}
         </div>
       </div>
 
       <div className="flex flex-col gap-2 pt-1">
-        <span className="muted-text font-medium">阻力与走神记录</span>
+        <span className="muted-text font-medium">常见卡点与走神记录</span>
         {activeResistance.length === 0 ? (
-          <p className="subtle-text m-0">暂无记录，遇到卡住或走神拉回时会自动累积。</p>
+          <p className="subtle-text m-0">暂无记录，遇到卡住或走神提醒时会自动记下，帮助 AI 更好地拆解步骤。</p>
         ) : (
           <div className="flex flex-col gap-1.5">
             {activeResistance.map(([key, n]) => (

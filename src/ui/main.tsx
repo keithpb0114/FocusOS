@@ -143,7 +143,7 @@ function Pullback({ view }: { view: CardView }) {
               <div className="flex items-center justify-between">
                 <span className="focus-meta-pill">
                   <span className="guard-dot on" />
-                  FocusOS · 轻声拉回
+                  FocusOS · 轻提醒
                 </span>
                 <button
                   type="button"
@@ -172,7 +172,7 @@ function Pullback({ view }: { view: CardView }) {
                     先歇 5 分钟
                   </button>
                   <button type="button" className="btn btn-ghost w-full" onClick={() => send('allow')}>
-                    本次放行
+                    这次不算走神
                   </button>
                 </div>
               </div>
@@ -374,13 +374,13 @@ function FocusStage() {
       {/* 顶部温润状态浮条（断电恢复检查点） */}
       {w.waiting && active && !w.card && (
         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="floating-banner">
-          <span>上次专注进度已保留在检查点，要接着往下走吗？</span>
+          <span>上次未完成的计时已帮你保留，要接着继续吗？</span>
           <div className="flex items-center gap-2">
             <button type="button" className="btn btn-primary btn-sm" onClick={() => w.start(active)}>
               继续计时
             </button>
             <button type="button" className="btn btn-ghost btn-sm" onClick={w.pause}>
-              先结算
+              先保存进度
             </button>
           </div>
         </motion.div>
@@ -697,7 +697,7 @@ function SettingsDrawer() {
               <div className="drawer-section">
                 <h3 className="drawer-section-title">
                   <KeyRound size={15} />
-                  DeepSeek API 与联网披露
+                  AI 服务设置（DeepSeek）
                 </h3>
                 <p className="subtle-text m-0">
                   {w.encrypted ? '已由 Windows 凭据管理器加密存储' : '浏览器开发模式，无加密'}
@@ -731,14 +731,14 @@ function SettingsDrawer() {
                 </div>
 
                 <p className="subtle-text m-0 pt-1">
-                  触发 AI 梳理或再拆细时，当前输入、背景、步骤、卡点与执行偏好将发往 DeepSeek（格式异常自动重试一次），可能产生费用；撤回后立即停止外发，本地专注计时不受影响。
+                  使用 AI 梳理或拆解步骤时，会把当前输入的任务、背景和习惯偏好发送给 DeepSeek 处理（可能产生 API 费用）。关闭后立刻停止发送，本地计时照常使用。
                 </p>
                 <button
                   type="button"
                   className={`btn btn-sm self-start ${accepted ? 'btn-glass' : 'btn-primary'}`}
                   onClick={() => w.consent(!accepted)}
                 >
-                  {accepted ? '已同意联网 · 点击撤回' : '同意联网披露'}
+                  {accepted ? '已开启 AI 联网 · 点击关闭' : '同意并开启 AI 联网'}
                 </button>
               </div>
 
@@ -772,7 +772,7 @@ function SettingsDrawer() {
 
                       <div className="flex flex-col gap-2">
                         <div className="flex items-center justify-between">
-                          <span className="muted-text font-medium">AI 调试日志（最近 50 条）</span>
+                          <span className="muted-text font-medium">AI 请求记录（最近 50 条）</span>
                           {w.data.debug_logs.length > 0 && (
                             <button type="button" className="btn btn-ghost btn-sm" onClick={w.clearLogs}>
                               清空日志
@@ -794,7 +794,7 @@ function SettingsDrawer() {
                       </div>
 
                       <div className="flex flex-col gap-2">
-                        <span className="muted-text font-medium">清空业务数据</span>
+                        <span className="muted-text font-medium">清空任务与计时</span>
                         {confirmClear ? (
                           <div className="flex flex-col gap-2 rounded-2xl p-3" style={{ background: 'var(--danger-bg)' }}>
                             <span className="text-xs" style={{ color: 'var(--danger-text)' }}>
@@ -1015,7 +1015,7 @@ function Dashboard() {
             <div className="stage-center">
               <div className="flex items-center gap-2.5">
                 <span className="guard-dot watching" />
-                <span className="muted-text">正在轻声准备专注空间…</span>
+                <span className="muted-text">正在打开专注空间…</span>
               </div>
             </div>
           </div>

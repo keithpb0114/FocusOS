@@ -98,7 +98,7 @@ function ConfirmDelete({
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className="subtle-text">删除下级？（保留已投入时长）</span>
+      <span className="subtle-text">同时删除里面的内容？（已专注时长会保留）</span>
       <button
         type="button"
         className="btn btn-danger btn-sm"
