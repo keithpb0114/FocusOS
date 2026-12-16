@@ -31,7 +31,9 @@ export class DistractionGuardController {
   state: GuardState = 'off'
   card: CardState | null = null
   private token = 0
-  private config = ''
+  private configKey = ''
+  private watchDistraction = false
+  private idlePauseSec = 0
   private id = ''
   private allowed = new Set<string>()
   private pending?: Detection
@@ -45,7 +47,7 @@ export class DistractionGuardController {
   }
   private async stop() {
     this.token++
-    this.config = ''
+    this.configKey = ''
     this.pending = undefined
     this.state = 'off'
     this.card = null
@@ -60,23 +62,29 @@ export class DistractionGuardController {
     const current = this.timer.current?.micro_step_id
     const step = data.micro_steps.find((s) => s.id === this.id && !s.is_deleted && s.status !== 'completed')
     if (this.locked) return
+    const s = data.settings
     if (this.state === 'snoozed' || this.state === 'idle_paused') {
-      if (!current && step && data.settings.guard_enabled_default) return
+      const keep = this.state === 'snoozed' ? s.guard_enabled_default : s.idle_pause_min > 0
+      if (!current && step && keep) return
       await this.stop()
     }
     if (current && current !== this.id) {
       this.id = current
       this.allowed.clear()
     }
-    const s = data.settings
-    const enabled = !!current && !this.timer.waiting && s.guard_enabled_default
-    await this.timer.setGuard(enabled)
-    if (data.active_timer_state) data.active_timer_state.guard_enabled = enabled
-    if (!enabled) {
+    const running = !!current && !this.timer.waiting
+    const watchDistraction = running && s.guard_enabled_default
+    const idlePauseSec = running && s.idle_pause_min > 0 ? s.idle_pause_min * 60 : 0
+    const needWatch = watchDistraction || idlePauseSec > 0
+    await this.timer.setGuard(watchDistraction)
+    if (data.active_timer_state) data.active_timer_state.guard_enabled = watchDistraction
+    if (!needWatch) {
       if (this.state === 'watching') await this.stop()
       return
     }
     const options = {
+      watch_distraction: watchDistraction,
+      idle_pause_sec: idlePauseSec,
       distraction_keywords: s.distraction_keywords.filter(
         (k) => !this.allowed.has('keyword:' + k.toLowerCase()),
       ),
@@ -85,10 +93,12 @@ export class DistractionGuardController {
       ),
       guard_grace_sec: s.guard_grace_sec,
     }
-    const config = JSON.stringify([current, options])
-    if (this.config === config) return
+    const configKey = JSON.stringify([current, options])
+    if (this.configKey === configKey) return
     await this.bridge.startWatch({ ...options, token: ++this.token })
-    this.config = config
+    this.configKey = configKey
+    this.watchDistraction = watchDistraction
+    this.idlePauseSec = idlePauseSec
     this.state = 'watching'
   }
   private show(data: DataState, mode: CardView['mode'], message: string) {
@@ -96,17 +106,18 @@ export class DistractionGuardController {
     this.card = { id, title, stuck_count, mode, message, token: ++this.token }
   }
   async detected(data: DataState, event: Detection) {
-    if (this.state !== 'watching' || event.token !== this.token) return
+    if (this.state !== 'watching' || event.token !== this.token || !this.watchDistraction) return
     await this.timer.freeze(event.end)
     this.pending = event
     this.state = 'pullback_open'
     this.show(data, 'choice', '刚才去了 ' + event.hit.matched_target + '，要回到这一步吗？')
   }
   async idle(event: Pick<Detection, 'token' | 'end' | 'seconds'>) {
-    if (this.state !== 'watching' || event.token !== this.token) return
+    if (this.state !== 'watching' || event.token !== this.token || this.idlePauseSec <= 0) return
     await this.timer.idle(event.end, event.seconds)
     this.state = 'idle_paused'
-    this.config = ''
+    this.configKey = ''
+    await this.bridge.pauseWatch(this.token, this.idlePauseSec * 1000)
   }
   returned(data: DataState, token: number) {
     if (this.state === 'idle_paused' && token === this.token)

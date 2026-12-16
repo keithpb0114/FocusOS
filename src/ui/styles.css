@@ -60,6 +60,13 @@
   --shadow-window: 0 3px 10px rgba(20, 44, 38, 0.14);
   --tour-scrim: rgba(18, 34, 30, 0.34);
   --tour-ring: rgba(35, 101, 85, 0.52);
+
+  --drawer-bg: rgba(235, 241, 236, 0.96);
+  --drawer-card-bg: rgba(255, 255, 255, 0.94);
+  --drawer-card-ring: rgba(28, 53, 47, 0.095);
+  --drawer-card-shadow: 0 4px 16px rgba(24, 52, 44, 0.06), 0 1px 3px rgba(24, 52, 44, 0.04);
+  --drawer-subpanel-bg: rgba(236, 242, 238, 0.72);
+  --drawer-subpanel-ring: rgba(28, 53, 47, 0.085);
 }
 
 [data-theme='dark'] {
@@ -116,6 +123,13 @@
   --shadow-window: 0 3px 12px rgba(0, 0, 0, 0.48);
   --tour-scrim: rgba(4, 9, 11, 0.58);
   --tour-ring: rgba(83, 190, 165, 0.62);
+
+  --drawer-bg: rgba(14, 21, 24, 0.96);
+  --drawer-card-bg: rgba(29, 40, 45, 0.9);
+  --drawer-card-ring: rgba(255, 255, 255, 0.11);
+  --drawer-card-shadow: 0 8px 24px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.2);
+  --drawer-subpanel-bg: rgba(16, 24, 28, 0.66);
+  --drawer-subpanel-ring: rgba(255, 255, 255, 0.08);
 }
 
 /* 基础重置 */
@@ -1009,16 +1023,16 @@ select:focus-visible {
   top: 10px;
   right: 10px;
   bottom: 10px;
-  width: min(440px, calc(100% - 20px));
+  width: min(448px, calc(100% - 20px));
   z-index: 50;
   display: flex;
   flex-direction: column;
   border-radius: 22px;
-  background: var(--surface-glass-strong);
+  background: var(--drawer-bg);
   backdrop-filter: blur(28px);
   -webkit-backdrop-filter: blur(28px);
   box-shadow:
-    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1px var(--drawer-card-ring),
     var(--shadow-drawer);
   overflow: hidden;
 }
@@ -1027,27 +1041,103 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 18px 20px 14px 22px;
+  padding: 16px 20px 14px 22px;
+  border-bottom: 1px solid var(--divider);
   flex-shrink: 0;
 }
 
 .drawer-content {
   flex: 1;
   min-height: 0;
-  padding: 4px 20px 26px 22px;
+  padding: 14px 18px 26px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .drawer-section {
   padding: 16px 18px;
   border-radius: 18px;
-  background: var(--surface-soft);
-  box-shadow: inset 0 1px 0 var(--hairline-soft);
+  background: var(--drawer-card-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--drawer-card-ring),
+    var(--drawer-card-shadow);
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.drawer-subpanel {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--drawer-subpanel-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-drawer .field-input,
+.settings-drawer .field-select {
+  background: var(--drawer-card-bg);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.03),
+    inset 0 0 0 1px var(--drawer-card-ring);
+}
+
+.settings-drawer .field-input:focus,
+.settings-drawer .field-select:focus {
+  background: var(--surface-input-focus);
+  box-shadow:
+    0 0 0 3px var(--focus-ring),
+    inset 0 0 0 1px var(--accent-solid);
+}
+
+.settings-drawer .tag-chip {
+  background: var(--drawer-card-bg);
+  color: var(--text-1);
+  box-shadow: inset 0 0 0 1px var(--drawer-card-ring);
+}
+
+.settings-drawer .tag-chip:hover {
+  background: var(--surface-hover);
+}
+
+.settings-drawer .segment-group {
+  background: var(--drawer-subpanel-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+}
+
+.settings-drawer .drawer-subpanel .segment-group {
+  background: var(--surface-subtle);
+}
+
+.settings-drawer .drawer-subpanel .btn-glass {
+  background: var(--drawer-card-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-card-ring);
+}
+
+.settings-drawer .drawer-subpanel .btn-glass:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.settings-drawer .theme-choice-card {
+  background: var(--drawer-subpanel-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+}
+
+.settings-drawer .theme-choice-card[aria-pressed='true'] {
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 0 0 1.5px var(--accent-solid),
+    0 6px 18px var(--accent-soft);
+}
+
+.idle-minute-input {
+  width: 78px;
+  padding: 6px 10px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .drawer-section-title {

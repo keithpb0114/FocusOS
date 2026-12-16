@@ -179,8 +179,124 @@ it('D：不扣时，记一次误报，关键词白名单仅本步有效', async 
   await sync()
   expect(bridge.watch).toBeNull()
 })
+it.each([
+  [false, 0], [true, 0], [false, 5], [true, 5],
+] as const)('采样组合：走神 %s，离开暂停 %i 分钟', async (enabled, minutes) => {
+  const { db, guard, timer, bridge, sync } = await setup()
+  await db.write('save_settings', { guard_enabled_default: enabled, idle_pause_min: minutes })
+  await sync()
+  expect(timer.current?.guard_enabled).toBe(enabled)
+  expect(guard.state).toBe(enabled || minutes ? 'watching' : 'off')
+  if (enabled || minutes)
+    expect(bridge.watch).toMatchObject({ watch_distraction: enabled, idle_pause_sec: minutes * 60 })
+  else expect(bridge.watch).toBeNull()
+})
+
+it('默认不接受空闲事件；改阈值重启采样，过期事件无效', async () => {
+  const { guard, timer, db, bridge, sync } = await setup()
+  const initial = bridge.watch!.token
+  await bridge.simulate('idle')
+  await guard.idle({ token: initial, end: 180000, seconds: 180 })
+  expect(bridge.watch?.token).toBe(initial)
+  expect(timer.current).not.toBeNull()
+  await db.write('save_settings', { idle_pause_min: 1 })
+  await sync()
+  const token = bridge.watch!.token
+  expect(token).not.toBe(initial)
+  await db.write('save_settings', { idle_pause_min: 2 })
+  await sync()
+  expect(bridge.watch!.token).not.toBe(token)
+  await guard.idle({ token, end: 60000, seconds: 60 })
+  expect(guard.state).toBe('watching')
+})
+
+it('仅离开暂停拒绝走神，模拟空闲后等待归来并手动继续', async () => {
+  const { guard, timer, db, bridge, sync, advance, choose } = await setup()
+  await db.write('save_settings', { guard_enabled_default: false, idle_pause_min: 5 })
+  await sync()
+  const token = bridge.watch!.token
+  await bridge.simulate('distraction')
+  await guard.detected(await db.load(), {
+    token, end: 60000, seconds: 60, ranges: [[0, 60000]],
+    hit: { matched_target: 'bilibili', match_type: 'keyword' },
+  })
+  expect(bridge.watch?.token).toBe(token)
+  expect(guard.state).toBe('watching')
+  advance(320000)
+  const idle = vi.fn()
+  await bridge.on('guard:idle_detected', idle)
+  await bridge.simulate('idle')
+  expect(idle).toHaveBeenCalledWith({ token, end: 320000, seconds: 300 })
+  const pause = vi.spyOn(bridge, 'pauseWatch')
+  await guard.idle(idle.mock.calls[0][0])
+  await sync()
+  expect(pause).toHaveBeenCalledWith(token, 300000)
+  expect(bridge.waiting).toBe(token)
+  expect(guard.state).toBe('idle_paused')
+  const data = await db.load()
+  await bridge.on<number>('guard:user_returned', (t) => guard.returned(data, t))
+  await bridge.simulate('returned')
+  expect(guard.card?.mode).toBe('resume')
+  expect(timer.current).toBeNull()
+  await choose('resume')
+  expect(timer.current?.micro_step_id).toBe('first')
+  expect(bridge.watch?.watch_distraction).toBe(false)
+})
+
+async function idlePaused() {
+  const ctx = await setup()
+  const { guard, db, bridge, sync, advance } = ctx
+  await db.write('save_settings', { idle_pause_min: 1 })
+  await sync()
+  const token = bridge.watch!.token
+  advance(82000)
+  await guard.idle({ token, end: 82000, seconds: 62 })
+  await sync()
+  expect((await db.load()).step_sessions[0].duration_sec).toBe(20)
+  return { ...ctx, token }
+}
+
+it('关闭走神保留等待及归来卡；关闭离开暂停清卡且不恢复', async () => {
+  const { guard, db, bridge, sync, timer, token } = await idlePaused()
+  await db.write('save_settings', { guard_enabled_default: false })
+  await sync()
+  expect(bridge.waiting).toBe(token)
+  guard.returned(await db.load(), token)
+  await sync()
+  expect(guard.card?.mode).toBe('resume')
+  await db.write('save_settings', { idle_pause_min: 0 })
+  await sync()
+  expect(guard.state).toBe('off')
+  expect(bridge.waiting).toBeUndefined()
+  expect(guard.card).toBeNull()
+  expect(timer.current).toBeNull()
+})
+
+it.each(['关闭', '切步', '完成', '删除'])('等待归来时%s使旧 token 失效', async (action) => {
+  const { guard, db, timer, bridge, token } = await idlePaused()
+  if (action === '切步') await timer.start('second')
+  const data = await db.load()
+  const step = data.micro_steps.find((s) => s.id === 'first')!
+  if (action === '关闭') data.settings.idle_pause_min = 0
+  if (action === '完成') step.status = 'completed'
+  if (action === '删除') step.is_deleted = true
+  await guard.sync(data)
+  guard.returned(data, token)
+  expect(bridge.waiting).toBeUndefined()
+  expect(guard.card).toBeNull()
+  if (action === '切步') {
+    expect(timer.current?.micro_step_id).toBe('second')
+    expect(bridge.watch!.token).not.toBe(token)
+  } else {
+    expect(guard.state).toBe('off')
+    expect(timer.current).toBeNull()
+  }
+})
+
 it.each(['cancel', 'resume'] as const)('空闲排除 180 秒，包括检查点；归来等待 %s', async (choice) => {
   const { guard, timer, advance, choose, db, bridge, sync } = await setup()
+  await db.write('save_settings', { idle_pause_min: 3 })
+  await sync()
   advance(200000)
   await timer.tick()
   const token = bridge.watch!.token
@@ -195,6 +311,20 @@ it.each(['cancel', 'resume'] as const)('空闲排除 180 秒，包括检查点�
   await choose(choice)
   expect(guard.state).toBe(choice === 'resume' ? 'watching' : 'off')
 })
+it('备份保留自定义分钟数，旧格式默认关闭，非法值在解析时拒绝', async () => {
+  const { db } = await setup()
+  await db.write('save_settings', { idle_pause_min: 120 })
+  const json = exportData(await db.load())
+  expect(parseBackup(json).settings.idle_pause_min).toBe(120)
+  const obj = JSON.parse(json)
+  delete obj.settings.idle_pause_min
+  expect(parseBackup(JSON.stringify(obj)).settings.idle_pause_min).toBe(0)
+  for (const minutes of [-1, 121, 1.5, null, '5', true]) {
+    obj.settings.idle_pause_min = minutes
+    expect(() => parseBackup(JSON.stringify(obj))).toThrow()
+  }
+})
+
 it('长期目标和备份：排除 Key 与日志，导入强置披露、校验关联', async () => {
   const { db } = await setup()
   await db.write('save_settings', { api_key: 'never-export', disclosure_accepted: true, onboarding_completed: true })

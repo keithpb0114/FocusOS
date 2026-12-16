@@ -314,7 +314,6 @@ export function DraftEditor({ draft, confirm, cancel }: { draft: Draft } & Edito
 export function Icebreaker({ onClose }: { onClose?: () => void }) {
   const w = useWorkspace()
   const [mode, setMode] = useState<W1['mode']>('single_task')
-  const [pace, setPace] = useState<W1['pace']>(w.data.execution_preferences.step_mode)
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState('')
   const f = w.frame
@@ -491,7 +490,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.trim()) {
                     e.preventDefault()
-                    if (aiReady) void w.begin(mode, text, pace)
+                    if (aiReady) void w.begin(mode, text)
                     else void handleQuickStart()
                   }
                 }}
@@ -511,18 +510,6 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                     </button>
                   ))}
                 </div>
-
-                <label className="soft-switch">
-                  <input
-                    type="checkbox"
-                    checked={pace === 'ultra_light'}
-                    onChange={(e) => setPace(e.target.checked ? 'ultra_light' : 'standard')}
-                  />
-                  <span className="soft-switch-track">
-                    <span className="soft-switch-thumb" />
-                  </span>
-                  <span>拆更细 · 3 分钟起</span>
-                </label>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -553,7 +540,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                     type="button"
                     className={aiReady ? 'btn btn-primary' : 'btn btn-glass'}
                     disabled={!text.trim()}
-                    onClick={() => w.begin(mode, text, pace)}
+                    onClick={() => w.begin(mode, text)}
                   >
                     <Sparkles size={14} />
                     AI 帮我梳理

@@ -75,6 +75,7 @@ export function emptyData(): DataState {
       api_key: null,
       guard_enabled_default: false,
       guard_grace_sec: 45,
+      idle_pause_min: 0,
       distraction_keywords: ['bilibili', '哔哩哔哩', '抖音', '微博', 'Steam'],
       distraction_processes: ['douyin.exe', 'WeChat.exe', 'steam.exe'],
       onboarding_completed: false,
@@ -87,6 +88,11 @@ export function emptyData(): DataState {
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('数据已变化，请刷新后重试')
 }
+function checkIdlePause(minutes: unknown) {
+  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 0 || minutes > 120)
+    throw new Error('离开暂停时长无效')
+}
+
 function checkTheme(theme: unknown) {
   if (theme !== 'light' && theme !== 'dark') throw new Error('主题无效')
 }
@@ -369,9 +375,16 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       break
     case 'import_data':
       if ('theme' in p.settings) checkTheme(p.settings.theme)
+      if ('idle_pause_min' in p.settings) checkIdlePause(p.settings.idle_pause_min)
       return {
         ...p,
-        settings: { ...p.settings, theme: p.settings.theme ?? 'light', api_key: null, disclosure_accepted: false },
+        settings: {
+          ...p.settings,
+          theme: p.settings.theme ?? 'light',
+          idle_pause_min: p.settings.idle_pause_min ?? 0,
+          api_key: null,
+          disclosure_accepted: false,
+        },
         active_timer_state: null,
         debug_logs: d.debug_logs,
       }
@@ -380,6 +393,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       break
     case 'save_settings':
       if ('theme' in p) checkTheme(p.theme)
+      if ('idle_pause_min' in p) checkIdlePause(p.idle_pause_min)
       Object.assign(d.settings, p)
       break
     case 'append_debug_log':

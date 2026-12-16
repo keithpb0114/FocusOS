@@ -9,6 +9,8 @@ use tauri::{AppHandle, Emitter};
 #[derive(Deserialize)]
 pub struct Config {
     token: u64,
+    watch_distraction: bool,
+    idle_pause_sec: u64,
     distraction_keywords: Vec<String>,
     distraction_processes: Vec<String>,
     guard_grace_sec: u64,
@@ -187,18 +189,18 @@ mod os {
 
 enum Mode {
     Watch(Config),
-    Wait(u64),
-    Stop,
+    Wait(u64, u64),
+    Off,
 }
 static CONTROL: Mutex<Option<mpsc::Sender<Mode>>> = Mutex::new(None);
 
 fn worker(app: AppHandle, rx: mpsc::Receiver<Mode>) {
-    let mut mode = Mode::Stop;
+    let mut mode = Mode::Off;
     let mut counter = Counter::default();
     let mut last = now();
     loop {
         let cmd = match mode {
-            Mode::Stop => rx.recv().ok(),
+            Mode::Off => rx.recv().ok(),
             _ => match rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -213,28 +215,34 @@ fn worker(app: AppHandle, rx: mpsc::Receiver<Mode>) {
         }
         let end = now();
         match &mode {
-            Mode::Stop => return,
-            Mode::Wait(token) => {
-                if os::idle().is_some_and(|ms| ms < 180_000) {
+            Mode::Off => return,
+            Mode::Wait(token, threshold_ms) => {
+                if os::idle().is_some_and(|ms| u64::from(ms) < *threshold_ms) {
                     let _ = app.emit("guard:user_returned", token);
-                    mode = Mode::Stop;
+                    mode = Mode::Off;
                 }
             }
             Mode::Watch(c) => {
                 let token = c.token;
-                if let Some(ms) = os::idle().filter(|ms| *ms >= 180_000) {
-                    let _ = app.emit(
-                        "guard:idle_detected",
-                        serde_json::json!({"token":token,"end":end,"seconds":ms/1000}),
-                    );
-                    mode = Mode::Wait(token);
+                if c.idle_pause_sec > 0 {
+                    let threshold_ms = c.idle_pause_sec.saturating_mul(1000);
+                    if let Some(ms) = os::idle().filter(|ms| u64::from(*ms) >= threshold_ms) {
+                        let _ = app.emit(
+                            "guard:idle_detected",
+                            serde_json::json!({"token":token,"end":end,"seconds":u64::from(ms) / 1000}),
+                        );
+                        mode = Mode::Wait(token, threshold_ms);
+                        continue;
+                    }
+                }
+                if !c.watch_distraction {
                     continue;
                 }
                 let sample = os::sample(c);
                 let seconds = counter.sample(last, end, sample.as_ref().map(Option::is_some));
                 if let Some(hit) = sample.flatten().filter(|_| seconds >= c.guard_grace_sec) {
                     let _=app.emit("guard:distraction_detected",serde_json::json!({"token":token,"hit":hit,"seconds":seconds,"end":end,"ranges":counter.ranges}));
-                    mode = Mode::Stop;
+                    mode = Mode::Off;
                 }
             }
         }
@@ -254,13 +262,17 @@ pub fn start_foreground_watch(app: AppHandle, config: Config) {
 #[tauri::command]
 pub fn stop_foreground_watch() {
     if let Some(tx) = CONTROL.lock().unwrap().as_ref() {
-        let _ = tx.send(Mode::Stop);
+        let _ = tx.send(Mode::Off);
     }
 }
 #[tauri::command]
-pub fn pause_distraction_watch(wait_token: Option<u64>) {
+pub fn pause_distraction_watch(wait_token: Option<u64>, threshold_ms: Option<u64>) {
     if let Some(tx) = CONTROL.lock().unwrap().as_ref() {
-        let _ = tx.send(wait_token.map_or(Mode::Stop, Mode::Wait));
+        let mode = match (wait_token, threshold_ms) {
+            (Some(token), Some(ms)) if ms > 0 => Mode::Wait(token, ms),
+            _ => Mode::Off,
+        };
+        let _ = tx.send(mode);
     }
 }
 #[tauri::command]
@@ -275,6 +287,8 @@ mod tests {
     fn browser_only_and_no_title_in_hit() {
         let c = Config {
             token: 1,
+            watch_distraction: true,
+            idle_pause_sec: 0,
             guard_grace_sec: 45,
             distraction_keywords: vec!["Bili".into()],
             distraction_processes: vec!["game.exe".into()],

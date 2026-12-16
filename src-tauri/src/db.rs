@@ -133,6 +133,7 @@ pub fn init(c: Connection) -> Result<Db> {
         ),
         ("guard_enabled_default", "INTEGER NOT NULL DEFAULT 0"),
         ("guard_grace_sec", "INTEGER NOT NULL DEFAULT 45"),
+        ("idle_pause_min", "INTEGER NOT NULL DEFAULT 0"),
         (
             "distraction_keywords",
             r#"TEXT NOT NULL DEFAULT '["bilibili","哔哩哔哩","抖音","微博","Steam"]'"#,
@@ -206,7 +207,7 @@ fn load(c: &Connection) -> Result<Value> {
         "schedule_blocks":rows(c,"SELECT * FROM schedule_blocks")?,
         "step_sessions":rows(c,"SELECT * FROM step_sessions")?,
         "active_timer_state":rows(c,"SELECT * FROM active_timer_state")?.pop(),
-        "settings":rows(c,"SELECT api_key,theme,disclosure_accepted,guard_enabled_default,guard_grace_sec,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
+        "settings":rows(c,"SELECT api_key,theme,disclosure_accepted,guard_enabled_default,guard_grace_sec,idle_pause_min,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
         "execution_preferences":rows(c,"SELECT step_mode,resistance,habits FROM execution_preferences")?.pop(),
         "debug_logs":rows(c,"SELECT * FROM debug_logs ORDER BY rowid DESC LIMIT 50")?
     }))
@@ -666,6 +667,9 @@ pub fn db_save_settings(db: State<Db>, payload: Value) -> Result<(), String> {
     db.write(|c| save_settings(c, &payload))
 }
 fn save_settings(c: &Connection, p: &Value) -> Result<()> {
+    if let Some(minutes) = p.get("idle_pause_min") {
+        require(minutes.as_u64().is_some_and(|n| n <= 120))?;
+    }
     if let Some(theme) = p.get("theme") {
         require(matches!(theme.as_str(), Some("light" | "dark")))?;
     }
@@ -674,6 +678,7 @@ fn save_settings(c: &Connection, p: &Value) -> Result<()> {
         theme=coalesce(?1->>'theme',theme),
         disclosure_accepted=coalesce(?1->>'disclosure_accepted',disclosure_accepted),
         guard_enabled_default=coalesce(?1->>'guard_enabled_default',guard_enabled_default),
+        idle_pause_min=coalesce(?1->>'idle_pause_min',idle_pause_min),
         guard_grace_sec=coalesce(?1->>'guard_grace_sec',guard_grace_sec),
         distraction_keywords=coalesce(?1->>'distraction_keywords',distraction_keywords),
         distraction_processes=coalesce(?1->>'distraction_processes',distraction_processes),
@@ -707,11 +712,9 @@ fn import_data(c: &Connection, p: &Value) -> Result<()> {
     clear(c)?;
     insert_entities(c, p)?;
     let mut settings = p["settings"].clone();
-    settings
-        .as_object_mut()
-        .ok_or(rusqlite::Error::InvalidQuery)?
-        .entry("theme")
-        .or_insert(json!("light"));
+    let fields = settings.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)?;
+    fields.entry("theme").or_insert(json!("light"));
+    fields.entry("idle_pause_min").or_insert(json!(0));
     save_settings(c, &settings)?;
     c.execute_batch("UPDATE settings SET disclosure_accepted=0,api_key=NULL; UPDATE micro_steps SET status='paused' WHERE status='running'")?;
     db_save_execution_preferences(c, &p["execution_preferences"])

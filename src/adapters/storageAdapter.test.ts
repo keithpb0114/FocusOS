@@ -7,12 +7,32 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 function browser() {
   const old = JSON.parse(JSON.stringify(emptyData()))
   delete old.settings.theme
+  delete old.settings.idle_pause_min
   let value = JSON.stringify(old)
   return new BrowserStorageAdapter({
     getItem: () => value,
     setItem: (_, v) => { value = v },
   })
 }
+
+it('旧缓存与旧备份关闭离开暂停，部分更新保留分钟数，非法值不写入', async () => {
+  const db = browser()
+  expect((await db.load()).settings.idle_pause_min).toBe(0)
+  await db.write('save_settings', { idle_pause_min: 120 })
+  await db.write('save_settings', { theme: 'dark' })
+  const before = await db.load()
+  expect(before.settings.idle_pause_min).toBe(120)
+  const backup = JSON.parse(JSON.stringify(before))
+  for (const minutes of [-1, 121, 1.5, null, '5', true]) {
+    backup.settings.idle_pause_min = minutes
+    await expect(db.write('save_settings', backup.settings)).rejects.toThrow()
+    await expect(db.write('import_data', backup)).rejects.toThrow()
+    expect(await db.load()).toEqual(before)
+  }
+  delete backup.settings.idle_pause_min
+  await db.write('import_data', backup)
+  expect((await db.load()).settings.idle_pause_min).toBe(0)
+})
 
 it('旧缓存和旧备份恢复浅色；部分更新保留主题，非法主题拒绝写入', async () => {
   const db = browser()
