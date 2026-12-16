@@ -908,13 +908,18 @@ function Dashboard() {
         <div className="titlebar-right">
           <button
             type="button"
+            role="switch"
+            aria-checked={guardOn}
+            aria-label="轻提醒开关"
             data-tour-target="topbar-reminder"
-            className="guard-dot-btn"
+            className={`topbar-switch-btn ${guardOn ? 'on' : ''} ${guardWatching ? 'watching' : ''}`}
             title={guardWatching ? '轻提醒运行中（点击关闭）' : guardOn ? '轻提醒已开启（点击关闭）' : '点击开启轻提醒'}
             onClick={() => w.configure({ guard_enabled_default: !guardOn })}
           >
-            <span className={`guard-dot ${guardWatching ? 'watching' : guardOn ? 'on' : ''}`} />
-            <span className="hidden sm:inline">{guardWatching ? '轻提醒中' : guardOn ? '轻提醒开' : '轻提醒关'}</span>
+            <span className="hidden sm:inline">轻提醒</span>
+            <span className="topbar-switch-track" aria-hidden="true">
+              <span className="topbar-switch-thumb" />
+            </span>
           </button>
 
           <button

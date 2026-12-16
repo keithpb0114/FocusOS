@@ -383,12 +383,12 @@ html.window-float #root {
   gap: 4px;
 }
 
-.guard-dot-btn {
+.topbar-switch-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   height: 30px;
-  padding: 0 11px;
+  padding: 0 9px;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -401,9 +401,50 @@ html.window-float #root {
     color 0.18s ease;
 }
 
-.guard-dot-btn:hover {
+.topbar-switch-btn:hover {
   background: var(--surface-subtle);
   color: var(--text-1);
+}
+
+.topbar-switch-btn.on {
+  color: var(--text-1);
+}
+
+.topbar-switch-track {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  flex-shrink: 0;
+  transition:
+    background 0.22s ease,
+    box-shadow 0.22s ease;
+}
+
+.topbar-switch-btn.on .topbar-switch-track {
+  background: var(--accent-solid);
+}
+
+.topbar-switch-btn.watching .topbar-switch-track {
+  box-shadow: 0 0 0 3px var(--accent-soft-strong);
+  animation: pulseDot 2.4s ease-in-out infinite;
+}
+
+.topbar-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.topbar-switch-btn.on .topbar-switch-thumb {
+  transform: translateX(13px);
 }
 
 .guard-dot {

@@ -55,8 +55,8 @@ const STEPS: TourStep[] = [
     badge: '第 3 步 · 轻提醒',
     title: '「轻提醒」怎么开启与使用',
     targets: ['topbar-reminder'],
-    padding: 7,
-    radius: 18,
+    padding: 3,
+    radius: 999,
     placement: 'bottom',
   },
   {
@@ -64,8 +64,8 @@ const STEPS: TourStep[] = [
     badge: '第 4 步 · 整理与偏好',
     title: '规划箱与设置抽屉',
     targets: ['topbar-plan', 'topbar-settings'],
-    padding: 7,
-    radius: 18,
+    padding: 3,
+    radius: 999,
     placement: 'bottom',
   },
 ]
@@ -111,11 +111,19 @@ export function OnboardingTour({
       const r = el.getBoundingClientRect()
       if (r.width <= 0 || r.height <= 0) continue
       const pad = step.padding
-      const x = clamp(r.left - sr.left - pad, 6, Math.max(6, sr.width - 12))
-      const y = clamp(r.top - sr.top - pad, 6, Math.max(6, sr.height - 12))
-      const width = clamp(r.width + pad * 2, 0, sr.width - x - 6)
-      const height = clamp(r.height + pad * 2, 0, sr.height - y - 6)
-      nextHoles.push({ x, y, width, height, radius: step.radius })
+      const left = clamp(r.left - sr.left - pad, 3, Math.max(3, sr.width - 3))
+      const top = clamp(r.top - sr.top - pad, 3, Math.max(3, sr.height - 3))
+      const right = clamp(r.right - sr.left + pad, left, sr.width - 3)
+      const bottom = clamp(r.bottom - sr.top + pad, top, sr.height - 3)
+      const width = right - left
+      const height = bottom - top
+      nextHoles.push({
+        x: left,
+        y: top,
+        width,
+        height,
+        radius: Math.min(step.radius, height / 2),
+      })
     }
     setHoles(nextHoles)
   }, [shellRef, step])
@@ -366,18 +374,14 @@ export function OnboardingTour({
                     <span className="tour-step-num">1</span>
                     <div>
                       <div className="text-[13px] font-medium">怎么开启</div>
-                      <div className="subtle-text">
-                        默认关闭，避免打扰。顶栏、专注卡底部和设置里是同一个开关，随时点一下即可开启或关闭。
-                      </div>
+                      <div className="subtle-text">默认关闭，避免打扰。</div>
                     </div>
                   </div>
                   <div className="tour-step-point">
                     <span className="tour-step-num">2</span>
                     <div>
                       <div className="text-[13px] font-medium">什么时候生效</div>
-                      <div className="subtle-text">
-                        开启后，仅在你点「开始这一步」进入计时期间于本机运行，平时零存在感。
-                      </div>
+                      <div className="subtle-text">开启后，仅在步骤计时期间运行。</div>
                     </div>
                   </div>
                   <div className="tour-step-point">
@@ -385,14 +389,14 @@ export function OnboardingTour({
                     <div>
                       <div className="text-[13px] font-medium">走神了会怎样</div>
                       <div className="subtle-text">
-                        切到设定的分心网页或软件超过宽限（默认 45 秒，设置里可自定义）时，轻声弹出提醒卡，可选回到工作窗、再拆小或放行。
+                        切到设定的分心软件或网页超时后，会弹出提醒卡，可一键回到工作窗或再拆小。
                       </div>
                     </div>
                   </div>
                 </div>
                 <div className="tour-privacy-note">
                   <Bell size={13} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
-                  <span>绝不强行锁屏，窗口标题仅在本机内存中匹配，绝不保存或上传。</span>
+                  <span>不锁屏、不拦截；窗口标题仅在本地临时匹配，不会保存或上传。</span>
                 </div>
               </div>
             )}
