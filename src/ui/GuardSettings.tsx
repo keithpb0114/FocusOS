@@ -121,7 +121,7 @@ export function GuardSettings() {
                       onChange={(e) => add(e.target.value)}
                       aria-label="从正在运行的软件添加"
                     >
-                      <option value="">点击选择要加入的软件</option>
+                      <option value="">选择要加入的软件</option>
                       {w.processes.map((x) => (
                         <option key={x} value={x}>
                           {x}
