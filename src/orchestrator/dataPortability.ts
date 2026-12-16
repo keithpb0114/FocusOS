@@ -70,6 +70,7 @@ const schema = z.object({
   settings: z.object({
     theme: z.enum(['light', 'dark']).default('light'),
     guard_enabled_default: flag,
+    idle_pause_min: z.number().int().min(0).max(120).default(0),
     guard_grace_sec: count.refine((n) => [15, 30, 45, 60].includes(n)),
     distraction_keywords: z.array(title),
     distraction_processes: z.array(title),

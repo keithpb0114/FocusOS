@@ -8,6 +8,8 @@ export interface WatchConfig {
   distraction_keywords: string[]
   distraction_processes: string[]
   guard_grace_sec: number
+  watch_distraction: boolean
+  idle_pause_sec: number
 }
 export interface Detection {
   token: number
@@ -37,7 +39,7 @@ export interface DesktopBridge {
   send(name: string, data?: unknown): Promise<void>
   startWatch(config: WatchConfig): Promise<void>
   stopWatch(): Promise<void>
-  pauseWatch(waitToken?: number): Promise<void>
+  pauseWatch(waitToken?: number, thresholdMs?: number): Promise<void>
   setCard(visible: boolean, editing: boolean): Promise<void>
   notify(message: string): Promise<void>
   openMain(): Promise<void>
@@ -84,8 +86,8 @@ export class TauriDesktopBridge implements DesktopBridge {
   stopWatch() {
     return invoke<void>('stop_foreground_watch')
   }
-  pauseWatch(waitToken?: number) {
-    return invoke<void>('pause_distraction_watch', { waitToken })
+  pauseWatch(waitToken?: number, thresholdMs?: number) {
+    return invoke<void>('pause_distraction_watch', { waitToken, thresholdMs })
   }
   setCard(visible: boolean, editing: boolean) {
     return invoke<void>('set_pullback_card', { visible, editing })
@@ -171,9 +173,9 @@ export class BrowserMockBridge implements DesktopBridge {
     this.watch = null
     this.waiting = undefined
   }
-  async pauseWatch(waitToken?: number) {
+  async pauseWatch(waitToken?: number, thresholdMs?: number) {
     this.watch = null
-    this.waiting = waitToken
+    this.waiting = thresholdMs !== undefined && thresholdMs > 0 ? waitToken : undefined
   }
   async setCard(visible: boolean, editing: boolean) {
     this.cardVisible = visible
@@ -195,16 +197,23 @@ export class BrowserMockBridge implements DesktopBridge {
     return () => {}
   }
   async simulate(kind: 'idle' | 'returned' | 'distraction') {
-    if (kind === 'returned') return this.send('guard:user_returned', this.waiting)
+    if (kind === 'returned') {
+      if (this.waiting === undefined) return
+      const token = this.waiting
+      this.waiting = undefined
+      return this.send('guard:user_returned', token)
+    }
     const c = this.watch
     if (!c) return
     const end = await this.getMonotonicMs(),
       token = c.token,
       seconds = c.guard_grace_sec
     if (kind === 'idle') {
-      await this.pauseWatch(token)
-      return this.send('guard:idle_detected', { token, seconds: 180, end })
+      if (c.idle_pause_sec <= 0) return
+      await this.pauseWatch(token, c.idle_pause_sec * 1000)
+      return this.send('guard:idle_detected', { token, seconds: c.idle_pause_sec, end })
     }
+    if (!c.watch_distraction) return
     const matched_target = c.distraction_keywords[0] ?? c.distraction_processes[0]
     if (!matched_target) return
     await this.pauseWatch()

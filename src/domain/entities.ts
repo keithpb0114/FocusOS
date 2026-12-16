@@ -79,6 +79,7 @@ export interface GuardSettings {
   theme: Theme
   guard_enabled_default: boolean
   guard_grace_sec: number
+  idle_pause_min: number
   distraction_keywords: string[]
   distraction_processes: string[]
   onboarding_completed: boolean

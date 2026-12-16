@@ -36,7 +36,7 @@ import {
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
 import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
 import type { CardView, CardIntent, PillView, PillIntent } from '../orchestrator/distractionGuardController'
-import { GuardSettings, GuardSwitch, Backup } from './GuardSettings'
+import { GuardSettings, GuardSwitch, IdlePauseSettings, Backup } from './GuardSettings'
 import { OnboardingTour } from './OnboardingTour'
 import './styles.css'
 
@@ -483,23 +483,23 @@ function FocusStage() {
 
                   {!desktop && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {w.guardState === 'watching' && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => simulate('distraction')}
-                          >
-                            模拟走神
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => simulate('idle')}
-                          >
-                            模拟空闲
-                          </button>
-                        </>
+                      {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => simulate('distraction')}
+                        >
+                          模拟走神
+                        </button>
+                      )}
+                      {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => simulate('idle')}
+                        >
+                          模拟空闲
+                        </button>
                       )}
                       {w.guardState === 'idle_paused' && !w.card && (
                         <button
@@ -745,7 +745,10 @@ function SettingsDrawer() {
               {/* 3. 走神轻提醒 */}
               <GuardSettings />
 
-              {/* 4. 精简执行偏好 */}
+              {/* 4. 离开电脑自动暂停（独立功能块） */}
+              <IdlePauseSettings />
+
+              {/* 5. 精简执行偏好 */}
               <ExecutionPrefs />
 
               {/* 5. 高级与本地数据（默认折叠） */}
@@ -860,7 +863,7 @@ function Dashboard() {
   }, [w.data.settings.theme])
 
   const guardOn = w.data.settings.guard_enabled_default
-  const guardWatching = w.guardState === 'watching'
+  const guardWatching = w.guardState === 'watching' && guardOn
   const activeTab = w.page === '目标清单' ? '目标清单' : '今日焦点'
   const fullBleed = !desktop || w.windowMaximized
 

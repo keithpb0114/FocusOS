@@ -97,6 +97,47 @@ fn legacy_theme_migration_partial_updates_and_import() {
 }
 
 #[test]
+fn idle_pause_migration_partial_updates_and_import() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE settings(id INTEGER PRIMARY KEY, disclosure_accepted INTEGER DEFAULT 0, api_key TEXT);
+         INSERT INTO settings(id) VALUES(1);",
+    )
+    .unwrap();
+    let db = init(c).unwrap();
+    assert_eq!(snapshot(&db)["settings"]["idle_pause_min"], 0);
+    db.write(|c| save_settings(c, &json!({"idle_pause_min":120})))
+        .unwrap();
+    db.write(|c| save_settings(c, &json!({"theme":"dark"})))
+        .unwrap();
+    let before = snapshot(&db);
+    assert_eq!(before["settings"]["idle_pause_min"], 120);
+    for invalid in [
+        json!(-1),
+        json!(121),
+        json!(1.5),
+        Value::Null,
+        json!("5"),
+        json!(true),
+    ] {
+        let mut bad = before.clone();
+        bad["settings"]["idle_pause_min"] = invalid;
+        assert!(db.write(|c| save_settings(c, &bad["settings"])).is_err());
+        assert!(db.write(|c| import_data(c, &bad)).is_err());
+        assert_eq!(snapshot(&db), before);
+    }
+    let mut old = before.clone();
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("idle_pause_min");
+    db.write(|c| import_data(c, &old)).unwrap();
+    assert_eq!(snapshot(&db)["settings"]["idle_pause_min"], 0);
+    db.write(|c| import_data(c, &before)).unwrap();
+    assert_eq!(snapshot(&db)["settings"]["idle_pause_min"], 120);
+}
+
+#[test]
 fn quick_start_is_atomic_and_does_not_relax_w1() {
     let db = setup();
     let before = snapshot(&db);
