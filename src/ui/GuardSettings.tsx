@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Shield, Download, Upload, Plus, X, RefreshCw } from 'lucide-react'
+import { Bell, Download, Upload, Plus, X, RefreshCw } from 'lucide-react'
 import { useWorkspace } from '../orchestrator/useFocusStore'
 
-export function GuardSwitch({ label = '启用护航盾' }: { label?: string }) {
+export function GuardSwitch({ label = '开启轻提醒' }: { label?: string }) {
   const w = useWorkspace()
   const checked = w.data.settings.guard_enabled_default
   return (
@@ -28,8 +28,8 @@ export function GuardSettings() {
     <div className="drawer-section">
       <div className="flex items-center justify-between gap-2">
         <h3 className="drawer-section-title">
-          <Shield size={15} />
-          护航盾
+          <Bell size={15} />
+          走神轻提醒
         </h3>
         <GuardSwitch label={s.guard_enabled_default ? '已开启' : '未开启'} />
       </div>

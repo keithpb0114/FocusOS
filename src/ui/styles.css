@@ -55,6 +55,11 @@
 
   --scroll-thumb: rgba(35, 101, 85, 0.16);
   --scroll-thumb-hover: rgba(35, 101, 85, 0.34);
+
+  --window-ring: rgba(28, 53, 47, 0.11);
+  --shadow-window: 0 3px 10px rgba(20, 44, 38, 0.14);
+  --tour-scrim: rgba(18, 34, 30, 0.34);
+  --tour-ring: rgba(35, 101, 85, 0.52);
 }
 
 [data-theme='dark'] {
@@ -106,6 +111,11 @@
 
   --scroll-thumb: rgba(154, 200, 186, 0.16);
   --scroll-thumb-hover: rgba(154, 200, 186, 0.34);
+
+  --window-ring: rgba(255, 255, 255, 0.13);
+  --shadow-window: 0 3px 12px rgba(0, 0, 0, 0.48);
+  --tour-scrim: rgba(4, 9, 11, 0.58);
+  --tour-ring: rgba(83, 190, 165, 0.62);
 }
 
 /* 基础重置 */
@@ -180,17 +190,40 @@ html.window-float #root {
 }
 
 /* ==========================================================================
-   主窗一体化外壳 & 缓慢呼吸环境光晕
+   主窗圆润外框 & 一体化外壳 & 缓慢呼吸环境光晕
    ========================================================================== */
+.window-frame {
+  width: 100%;
+  height: 100%;
+  padding: 5px;
+  background: transparent;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.window-frame.maximized {
+  padding: 0;
+}
+
 .app-shell {
   position: relative;
   width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
+  border-radius: 18px;
   background: linear-gradient(155deg, var(--bg-canvas) 0%, var(--bg-canvas-2) 100%);
+  box-shadow:
+    inset 0 0 0 1px var(--window-ring),
+    inset 0 1px 0 var(--hairline),
+    var(--shadow-window);
   overflow: hidden;
   isolation: isolate;
+}
+
+.app-shell.maximized {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .ambient-layer {
@@ -748,14 +781,14 @@ select:focus-visible {
 
 .stage-card {
   width: 100%;
-  max-height: calc(100vh - 156px);
+  max-height: calc(100vh - 168px);
   overflow-y: auto;
   padding: 32px 36px 28px;
 }
 
 .stage-card-compact {
   width: 100%;
-  max-height: calc(100vh - 156px);
+  max-height: calc(100vh - 168px);
   overflow-y: auto;
   padding: 26px 28px;
 }
@@ -920,10 +953,10 @@ select:focus-visible {
 }
 
 /* ==========================================================================
-   右侧滑入式设置抽屉
+   右侧滑入式设置抽屉（相对 .app-shell 定位，严密受圆角裁切）
    ========================================================================== */
 .drawer-scrim {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 40;
   background: var(--surface-scrim);
@@ -931,15 +964,15 @@ select:focus-visible {
 }
 
 .settings-drawer {
-  position: fixed;
+  position: absolute;
   top: 10px;
   right: 10px;
   bottom: 10px;
-  width: min(440px, calc(100vw - 24px));
+  width: min(440px, calc(100% - 20px));
   z-index: 50;
   display: flex;
   flex-direction: column;
-  border-radius: 24px;
+  border-radius: 22px;
   background: var(--surface-glass-strong);
   backdrop-filter: blur(28px);
   -webkit-backdrop-filter: blur(28px);
@@ -1208,4 +1241,151 @@ select:focus-visible {
   background: var(--surface-glass-strong);
   color: var(--text-1);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+}
+
+/* ==========================================================================
+   4 步聚光灯交互式引导（相对 .app-shell 定位，受 18px 圆角裁切）
+   ========================================================================== */
+.tour-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  overflow: hidden;
+}
+
+.tour-mask-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.tour-scrim-fill {
+  fill: var(--tour-scrim);
+}
+
+.tour-hole-ring {
+  stroke: var(--tour-ring);
+  stroke-width: 1.75;
+}
+
+.tour-popover-anchor {
+  position: absolute;
+  pointer-events: none;
+}
+
+.tour-popover {
+  position: relative;
+  pointer-events: auto;
+  outline: none;
+  max-height: calc(100% - 36px);
+  padding: 20px 22px 18px;
+  border-radius: 24px;
+  background: var(--surface-glass-strong);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tour-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.tour-mini-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+}
+
+.tour-preview-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--surface-subtle);
+}
+
+.tour-preview-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface-glass-strong);
+  color: var(--text-1);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: inset 0 1px 0 var(--hairline);
+}
+
+.tour-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tour-step-point {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: var(--surface-subtle);
+}
+
+.tour-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tour-privacy-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tour-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--divider);
+  transition:
+    width 0.2s ease,
+    background 0.2s ease;
+}
+
+.tour-dot.active {
+  width: 18px;
+  background: var(--accent-solid);
 }

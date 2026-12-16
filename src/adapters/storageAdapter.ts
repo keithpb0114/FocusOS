@@ -2,7 +2,6 @@ import { invoke } from '@tauri-apps/api/core'
 import type {
   ActiveTimerState,
   Backup,
-  Entities,
   AppSettings,
   DataState,
   DebugLogEntry,
@@ -42,7 +41,6 @@ export type Mutation =
   | ['clear_business_data']
   | ['clear_plaintext_api_key']
   | ['import_data', Backup]
-  | ['load_demo', Entities]
 
 export interface StorageAdapter {
   load(): Promise<DataState>
@@ -377,13 +375,6 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         active_timer_state: null,
         debug_logs: d.debug_logs,
       }
-    case 'load_demo':
-      check(!d.tasks.length)
-      d.goals.push(...p.goals)
-      d.tasks.push(...p.tasks)
-      d.micro_steps.push(...p.micro_steps)
-      d.settings.onboarding_completed = true
-      break
     case 'clear_plaintext_api_key':
       d.settings.api_key = null
       break

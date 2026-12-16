@@ -10,7 +10,7 @@ import {
   type PillView,
 } from './distractionGuardController'
 import { bridge, desktop, listenMain, WindowSync } from './windowSync'
-import { demoGoals, exportData, parseBackup } from './dataPortability'
+import { exportData, parseBackup } from './dataPortability'
 import { detectRuntime } from '../adapters/runtime'
 import {
   BrowserStorageAdapter,
@@ -124,13 +124,18 @@ export const useFocusStore = createFocusStore(bridge, runtime)
 export { reasons }
 export type { Draft, W1, Skeleton }
 type Page = '今日焦点' | '目标清单' | '设置中心'
+function locationFor(page: Page) {
+  return { page, tab: page === '目标清单' ? 'plan' : 'focus' } as const
+}
 const initial = {
   data: emptyData(),
   guardState: 'off' as GuardState,
   card: null as CardView | null,
   pill: null as PillView | null,
   processes: [] as string[],
-  page: '今日焦点' as Page,
+  ...locationFor('今日焦点'),
+  windowMaximized: false,
+  tourOpen: false,
   settingsOpen: false,
   ready: false,
   error: '',
@@ -153,6 +158,20 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   let db: StorageAdapter, secrets: SecretStoreAdapter, timer: TimerService, client: DeepSeekClient
   let guard: DistractionGuardController
   const windows = new WindowSync()
+  let windowSession = 0
+  let unlistenMaximized: (() => void) | undefined
+  async function watchMaximized(session: number) {
+    if (session !== windowSession || unlistenMaximized) return
+    let changed = false
+    const off = await bridge.onWindowMaximizedChange((windowMaximized) => {
+      changed = true
+      if (session === windowSession) set({ windowMaximized })
+    })
+    if (session !== windowSession) return off()
+    unlistenMaximized = off
+    const windowMaximized = await bridge.isWindowMaximized()
+    if (session === windowSession && !changed) set({ windowMaximized })
+  }
   let serial = Promise.resolve()
   let generation = 0,
     revoked = false
@@ -192,14 +211,17 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           }
         : null
     const card = guard.card ? { ...guard.card, theme } : null
-    set({ guardState: guard.state, card, pill })
+    set({ guardState: guard.state, card, pill, ...(card && { tourOpen: false }) })
     await windows.publish(pill, card, force)
   }
   async function refresh() {
     const data = await db.load()
     data.settings.api_key = null
     await guard.sync(data)
-    set({ data, seconds: timer.seconds, waiting: timer.waiting, today: toLocalDateString() })
+    set({
+      data, seconds: timer.seconds, waiting: timer.waiting, today: toLocalDateString(),
+      ...(timer.waiting && { tourOpen: false }),
+    })
     await publish()
   }
   function mutate(action: () => Promise<void>, internal = false) {
@@ -306,7 +328,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           if (!id) return
           if (get().source === view.id) cancel()
           await guard.reset()
-          set({ selected: id, page: '今日焦点' })
+          set({ selected: id, ...locationFor('今日焦点') })
           await windows.publish(null, null)
           await bridge.openMain()
         } else if (p.action === 'ask' || p.action === 'reason') {
@@ -332,6 +354,14 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   function configure(settings: Partial<GuardSettings>) {
     return mutate(() => db.write('save_settings', settings), true)
+  }
+  async function completeOnboarding() {
+    let saved = false
+    await mutate(async () => {
+      await db.write('save_settings', { onboarding_completed: true })
+      saved = true
+    })
+    return saved
   }
   async function connect() {
     await listenMain({
@@ -365,10 +395,23 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       mutate(() => savePreferences({ ...prefs(), ...patch }), true),
     clearPreferences: () => mutate(() => savePreferences(emptyData().execution_preferences), true),
     listProcesses: () => enqueue(async () => set({ processes: await bridge.processes() })),
-    onboard: (demo: boolean) =>
-      mutate(() =>
-        demo ? db.write('load_demo', demoGoals()) : db.write('save_settings', { onboarding_completed: true }),
-      ),
+    completeOnboarding,
+    openTour() {
+      const { loading, flow, frame, draft, source, target, waiting, data, card, guardState } = get()
+      if (
+        loading || flow || frame || draft || source || target ||
+        waiting || data.active_timer_state || card || guardState === 'idle_paused'
+      ) {
+        set({ error: '请先完成或暂停当前操作，再查看使用引导' })
+        return false
+      }
+      set({ settingsOpen: false, ...locationFor('今日焦点'), tourOpen: true, error: '' })
+      return true
+    },
+    async closeTour(markDone = false) {
+      if (markDone && !get().data.settings.onboarding_completed && !(await completeOnboarding())) return
+      set({ tourOpen: false })
+    },
     backup: () =>
       enqueue(async () => {
         await timer.tick()
@@ -395,8 +438,10 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         await timer.recover()
         set({ selected: '', error: '已导入。请重新配置 API Key 并确认联网披露。' })
       }),
-    init: () =>
-      enqueue(async () => {
+    init() {
+      const session = windowSession
+      return enqueue(async () => {
+        await watchMaximized(session).catch((error) => set({ error: String(error) }))
         if (get().ready) return
         db = desktop ? new SqliteStorageAdapter() : new BrowserStorageAdapter()
         secrets = desktop ? new WindowsCredentialStore() : new BrowserPlaintextStore()
@@ -426,8 +471,19 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         await connect()
         await refresh()
         if (desktop) await publish(true)
-        set({ ready: true, encrypted: secrets.isEncrypted, hasKey })
-      }),
+        const { data, waiting, card, guardState } = get()
+        const tourOpen =
+          !data.settings.onboarding_completed &&
+          !data.goals.length && !data.stages.length && !data.tasks.length && !data.micro_steps.length &&
+          !waiting && !data.active_timer_state && !card && guardState !== 'idle_paused'
+        set({ ready: true, encrypted: secrets.isEncrypted, hasKey, tourOpen })
+      })
+    },
+    dispose() {
+      windowSession++
+      unlistenMaximized?.()
+      unlistenMaximized = undefined
+    },
     tick: () =>
       enqueue(async () => {
         if (!get().ready) return
@@ -444,7 +500,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     toggleMaximizeWindow: () => bridge.toggleMaximizeWindow(),
     hideMainWindow: () => bridge.hideMainWindow(),
     setSettingsOpen: (settingsOpen: boolean) => set({ settingsOpen }),
-    navigate: (page: Page) => set({ page, settingsOpen: page === '设置中心' }),
+    navigate: (page: Page) => set({ ...locationFor(page), settingsOpen: page === '设置中心' }),
     dismiss: () => set({ error: '' }),
 
     quickStart: (title: string) =>
@@ -461,12 +517,12 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           est_minutes: 3,
         })
         await timer.start(stepId)
-        set({ page: '今日焦点', selected: stepId })
+        set({ ...locationFor('今日焦点'), selected: stepId })
       }),
     start: (id: string) =>
       mutate(async () => {
         await timer.start(id)
-        set({ page: '今日焦点', selected: id })
+        set({ ...locationFor('今日焦点'), selected: id })
       }),
     pause: () => mutate(() => timer.pause()),
     complete: (id: string) =>
@@ -588,7 +644,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         try {
           const id = await confirmDraft(db, timer, draft, exit)
           if (id)
-            set({ page: exit === 'later' ? '目标清单' : '今日焦点', selected: exit === 'later' ? '' : id })
+            set({ ...locationFor(exit === 'later' ? '目标清单' : '今日焦点'), selected: exit === 'later' ? '' : id })
         } finally {
           if (draft.committed) cancel()
         }

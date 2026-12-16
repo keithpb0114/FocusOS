@@ -159,7 +159,7 @@ pub fn run() {
             let menu = MenuBuilder::new(app)
                 .text("main", "显示主窗")
                 .text("pill", "切换悬浮微条")
-                .text("guard", "暂停/恢复护航")
+                .text("guard", "暂停/恢复轻提醒")
                 .separator()
                 .text("exit", "退出应用")
                 .build()?;
@@ -236,7 +236,6 @@ pub fn run() {
             db::db_load_state,
             db::db_import_data,
             db::db_clear_plaintext_api_key,
-            db::db_load_demo,
             db::db_quick_start,
             db::db_commit_w1_single_task,
             db::db_commit_w2_split,
