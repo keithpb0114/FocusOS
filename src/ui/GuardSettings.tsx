@@ -29,7 +29,7 @@ export function GuardSettings() {
       <div className="flex items-center justify-between gap-2">
         <h3 className="drawer-section-title">
           <Bell size={15} />
-          走神轻提醒
+          轻提醒
         </h3>
         <GuardSwitch label={s.guard_enabled_default ? '已开启' : '未开启'} />
       </div>

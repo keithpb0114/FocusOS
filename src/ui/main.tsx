@@ -742,7 +742,7 @@ function SettingsDrawer() {
                 </button>
               </div>
 
-              {/* 3. 走神轻提醒 */}
+              {/* 3. 轻提醒 */}
               <GuardSettings />
 
               {/* 4. 离开电脑自动暂停（独立功能块） */}
@@ -1007,7 +1007,7 @@ function Dashboard() {
                 </div>
               ) : (
                 <div className="floating-banner">
-                  <span>走神轻提醒已弹出，请在提醒卡中选择下一步。</span>
+                  <span>轻提醒已弹出，请在提醒卡中选择下一步。</span>
                 </div>
               ))}
 
