@@ -127,6 +127,10 @@ pub fn init(c: Connection) -> Result<Db> {
         }
     }
     for (column, definition) in [
+        (
+            "theme",
+            "TEXT NOT NULL DEFAULT 'light' CHECK(theme IN ('light','dark'))",
+        ),
         ("guard_enabled_default", "INTEGER NOT NULL DEFAULT 0"),
         ("guard_grace_sec", "INTEGER NOT NULL DEFAULT 45"),
         (
@@ -202,7 +206,7 @@ fn load(c: &Connection) -> Result<Value> {
         "schedule_blocks":rows(c,"SELECT * FROM schedule_blocks")?,
         "step_sessions":rows(c,"SELECT * FROM step_sessions")?,
         "active_timer_state":rows(c,"SELECT * FROM active_timer_state")?.pop(),
-        "settings":rows(c,"SELECT api_key,disclosure_accepted,guard_enabled_default,guard_grace_sec,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
+        "settings":rows(c,"SELECT api_key,theme,disclosure_accepted,guard_enabled_default,guard_grace_sec,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
         "execution_preferences":rows(c,"SELECT step_mode,resistance,habits FROM execution_preferences")?.pop(),
         "debug_logs":rows(c,"SELECT * FROM debug_logs ORDER BY rowid DESC LIMIT 50")?
     }))
@@ -286,6 +290,30 @@ fn insert_step(
     require(!s.title.trim().is_empty())?;
     c.execute("INSERT INTO micro_steps(id,task_id,title,est_minutes,sort_order,stuck_count,split_group_id) VALUES(?,?,?,?,?,?,?)",params![s.id,task,s.title,s.est_minutes,order,stuck,split_group_id])?;
     Ok(())
+}
+#[derive(Deserialize)]
+pub struct QuickStart {
+    task_id: String,
+    step_id: String,
+    title: String,
+    est_minutes: i64,
+}
+fn quick_start(c: &Connection, p: QuickStart) -> Result<()> {
+    let step = Step {
+        id: p.step_id,
+        title: p.title.trim().to_owned(),
+        est_minutes: p.est_minutes,
+    };
+    require(!step.title.is_empty() && (1..=15).contains(&step.est_minutes))?;
+    c.execute(
+        "INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,'','active',1)",
+        params![p.task_id, step.title],
+    )?;
+    insert_step(c, &p.task_id, &step, 0, 0, None)
+}
+#[tauri::command]
+pub fn db_quick_start(db: State<Db>, payload: QuickStart) -> Result<(), String> {
+    db.write(|c| quick_start(c, payload))
 }
 fn w1(c: &Connection, p: Plan) -> Result<()> {
     require((2..=5).contains(&p.steps.len()) && !p.title.trim().is_empty())?;
@@ -638,8 +666,12 @@ pub fn db_save_settings(db: State<Db>, payload: Value) -> Result<(), String> {
     db.write(|c| save_settings(c, &payload))
 }
 fn save_settings(c: &Connection, p: &Value) -> Result<()> {
+    if let Some(theme) = p.get("theme") {
+        require(matches!(theme.as_str(), Some("light" | "dark")))?;
+    }
     c.execute(
         "UPDATE settings SET
+        theme=coalesce(?1->>'theme',theme),
         disclosure_accepted=coalesce(?1->>'disclosure_accepted',disclosure_accepted),
         guard_enabled_default=coalesce(?1->>'guard_enabled_default',guard_enabled_default),
         guard_grace_sec=coalesce(?1->>'guard_grace_sec',guard_grace_sec),
@@ -674,7 +706,13 @@ fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
 fn import_data(c: &Connection, p: &Value) -> Result<()> {
     clear(c)?;
     insert_entities(c, p)?;
-    save_settings(c, &p["settings"])?;
+    let mut settings = p["settings"].clone();
+    settings
+        .as_object_mut()
+        .ok_or(rusqlite::Error::InvalidQuery)?
+        .entry("theme")
+        .or_insert(json!("light"));
+    save_settings(c, &settings)?;
     c.execute_batch("UPDATE settings SET disclosure_accepted=0,api_key=NULL; UPDATE micro_steps SET status='paused' WHERE status='running'")?;
     db_save_execution_preferences(c, &p["execution_preferences"])
 }

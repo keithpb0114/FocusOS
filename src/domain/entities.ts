@@ -73,7 +73,10 @@ export interface ActiveTimerState {
   guard_enabled: boolean
 }
 
+export type Theme = 'light' | 'dark'
+
 export interface GuardSettings {
+  theme: Theme
   guard_enabled_default: boolean
   guard_grace_sec: number
   distraction_keywords: string[]

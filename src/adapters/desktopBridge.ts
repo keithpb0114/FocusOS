@@ -22,6 +22,9 @@ export interface WindowResult {
 }
 
 export interface DesktopBridge {
+  minimizeWindow(): Promise<void>
+  toggleMaximizeWindow(): Promise<void>
+  hideMainWindow(): Promise<void>
   showFocusPill(): Promise<void>
   hideFocusPill(): Promise<void>
   captureLastWorkWindow(): Promise<WindowResult>
@@ -42,6 +45,15 @@ export interface DesktopBridge {
 }
 
 export class TauriDesktopBridge implements DesktopBridge {
+  minimizeWindow() {
+    return getCurrentWindow().minimize()
+  }
+  toggleMaximizeWindow() {
+    return getCurrentWindow().toggleMaximize()
+  }
+  hideMainWindow() {
+    return getCurrentWindow().hide()
+  }
   on<T>(name: string, fn: (value: T) => void) {
     return listen<T>(name, (e) => fn(e.payload))
   }
@@ -104,6 +116,9 @@ export class TauriDesktopBridge implements DesktopBridge {
 }
 
 export class BrowserMockBridge implements DesktopBridge {
+  async minimizeWindow() {}
+  async toggleMaximizeWindow() {}
+  async hideMainWindow() {}
   pillVisible = false
   cardVisible = false
   editing = false

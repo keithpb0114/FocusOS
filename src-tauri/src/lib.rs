@@ -82,7 +82,7 @@ fn set_pullback_card(app: AppHandle, visible: bool, editing: bool) -> Result<(),
         win32_poc::set_window_focusable(&card, editing)?;
         card.set_size(tauri::LogicalSize::new(
             490.,
-            if editing { 610. } else { 360. },
+            if editing { 610. } else { 420. },
         ))?;
         card.center()?;
         if editing {
@@ -237,6 +237,7 @@ pub fn run() {
             db::db_import_data,
             db::db_clear_plaintext_api_key,
             db::db_load_demo,
+            db::db_quick_start,
             db::db_commit_w1_single_task,
             db::db_commit_w2_split,
             db::db_change,

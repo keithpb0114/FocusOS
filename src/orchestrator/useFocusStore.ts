@@ -4,6 +4,7 @@ import type { ExecutionPreferences, GuardSettings } from '../domain/entities'
 import {
   DistractionGuardController,
   type CardIntent,
+  type CardState,
   type CardView,
   type GuardState,
   type PillView,
@@ -130,6 +131,7 @@ const initial = {
   pill: null as PillView | null,
   processes: [] as string[],
   page: '今日焦点' as Page,
+  settingsOpen: false,
   ready: false,
   error: '',
   encrypted: false,
@@ -158,14 +160,38 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     serial = serial.then(action).catch((error) => set({ error: String(error) }))
     return serial
   }
+  let pillNotice: { id: string; message: string } | undefined
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  function clearNotice() {
+    clearTimeout(noticeTimer)
+    noticeTimer = undefined
+    pillNotice = undefined
+  }
+  function showNotice(id: string, message: string) {
+    clearNotice()
+    set({ error: message })
+    pillNotice = { id, message }
+    noticeTimer = setTimeout(() => {
+      clearNotice()
+      void enqueue(() => publish())
+    }, 6000)
+  }
   async function publish(force = false) {
+    const { theme } = get().data.settings
     const id = timer.current?.micro_step_id
     const step = get().data.micro_steps.find((s) => s.id === id)
+    if (pillNotice && (timer.waiting || pillNotice.id !== step?.id)) clearNotice()
     const pill =
       step && !timer.waiting
-        ? { id: step.id, title: step.title, seconds: progress(get()).duration(step.id) }
+        ? {
+            id: step.id,
+            title: step.title,
+            seconds: progress(get()).duration(step.id),
+            theme,
+            notice: pillNotice?.message,
+          }
         : null
-    const card = guard.card ? { ...guard.card } : null
+    const card = guard.card ? { ...guard.card, theme } : null
     set({ guardState: guard.state, card, pill })
     await windows.publish(pill, card, force)
   }
@@ -250,7 +276,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       data.goals.find((g) => g.id === task.goal_id),
     )
   }
-  async function askCard(view: CardView, reason = '') {
+  async function askCard(view: CardState, reason = '') {
     if (view.loading || view.draft) return
     const spec = splitSpec(view.id, reason)
     if (!spec) return
@@ -292,7 +318,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           }
           if (p.action === 'ask') void askCard(view, p.reason)
         } else {
-          await guard.choose(get().data, p.action)
+          const notice = await guard.choose(get().data, p.action)
+          if (notice) showNotice(view.id, notice)
           if (p.action === 'stuck' && view.mode === 'choice' && guard.card?.mode === 'split') {
             await count('走神拉回后卡住')
             void askCard(guard.card)
@@ -413,9 +440,29 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           await publish()
         }
       }),
-    navigate: (page: Page) => set({ page }),
+    minimizeWindow: () => bridge.minimizeWindow(),
+    toggleMaximizeWindow: () => bridge.toggleMaximizeWindow(),
+    hideMainWindow: () => bridge.hideMainWindow(),
+    setSettingsOpen: (settingsOpen: boolean) => set({ settingsOpen }),
+    navigate: (page: Page) => set({ page, settingsOpen: page === '设置中心' }),
     dismiss: () => set({ error: '' }),
 
+    quickStart: (title: string) =>
+      mutate(async () => {
+        const { loading, flow, frame, draft, source, target } = get()
+        if (!title.trim()) throw new Error('请输入任务标题')
+        if (timer.current) throw new Error('请先暂停当前计时')
+        if (loading || flow || frame || draft || source || target) throw new Error('请先完成或取消当前草案')
+        const stepId = crypto.randomUUID()
+        await db.write('quick_start', {
+          task_id: crypto.randomUUID(),
+          step_id: stepId,
+          title: title.trim(),
+          est_minutes: 3,
+        })
+        await timer.start(stepId)
+        set({ page: '今日焦点', selected: stepId })
+      }),
     start: (id: string) =>
       mutate(async () => {
         await timer.start(id)

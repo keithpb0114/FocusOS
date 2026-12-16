@@ -39,17 +39,32 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   const id = state().data.micro_steps[0].id
   await w.configure({ guard_enabled_default: true })
   await w.start(id)
-  expect(state().pill?.id).toBe(id)
+  const send = vi.spyOn(bridge, 'send')
+  expect(state().pill).toMatchObject({ id, theme: 'light' })
+  await w.configure({ theme: 'dark' })
+  expect(send).toHaveBeenCalledWith('pill:state', expect.objectContaining({ id, theme: 'dark' }))
   await w.saveKey('test-key')
   await w.consent(true)
   await simulate('distraction')
   await w.tick()
   expect(state().pill).toBeNull()
   const choice = state().card!
-  expect(choice.mode).toBe('choice')
+  expect(choice).toMatchObject({ mode: 'choice', theme: 'dark' })
+  const setCard = vi.spyOn(bridge, 'setCard')
+  const notify = vi.spyOn(bridge, 'notify')
+  await w.configure({ theme: 'light' })
+  expect(state().card).toEqual({ ...choice, theme: 'light' })
+  expect(setCard).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
   await sendCard({ token: choice.token, action: 'stuck' })
   await vi.waitFor(() => expect(state().card?.draft).toBeDefined())
   const { token, draft } = state().card!
+  setCard.mockClear()
+  await w.configure({ theme: 'dark' })
+  expect(state().card?.draft).toBe(draft)
+  expect(send).toHaveBeenCalledWith('card:state', expect.objectContaining({ token, draft, mode: 'split', theme: 'dark' }))
+  expect(setCard).not.toHaveBeenCalled()
+  expect(notify).not.toHaveBeenCalled()
   expect(post).toHaveBeenCalledOnce()
   expect(state().data.micro_steps[0].id).toBe(id)
   const card = structuredClone(draft!.card)
@@ -80,7 +95,17 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   const task = state().data.tasks[0]
   await w.change({ kind: 'task_title', id: task.id, title: '导出后修改' })
   const before = storage.get('focusos.m1')
-  vi.spyOn(localStorage, 'removeItem').mockImplementationOnce(() => {
+  const remove = vi.spyOn(localStorage, 'removeItem')
+  for (const theme of [null, 'blue']) {
+    const bad = JSON.parse(text)
+    bad.settings.theme = theme
+    await w.restore(JSON.stringify(bad))
+    expect(state().error).toContain('备份格式')
+    expect(remove).not.toHaveBeenCalled()
+    expect(storage.get('focusos.deepseek.apiKey')).toBe('test-key')
+    expect(storage.get('focusos.m1')).toBe(before)
+  }
+  remove.mockImplementationOnce(() => {
     throw new Error('无法删除凭据')
   })
   await w.restore(text)
@@ -91,6 +116,11 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   expect(state().data.settings.disclosure_accepted).toBe(true)
   await w.restore(text)
   expect(state().data.tasks[0].title).toBe(task.title)
+  expect(state().data.settings.theme).toBe('dark')
+  const old = JSON.parse(text)
+  delete old.settings.theme
+  await w.restore(JSON.stringify(old))
+  expect(state().data.settings.theme).toBe('light')
   expect(state().data.settings.disclosure_accepted).toBe(false)
   expect(state().hasKey).toBe(false)
   expect(storage.has('focusos.deepseek.apiKey')).toBe(false)
