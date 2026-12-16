@@ -13,9 +13,9 @@ import {
 import { useWorkspace, type Draft, type W1, type Skeleton } from '../orchestrator/useFocusStore'
 
 const labels: Record<W1['mode'], string> = {
-  single_task: '眼前一件事',
-  brain_dump: '脑子很乱',
-  long_term_goal: '长期大目标',
+  single_task: '眼前的事',
+  long_term_goal: '长期目标',
+  brain_dump: '理清思绪',
 }
 const modes = Object.keys(labels) as W1['mode'][]
 
@@ -339,6 +339,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
   return (
     <motion.section
       layoutId="ice-stage"
+      data-tour-target="stage-card"
       initial={{ opacity: 0, y: 12, scale: 0.985 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 8, scale: 0.98 }}
@@ -351,7 +352,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
           {f?.type === 'skeleton_card' ? (
             <>
               <div className="flex items-center justify-between">
-                <span className="focus-meta-pill">长期大目标 · 第 1 步</span>
+                <span className="focus-meta-pill">长期目标 · 第 1 步</span>
                 <button type="button" className="icon-btn" aria-label="取消" onClick={w.cancel}>
                   <X size={16} />
                 </button>
@@ -438,14 +439,14 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                         className="btn btn-primary btn-sm"
                         onClick={() => w.pick(x, 'single_task')}
                       >
-                        眼前一件事
+                        眼前的事
                       </button>
                       <button
                         type="button"
                         className="btn btn-glass btn-sm"
                         onClick={() => w.pick(x, 'long_term_goal')}
                       >
-                        长期大目标
+                        长期目标
                       </button>
                     </div>
                   </div>
@@ -475,14 +476,15 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
               </div>
 
               <textarea
-                autoFocus
+                autoFocus={!w.tourOpen}
+                data-tour-input="hero"
                 className="field-hero-textarea"
                 placeholder={
                   mode === 'brain_dump'
-                    ? '把脑子里缠在一起的几件事随手倒出来…'
+                    ? '把脑子里缠在一起的想法随手写下来…'
                     : mode === 'long_term_goal'
-                      ? '写下想推进的长期目标，先一起搭出主攻方向…'
-                      : '写下眼前拖着没动的那件事…'
+                      ? '写下想长期推进的目标…'
+                      : '写下眼前想推进的那件事…'
                 }
                 value={text}
                 onChange={(e) => setText(e.target.value)}

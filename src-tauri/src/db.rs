@@ -720,16 +720,6 @@ fn import_data(c: &Connection, p: &Value) -> Result<()> {
 pub fn db_import_data(db: State<Db>, payload: Value) -> Result<(), String> {
     db.write(|c| import_data(c, &payload))
 }
-#[tauri::command]
-pub fn db_load_demo(db: State<Db>, payload: Value) -> Result<(), String> {
-    db.write(|c| {
-        require(!c.query_row("SELECT EXISTS(SELECT 1 FROM tasks)", [], |r| {
-            r.get::<_, bool>(0)
-        })?)?;
-        insert_entities(c, &payload)?;
-        c.execute_batch("UPDATE settings SET onboarding_completed=1")
-    })
-}
 
 #[derive(Deserialize)]
 pub struct DebugLog {

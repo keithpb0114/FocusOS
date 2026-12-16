@@ -4,7 +4,7 @@ import { BrowserStorageAdapter } from '../adapters/storageAdapter'
 import { migrateLegacyKey } from '../adapters/secretStore'
 import { DistractionGuardController } from './distractionGuardController'
 import { TimerService } from './timerService'
-import { demoGoals, exportData, parseBackup } from './dataPortability'
+import { exportData, parseBackup } from './dataPortability'
 import { confirmDraft } from './confirmGateways'
 
 async function setup() {
@@ -20,9 +20,22 @@ async function setup() {
   bridge.getMonotonicMs = async () => mono
   const timer = new TimerService(db, bridge, () => new Date(2026, 1, 1, 23, 59, 30).getTime() + mono)
   const guard = new DistractionGuardController(timer, bridge)
-  const demo = demoGoals()
-  await db.write('load_demo', demo)
-  const id = demo.micro_steps[0].id
+  const id = 'first'
+  await db.write('commit_w1_long_term_goal', {
+    goal_id: 'goal', title: '论文', background_summary: '', created_at: Date.now(),
+    stage_id: 'draft',
+    stages: [{ id: 'draft', title: '初稿' }, { id: 'review', title: '审稿' }],
+    tasks: [
+      {
+        id: 'write', title: '写作', background_summary: '', is_today_focus: true,
+        steps: [
+          { id, title: '整理提纲', est_minutes: 5 },
+          { id: 'second', title: '写摘要', est_minutes: 5 },
+        ],
+      },
+      { id: 'edit', title: '修订', background_summary: '', is_today_focus: false, steps: [] },
+    ],
+  })
   const sync = async () => guard.sync(await db.load())
   await timer.start(id)
   await sync()
@@ -182,11 +195,11 @@ it.each(['cancel', 'resume'] as const)('空闲排除 180 秒，包括检查点�
   await choose(choice)
   expect(guard.state).toBe(choice === 'resume' ? 'watching' : 'off')
 })
-it('演示目标和备份：排除 Key 与日志，导入强置披露、校验关联', async () => {
+it('长期目标和备份：排除 Key 与日志，导入强置披露、校验关联', async () => {
   const { db } = await setup()
-  await db.write('save_settings', { api_key: 'never-export', disclosure_accepted: true })
+  await db.write('save_settings', { api_key: 'never-export', disclosure_accepted: true, onboarding_completed: true })
   const d = await db.load()
-  expect(d.goals).toHaveLength(3)
+  expect(d.goals).toHaveLength(1)
   expect(d.tasks.every((t) => d.goals.some((g) => g.id === t.goal_id))).toBe(true)
   expect(d.settings.onboarding_completed).toBe(true)
   const text = exportData(d, 9)
@@ -197,7 +210,7 @@ it('演示目标和备份：排除 Key 与日志，导入强置披露、校验�
   obj.settings.disclosure_accepted = true
   await db.write('import_data', parseBackup(JSON.stringify(obj)))
   expect(await db.load()).toMatchObject({
-    settings: { disclosure_accepted: false, api_key: null },
+    settings: { disclosure_accepted: false, api_key: null, onboarding_completed: true },
     active_timer_state: null,
     step_sessions: [{ duration_sec: 9 }],
   })

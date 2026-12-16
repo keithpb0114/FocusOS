@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Backup, DataState, Entities } from '../domain/entities'
+import type { Backup, DataState } from '../domain/entities'
 import { splitSessionAcrossMidnight } from '../domain/time'
 
 const id = z.string().min(1),
@@ -124,62 +124,4 @@ export function parseBackup(text: string) {
   } catch {
     throw new Error('备份格式或关联无效，未导入')
   }
-}
-
-export function demoGoals(): Entities {
-  const d: Entities = {
-    goals: [],
-    tasks: [],
-    micro_steps: [],
-    stages: [],
-    schedule_blocks: [],
-    step_sessions: [],
-  }
-  for (const [goal, title, ...steps] of [
-    ['准备论文开题', '整理两篇核心文献', '打开文献库，复制两篇相关论文的标题', '在每个标题下写一句研究问题'],
-    [
-      '完成季度复盘',
-      '做一页成果对比',
-      '新建幻灯片，填入本季度的三个指标',
-      '粘贴上季度数据，圈出变化最大的一项',
-    ],
-    [
-      '改进产品注册体验',
-      '复现一次注册失败',
-      '打开测试站，填写一组无效邮箱',
-      '截图报错提示，写下一句修改建议',
-    ],
-  ]) {
-    const goal_id = crypto.randomUUID(),
-      task_id = crypto.randomUUID()
-    d.goals.push({
-      id: goal_id,
-      title: goal,
-      background_summary: '',
-      created_at: Date.now(),
-      status: 'active',
-    })
-    d.tasks.push({
-      id: task_id,
-      goal_id,
-      stage_id: null,
-      title,
-      background_summary: goal,
-      status: 'active',
-      is_today_focus: true,
-    })
-    steps.forEach((title, sort_order) =>
-      d.micro_steps.push({
-        id: crypto.randomUUID(),
-        task_id,
-        title,
-        sort_order,
-        est_minutes: 5,
-        stuck_count: 0,
-        status: 'todo',
-        is_deleted: false,
-      }),
-    )
-  }
-  return d
 }

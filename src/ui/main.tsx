@@ -31,11 +31,13 @@ import {
   Plus,
   Maximize2,
   AlertCircle,
+  Compass,
 } from 'lucide-react'
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
 import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
 import type { CardView, CardIntent, PillView, PillIntent } from '../orchestrator/distractionGuardController'
 import { GuardSettings, GuardSwitch, Backup } from './GuardSettings'
+import { OnboardingTour } from './OnboardingTour'
 import './styles.css'
 
 function clock(sec: number) {
@@ -403,6 +405,7 @@ function FocusStage() {
               <motion.section
                 key={'step-' + currentStep.id}
                 layoutId={'step-' + currentStep.id}
+                data-tour-target="stage-card"
                 initial={{ opacity: 0, y: 14, scale: 0.985 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -10, scale: 0.98 }}
@@ -476,7 +479,7 @@ function FocusStage() {
                   className="flex w-full flex-wrap items-center justify-between gap-3 pt-4"
                   style={{ borderTop: '1px solid var(--divider)' }}
                 >
-                  <GuardSwitch label="护航盾 · 走神时轻声拉回" />
+                  <GuardSwitch label="轻提醒 · 走神时轻声拉回" />
 
                   {!desktop && (
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -597,17 +600,17 @@ function SettingsDrawer() {
   }
 
   useEffect(() => {
-    if (!w.settingsOpen) return
+    if (!w.settingsOpen || w.tourOpen) return
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') close()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [w.settingsOpen, w.page])
+  }, [w.settingsOpen, w.tourOpen, w.page])
 
   return (
     <AnimatePresence>
-      {w.settingsOpen && (
+      {w.settingsOpen && !w.tourOpen && (
         <>
           <motion.div
             initial={{ opacity: 0 }}
@@ -671,6 +674,23 @@ function SettingsDrawer() {
                     <span className="subtle-text">护眼暗色 · 沉静专注</span>
                   </button>
                 </div>
+
+                <div
+                  className="flex items-center justify-between gap-2 pt-2"
+                  style={{ borderTop: '1px solid var(--divider)' }}
+                >
+                  <span className="subtle-text">想快速回顾上手方式与轻提醒用法？</span>
+                  <button
+                    type="button"
+                    className="btn btn-glass btn-sm flex-shrink-0"
+                    onClick={() => {
+                      if (!w.openTour()) close()
+                    }}
+                  >
+                    <Compass size={13} />
+                    重看使用引导
+                  </button>
+                </div>
               </div>
 
               {/* 2. DeepSeek API Key 与联网披露 */}
@@ -722,7 +742,7 @@ function SettingsDrawer() {
                 </button>
               </div>
 
-              {/* 3. 护航盾 */}
+              {/* 3. 走神轻提醒 */}
               <GuardSettings />
 
               {/* 4. 精简执行偏好 */}
@@ -824,11 +844,15 @@ function SettingsDrawer() {
 
 function Dashboard() {
   const w = useWorkspace()
+  const shellRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     w.init()
     const t = setInterval(w.tick, 1000)
-    return () => clearInterval(t)
+    return () => {
+      clearInterval(t)
+      w.dispose()
+    }
   }, [])
 
   useEffect(() => {
@@ -838,9 +862,11 @@ function Dashboard() {
   const guardOn = w.data.settings.guard_enabled_default
   const guardWatching = w.guardState === 'watching'
   const activeTab = w.page === '目标清单' ? '目标清单' : '今日焦点'
+  const fullBleed = !desktop || w.windowMaximized
 
   return (
-    <div className="app-shell">
+    <div className={`window-frame ${fullBleed ? 'maximized' : ''}`}>
+      <div ref={shellRef} className={`app-shell ${fullBleed ? 'maximized' : ''}`}>
       {/* 柔和呼吸环境光晕背景 */}
       <div className="ambient-layer" aria-hidden="true">
         <div className="ambient-orb ambient-orb-a" />
@@ -849,7 +875,7 @@ function Dashboard() {
       </div>
 
       {/* 一体化无边框顶栏（空白区域支持原生拖拽与双击最大化） */}
-      <header className="titlebar" data-tauri-drag-region>
+      <header className="titlebar" data-tauri-drag-region inert={w.tourOpen}>
         <div className="brand-mark">
           <span className="brand-orb" />
           <span>FocusOS</span>
@@ -858,8 +884,8 @@ function Dashboard() {
         <nav className="nav-capsule" aria-label="主视图切换">
           {(
             [
-              { key: '今日焦点', label: '此刻' },
-              { key: '目标清单', label: '规划箱' },
+              { key: '今日焦点', label: '此刻', tour: undefined },
+              { key: '目标清单', label: '规划箱', tour: 'topbar-plan' },
             ] as const
           ).map((item) => {
             const active = activeTab === item.key
@@ -867,6 +893,7 @@ function Dashboard() {
               <button
                 key={item.key}
                 type="button"
+                data-tour-target={item.tour}
                 className="nav-pill-btn"
                 aria-pressed={active}
                 onClick={() => w.navigate(item.key)}
@@ -881,16 +908,18 @@ function Dashboard() {
         <div className="titlebar-right">
           <button
             type="button"
+            data-tour-target="topbar-reminder"
             className="guard-dot-btn"
-            title={guardWatching ? '护航盾运行中（点击关闭）' : guardOn ? '护航盾已开启（点击关闭）' : '点击开启护航盾'}
+            title={guardWatching ? '轻提醒运行中（点击关闭）' : guardOn ? '轻提醒已开启（点击关闭）' : '点击开启轻提醒'}
             onClick={() => w.configure({ guard_enabled_default: !guardOn })}
           >
             <span className={`guard-dot ${guardWatching ? 'watching' : guardOn ? 'on' : ''}`} />
-            <span className="hidden sm:inline">{guardWatching ? '护航中' : guardOn ? '护航开' : '护航关'}</span>
+            <span className="hidden sm:inline">{guardWatching ? '轻提醒中' : guardOn ? '轻提醒开' : '轻提醒关'}</span>
           </button>
 
           <button
             type="button"
+            data-tour-target="topbar-settings"
             className="icon-btn"
             aria-label="打开设置"
             title="设置"
@@ -935,7 +964,7 @@ function Dashboard() {
       </header>
 
       {/* 主内容区 */}
-      <main className="workspace-body">
+      <main className="workspace-body" inert={w.tourOpen}>
         <AnimatePresence>
           {w.error && (
             <motion.div
@@ -970,7 +999,7 @@ function Dashboard() {
                 </div>
               ) : (
                 <div className="floating-banner">
-                  <span>护航拉回卡已弹出，请在拉回卡中选择下一步。</span>
+                  <span>走神轻提醒已弹出，请在提醒卡中选择下一步。</span>
                 </div>
               ))}
 
@@ -989,12 +1018,14 @@ function Dashboard() {
       </main>
 
       <SettingsDrawer />
+      <OnboardingTour shellRef={shellRef} />
+      </div>
     </div>
   )
 }
 
 const view = new URLSearchParams(location.search).get('window')
-if (view === 'pill' || view === 'pullback') {
+if (desktop || view === 'pill' || view === 'pullback') {
   document.documentElement.classList.add('window-float')
 }
 

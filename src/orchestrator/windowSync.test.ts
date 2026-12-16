@@ -35,10 +35,12 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   const state = useWorkspace.getState,
     w = state()
   await w.init()
-  await w.onboard(true)
-  const id = state().data.micro_steps[0].id
+  await w.closeTour()
   await w.configure({ guard_enabled_default: true })
-  await w.start(id)
+  await w.quickStart('写论文')
+  const initialSteps = state().data.micro_steps.length
+  const id = state().data.micro_steps[0].id
+  expect(w.openTour()).toBe(false)
   const send = vi.spyOn(bridge, 'send')
   expect(state().pill).toMatchObject({ id, theme: 'light' })
   await w.configure({ theme: 'dark' })
@@ -48,6 +50,7 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   await simulate('distraction')
   await w.tick()
   expect(state().pill).toBeNull()
+  expect(w.openTour()).toBe(false)
   const choice = state().card!
   expect(choice).toMatchObject({ mode: 'choice', theme: 'dark' })
   const setCard = vi.spyOn(bridge, 'setCard')
@@ -79,7 +82,7 @@ it('三窗模拟：主窗持有计时，走神 → 小窗 W2 → 编辑确认 �
   const first = state().pill!
   expect(first.title).toBe('打开论文摘要')
   expect(first.id).not.toBe(id)
-  expect(state().data.micro_steps).toHaveLength(7)
+  expect(state().data.micro_steps).toHaveLength(initialSteps - 1 + card.steps.length)
   await sendPill({ id: first.id, action: 'stuck' })
   await w.tick()
   expect(state().card?.stuck_count).toBe(1)
