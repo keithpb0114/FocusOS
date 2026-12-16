@@ -381,7 +381,7 @@ export function OnboardingTour({
                     <span className="tour-step-num">2</span>
                     <div>
                       <div className="text-[13px] font-medium">什么时候生效</div>
-                      <div className="subtle-text">开启后，仅在步骤计时期间运行。</div>
+                      <div className="subtle-text">开启后，仅在步骤计时期间运行，并自动记住你正在干活的窗口。</div>
                     </div>
                   </div>
                   <div className="tour-step-point">
@@ -389,7 +389,7 @@ export function OnboardingTour({
                     <div>
                       <div className="text-[13px] font-medium">走神了会怎样</div>
                       <div className="subtle-text">
-                        切到设定的分心软件或网页超时后，会弹出提醒卡，可一键回到工作窗或再拆小。
+                        切到分心软件或网页超时后，会弹出提醒卡，点一下就能拉回刚才的工作窗口，或把步骤再拆小。
                       </div>
                     </div>
                   </div>
