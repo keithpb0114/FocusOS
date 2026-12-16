@@ -26,6 +26,7 @@ export type Change =
   | { kind: 'delete'; id: string }
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
+  | ['quick_start', { task_id: string; step_id: string; title: string; est_minutes: number }]
   | ['commit_w1_single_task', Plan]
   | ['commit_w1_long_term_goal', GoalPlan]
   | ['commit_expand_stage', StagePlan]
@@ -71,6 +72,7 @@ export function emptyData(): DataState {
     step_sessions: [],
     active_timer_state: null,
     settings: {
+      theme: 'light',
       disclosure_accepted: false,
       api_key: null,
       guard_enabled_default: false,
@@ -86,6 +88,9 @@ export function emptyData(): DataState {
 }
 function check(ok: unknown): asserts ok {
   if (!ok) throw new Error('数据已变化，请刷新后重试')
+}
+function checkTheme(theme: unknown) {
+  if (theme !== 'light' && theme !== 'dark') throw new Error('主题无效')
 }
 function apply(d: DataState, ...[command, p]: Mutation) {
   function goal(id: string) {
@@ -228,6 +233,16 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       expand(p)
       break
     }
+    case 'quick_start': {
+      const title = p.title.trim()
+      check(title && p.est_minutes <= 15 && !d.tasks.some((t) => t.id === p.task_id))
+      d.tasks.push({
+        id: p.task_id, title, background_summary: '', status: 'active',
+        is_today_focus: true, goal_id: null, stage_id: null, is_deleted: false,
+      })
+      add(p.task_id, { id: p.step_id, title, est_minutes: p.est_minutes }, 0)
+      break
+    }
     case 'commit_w1_single_task': {
       const { steps, ...t } = p
       check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && steps.length >= 2 && steps.length <= 5)
@@ -355,9 +370,10 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       settle(p)
       break
     case 'import_data':
+      if ('theme' in p.settings) checkTheme(p.settings.theme)
       return {
         ...p,
-        settings: { ...p.settings, api_key: null, disclosure_accepted: false },
+        settings: { ...p.settings, theme: p.settings.theme ?? 'light', api_key: null, disclosure_accepted: false },
         active_timer_state: null,
         debug_logs: d.debug_logs,
       }
@@ -372,6 +388,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       d.settings.api_key = null
       break
     case 'save_settings':
+      if ('theme' in p) checkTheme(p.theme)
       Object.assign(d.settings, p)
       break
     case 'append_debug_log':
@@ -400,6 +417,7 @@ export class BrowserStorageAdapter implements StorageAdapter {
     const value = this.storage.getItem(this.key)
     const data: DataState = value ? JSON.parse(value) : emptyData()
     data.settings = { ...emptyData().settings, ...data.settings }
+    if (data.settings.theme !== 'dark') data.settings.theme = 'light'
     return data
   }
   async load() {

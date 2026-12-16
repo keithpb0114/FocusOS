@@ -1,11 +1,12 @@
 import type { DesktopBridge, Detection } from '../adapters/desktopBridge'
-import type { DataState } from '../domain/entities'
+import type { DataState, Theme } from '../domain/entities'
 import type { Draft } from './confirmGateways'
 import type { TimerService } from './timerService'
 
 export type GuardState = 'off' | 'watching' | 'pullback_open' | 'w2_splitting' | 'snoozed' | 'idle_paused'
 export type Choice = 'restore' | 'stuck' | 'rest' | 'allow' | 'resume' | 'cancel'
-export type CardView = {
+export type CardView = CardState & { theme: Theme }
+export type CardState = {
   token: number
   id: string
   title: string
@@ -23,12 +24,12 @@ export type CardIntent = {
   reason?: string
   card?: Draft['card']
 }
-export type PillView = { id: string; title: string; seconds: number }
+export type PillView = { id: string; title: string; seconds: number; theme: Theme; notice?: string }
 export type PillIntent = { id: string; action: 'pause' | 'complete' | 'stuck' | 'main' }
 
 export class DistractionGuardController {
   state: GuardState = 'off'
-  card: CardView | null = null
+  card: CardState | null = null
   private token = 0
   private config = ''
   private id = ''
@@ -125,7 +126,8 @@ export class DistractionGuardController {
     this.state = 'w2_splitting'
     this.show(data, 'split', '')
   }
-  async choose(data: DataState, choice: Choice) {
+  async choose(data: DataState, choice: Choice): Promise<string | void> {
+    let notice: string | undefined
     if (!this.card) return
     const id = this.id
     if (this.state === 'pullback_open') {
@@ -146,7 +148,13 @@ export class DistractionGuardController {
           this.due = (await this.bridge.getMonotonicMs()) + 300000
           return
         }
-        await this.bridge.restoreWorkWindow()
+        const fallback = '未能切回工作窗口，请手动切回，计时已继续'
+        try {
+          const result = await this.bridge.restoreWorkWindow()
+          if (!result.ok) notice = result.message || fallback
+        } catch {
+          notice = fallback
+        }
       }
     } else if (choice === 'cancel') {
       const resume = this.state === 'w2_splitting'
@@ -156,5 +164,6 @@ export class DistractionGuardController {
     } else if (this.card.mode !== 'resume' || choice !== 'resume') return
     await this.stop()
     await this.timer.start(id)
+    return notice
   }
 }

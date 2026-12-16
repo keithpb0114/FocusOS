@@ -65,6 +65,91 @@ fn snapshot(db: &Db) -> Value {
 }
 
 #[test]
+fn legacy_theme_migration_partial_updates_and_import() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE settings(id INTEGER PRIMARY KEY, disclosure_accepted INTEGER DEFAULT 0, api_key TEXT);
+         INSERT INTO settings(id,api_key) VALUES(1,'keep');",
+    )
+    .unwrap();
+    let db = init(c).unwrap();
+    assert_eq!(snapshot(&db)["settings"]["theme"], "light");
+    db.write(|c| save_settings(c, &json!({"theme":"dark"})))
+        .unwrap();
+    db.write(|c| save_settings(c, &json!({"guard_grace_sec":30})))
+        .unwrap();
+    let before = snapshot(&db);
+    assert_eq!(before["settings"]["theme"], "dark");
+    assert_eq!(before["settings"]["api_key"], "keep");
+    for invalid in [json!("blue"), Value::Null, json!(1)] {
+        let mut bad = before.clone();
+        bad["settings"]["theme"] = invalid;
+        assert!(db.write(|c| save_settings(c, &bad["settings"])).is_err());
+        assert!(db.write(|c| import_data(c, &bad)).is_err());
+        assert_eq!(snapshot(&db), before);
+    }
+    let mut old = before.clone();
+    old["settings"].as_object_mut().unwrap().remove("theme");
+    db.write(|c| import_data(c, &old)).unwrap();
+    assert_eq!(snapshot(&db)["settings"]["theme"], "light");
+    db.write(|c| import_data(c, &before)).unwrap();
+    assert_eq!(snapshot(&db)["settings"]["theme"], "dark");
+}
+
+#[test]
+fn quick_start_is_atomic_and_does_not_relax_w1() {
+    let db = setup();
+    let before = snapshot(&db);
+    let start = |title: &str, minutes, id: &str| {
+        db.write(|c| {
+            quick_start(
+                c,
+                QuickStart {
+                    task_id: "quick".into(),
+                    step_id: id.into(),
+                    title: title.into(),
+                    est_minutes: minutes,
+                },
+            )
+        })
+    };
+    assert!(start(" ", 3, "q").is_err());
+    assert!(start("写", 0, "q").is_err());
+    assert!(start("写", 16, "q").is_err());
+    assert!(start("写", 3, "a").is_err());
+    assert!(db
+        .write(|c| w1(
+            c,
+            Plan {
+                id: "single".into(),
+                title: "写".into(),
+                background_summary: String::new(),
+                is_today_focus: true,
+                steps: vec![step("q")],
+            }
+        ))
+        .is_err());
+    assert_eq!(snapshot(&db), before);
+    start(" 写 ", 3, "q").unwrap();
+    let data = snapshot(&db);
+    let task = &data["tasks"][1];
+    assert_eq!(task["title"], "写");
+    assert_eq!(task["background_summary"], "");
+    assert_eq!(task["status"], "active");
+    assert_eq!(task["is_today_focus"], true);
+    assert!(task["goal_id"].is_null() && task["stage_id"].is_null());
+    let steps = data["micro_steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    let quick = steps.iter().find(|s| s["id"] == "q").unwrap();
+    assert_eq!(quick["title"], task["title"]);
+    assert_eq!(quick["task_id"], task["id"]);
+    assert_eq!(quick["est_minutes"], 3);
+    assert!(data["active_timer_state"].is_null());
+    db.write(|c| upsert(c, timer("q", 0))).unwrap();
+    assert_eq!(snapshot(&db)["active_timer_state"]["micro_step_id"], "q");
+}
+
+#[test]
 fn paused_split_resumes_and_reassigns_ledger() {
     let db = setup();
     let mut input = segment("s");

@@ -31,6 +31,9 @@ it('浏览器双轨：先披露再梳理，W1/W2 均显式确认后才改计划'
     await w.begin('single_task', '写文档', 'standard')
     expect(post.mock.calls[0][0]).toBe('/api/deepseek/v1/chat/completions')
     expect(state().data.tasks).toHaveLength(0)
+    await w.quickStart('不能覆盖草案')
+    expect(state().data.tasks).toHaveLength(0)
+    expect(state().error).toContain('草案')
     await w.confirm(state().draft!, 'start')
     const id = state().data.active_timer_state!.micro_step_id
     await w.split(id)
