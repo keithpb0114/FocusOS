@@ -1,58 +1,80 @@
-# FocusOS Desktop v0.1
+# FocusOS
 
-FocusOS 是一款运行在 Windows 桌面端的 AI 执行护航员，聚焦解决电脑前的**起步困难**与**中途分心**两个高频瞬间。
+FocusOS 是一款面向 Windows 电脑的 **AI 执行护航员**，专门用来解决工作和学习时最难熬的两个瞬间：**面对任务迟迟开不了头**，以及**做着做着就分心刷别的去了**。
 
-## 项目状态
+> 当前进度：核心功能（M0–M3）已开发完成，正在准备 M4 安装包与小规模内测。
 
-当前阶段：**M0–M3 功能开发与两路全局终审已完成，待启动 M4 打包与实机内测**
+## 它能帮你做什么
 
-- 完整产品需求与技术架构设计：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)
-- 核心特性：
-  - **W1 自适应闭环拆解**：眼前的事 / 长期目标 / 理清思绪三模式特化策略，融入第一性原理剖析与认知减压机制，支持在确认卡里继续用自然语言让 AI 微调并撤回上一版
-  - **W2 防卡死再拆细**：二段式降维换载体拆成 2–3 个极轻小步，计时流水零丢失重挂载
-  - **本地透明 AI 记忆**：静默沉淀长期目标卡点与有效破局方式，设置中心随时可查看、编辑、删除或清空（仅存本地）
-  - **Windows 桌面短时护航**：窗口标题 + 进程名轻采样，走神时温和拉回并直连 W2
-  - **极薄 Rust 外壳 + 全 TypeScript 核心**：Tauri 2 + React 19 + SQLite，零额外服务进程
+- **把大任务拆成马上能动手的微步骤**：支持「眼前的事 / 长期目标 / 理清思绪」三种场景，帮你把模糊焦虑的任务拆成几分钟就能起步的小动作；生成后你可以在确认卡里继续用自然语言让 AI 调整，确认后才会保存。
+- **做一半卡壳？一键再拆细**：遇到阻力想放弃时，可以把当前这一步继续降维拆成 2–3 个更轻的小步，而且不会丢掉已经专注的计时记录。
+- **桌面悬浮微条 + 温和分心提醒**：专注时可以收起主窗口，只在屏幕一角留一条极轻的悬浮微条；当你主动开启护航提醒且中途切去无关窗口时，它会温和把你拉回当前步骤，不强制锁屏、不打扰隐私（窗口标题仅在本地内存比对，不落盘也不上传）。
+- **数据完全留在本地**：所有任务记录、计时账本与 AI 总结的执行偏好记忆都只存在你自己的电脑上，记忆随时可以查看、修改或清空。
+
+---
+
+## 拉取代码后怎么启动
+
+拉取仓库后，按你的需求选择下面任意一种方式即可。**不需要提前创建 `.env` 文件，也不需要手动建数据库**，软件启动时会自动初始化；想体验 AI 拆解时，打开界面后在「设置」里填入你自己的 DeepSeek API Key 即可。
+
+```bash
+git clone https://github.com/keithpb0114/FocusOS.git
+cd FocusOS
+npm install
+```
+
+### 方式一：浏览器快速运行（最省事，适合体验界面或调试前端）
+
+只需安装 **Node.js**（推荐 `24.x`），无需安装 Rust 或 C++ 编译工具：
+
+```bash
+npm run dev
+```
+
+启动后在浏览器打开 `http://127.0.0.1:1420` 就能直接使用。  
+*注：浏览器模式使用浏览器本地存储，不包含桌面悬浮微条、系统托盘和窗口分心检测。*
+
+### 方式二：运行完整的 Windows 桌面端（推荐）
+
+如果你想体验完整的桌面应用（悬浮微条、托盘常驻、分心轻提醒、Windows 系统凭据保存），需要先准备好 Windows 桌面编译环境：
+
+1. **系统**：Windows 10 / 11（Windows 11 自带 Edge WebView2，Windows 10 若缺少可从微软官网安装 WebView2 运行时）
+2. **Node.js**：推荐 `24.x`
+3. **Rust 工具链**：安装 [rustup](https://rustup.rs/)，按默认提示安装 MSVC 工具链即可
+4. **C++ 编译工具**：安装 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)，安装时勾选 **「使用 C++ 的桌面开发」**
+
+环境装好后，有两种桌面运行方式：
+
+- **直接启动桌面端（开发模式）**：
+  ```bash
+  npm run tauri:dev
+  ```
+  > 首次运行会自动编译底层 Rust 依赖，通常需要几分钟，之后再次启动就会很快。
+
+- **打包成可安装的桌面软件**：
+  ```bash
+  npm run tauri:build
+  ```
+  打包完成后，安装包会生成在 `src-tauri/target/release/bundle/` 目录下（包含 `nsis/` 下的 `.exe` 安装包和 `msi/` 下的 `.msi` 安装包），双击即可像普通软件一样安装使用。
+
+---
+
+## 常用开发命令
+
+```bash
+npm run typecheck  # TypeScript 类型检查
+npm run test       # 运行单元测试
+npm run build      # 构建前端静态产物
+npm run eval:ai    # 运行 AI 离线场景评测（需先在终端设置环境变量 DEEPSEEK_API_KEY）
+```
 
 ## 技术栈
 
-| 层次 | 选型 |
-| --- | --- |
-| 桌面外壳 | Tauri 2（Rust + Edge WebView2） |
-| 前端框架 | React 19 + TypeScript + Vite |
-| 样式与动效 | Tailwind CSS v4 + motion |
-| 状态与校验 | Zustand + Zod |
-| 持久化 | SQLite（rusqlite） |
-| 模型接入 | DeepSeek API（deepseek-chat） |
+Tauri 2（Rust + WebView2）· React 19 + TypeScript + Vite · Tailwind CSS v4 + Motion · Zustand + Zod · SQLite · DeepSeek API
 
-## 分阶段实施里程碑
+## 更多文档
 
-| 里程碑 | 核心交付内容 | 状态 |
-| --- | --- | --- |
-| **M0** | Tauri 2 底座初始化 + 三项技术验证（无焦点悬浮窗 / SetForegroundWindow / 代码签名调研） | ✅ 已完成 |
-| **M1** | SQLite 存储 + W1/W2 破冰闭环 + 卡片裂变动效 | ✅ 已完成 |
-| **M2** | 悬浮微条 + 护航拉回联动 + Windows 凭据管理器 | ✅ 已完成 |
-| **M3** | 长期大目标模式 + 执行偏好记忆 + 其余动效 | ✅ 已完成 |
-| **M4** | Windows 安装包 + 10–20 人内测 | 待启动 |
-
-## 文档索引
-
-- [完整设计方案](docs/Win-v0.1/design-proposal-v0.1.md)：产品需求、核心业务流程、架构设计、实施里程碑
-- [自适应规划工作流与 AI 记忆方案](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)：双层闭环工作流、特化 Skill、本地记忆与离线评测契约
-- [Agent 协作与工程约束](AGENTS.md)：多 Agent 研发流水线、架构分层边界与红线
-
-## 快速启动
-
-```bash
-npm install
-npm run dev        # 浏览器开发态（无需原生窗口即可调试前端）
-npm run tauri:dev  # 启动 Windows 原生桌面端
-npm run test       # 运行单元测试
-npm run eval:ai    # 运行 AI 场景离线评测（需设置环境变量 DEEPSEEK_API_KEY）
-```
-
-## 开发前置条件
-
-- Rust（MSVC 工具链）+ Microsoft Visual Studio C++ Build Tools
-- Node.js 24.18.1 + npm 11.16.0
-- Windows 10/11 + WebView2 运行时
+- [完整产品需求与架构设计](docs/Win-v0.1/design-proposal-v0.1.md)
+- [自适应规划工作流与 AI 记忆方案](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)
+- [架构全景与蓝图文档](docs/architecture/README.md)
+- [协作者与 Agent 研发约束](AGENTS.md)
