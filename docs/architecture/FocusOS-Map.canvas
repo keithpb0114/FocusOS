@@ -1,0 +1,197 @@
+{
+  "nodes": [
+    {
+      "id": "group-arch",
+      "type": "group",
+      "x": -760,
+      "y": -560,
+      "width": 760,
+      "height": 420,
+      "color": "5",
+      "label": "一 · 全局系统架构与红线 (LikeC4 + ER + 三窗口)"
+    },
+    {
+      "id": "group-harness",
+      "type": "group",
+      "x": 60,
+      "y": -560,
+      "width": 760,
+      "height": 420,
+      "color": "3",
+      "label": "二 · 小型 Agent Harness 总控 (双层 Loop + 硬护栏 + 记忆 + 离线评测)"
+    },
+    {
+      "id": "group-modes",
+      "type": "group",
+      "x": -760,
+      "y": -60,
+      "width": 1580,
+      "height": 440,
+      "color": "4",
+      "label": "三 · 三大核心入口模式 Harness (各自 Workflow / Loop / Skill / 评审标准)"
+    },
+    {
+      "id": "group-exec",
+      "type": "group",
+      "x": -760,
+      "y": 440,
+      "width": 1580,
+      "height": 340,
+      "color": "6",
+      "label": "四 · 执行计时、桌面护航盾与 W2 卡住再拆细闭环"
+    },
+    {
+      "id": "node-readme",
+      "type": "file",
+      "file": "architecture/README.md",
+      "x": -720,
+      "y": -500,
+      "width": 330,
+      "height": 320
+    },
+    {
+      "id": "node-system",
+      "type": "file",
+      "file": "architecture/00-system-overview.md",
+      "x": -360,
+      "y": -500,
+      "width": 330,
+      "height": 320
+    },
+    {
+      "id": "node-harness",
+      "type": "file",
+      "file": "architecture/01-harness-overview.md",
+      "x": 100,
+      "y": -500,
+      "width": 350,
+      "height": 320
+    },
+    {
+      "id": "node-c4-tip",
+      "type": "text",
+      "x": 480,
+      "y": -500,
+      "width": 310,
+      "height": 320,
+      "color": "2",
+      "text": "### 交互式 C4 下钻图\n\n文件：`docs/architecture/focusos.c4`\n\n包含 **8 个可交互视图**：\n1. 系统上下文全景\n2. FocusOS 六层单向依赖（可点击下钻）\n3. Agent Harness 内核全貌\n4. 编排、计时与护航层\n5. 动态链路：眼前的事双层 Loop\n6. 动态链路：长期目标两阶段\n7. 动态链路：理清思绪卸压转入\n8. 动态链路：护航盾 + W2 拆细\n\n打开方式：VS Code LikeC4 插件预览，或运行 `npx likec4 start docs/architecture`"
+    },
+    {
+      "id": "node-single",
+      "type": "file",
+      "file": "architecture/02-mode-single-task.md",
+      "x": -720,
+      "y": 0,
+      "width": 470,
+      "height": 340,
+      "color": "4"
+    },
+    {
+      "id": "node-goal",
+      "type": "file",
+      "file": "architecture/03-mode-long-term-goal.md",
+      "x": -210,
+      "y": 0,
+      "width": 470,
+      "height": 340,
+      "color": "4"
+    },
+    {
+      "id": "node-dump",
+      "type": "file",
+      "file": "architecture/04-mode-brain-dump.md",
+      "x": 300,
+      "y": 0,
+      "width": 480,
+      "height": 340,
+      "color": "4"
+    },
+    {
+      "id": "node-guard",
+      "type": "file",
+      "file": "architecture/05-execution-and-guard.md",
+      "x": -720,
+      "y": 500,
+      "width": 980,
+      "height": 240,
+      "color": "6"
+    },
+    {
+      "id": "node-eval-summary",
+      "type": "text",
+      "x": 300,
+      "y": 500,
+      "width": 480,
+      "height": 240,
+      "color": "1",
+      "text": "### 评审与验收铁律\n\n- **单向依赖红线**：`npm run test` 内 `boundaries.test.ts` 强制守护\n- **6 处统一边界**：非 `split` 统一 `2–6` 步 / `2–60` 分；`W2` 冻结 `2–3` 步 / `2–5` 分\n- **离线评测**：`npm run eval:ai` 跑 20 条真实场景 × 8 维确定性打分（零额外 API 费）\n- **活蓝图同步**：改分层、Loop、Skill、护栏或评测标准时，同步更新 `focusos.c4` 与对应文档"
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-sys-harness",
+      "fromNode": "node-system",
+      "fromSide": "right",
+      "toNode": "node-harness",
+      "toSide": "left",
+      "label": "单向边界约束 + 数据与记忆底座"
+    },
+    {
+      "id": "edge-harness-single",
+      "fromNode": "node-harness",
+      "fromSide": "bottom",
+      "toNode": "node-single",
+      "toSide": "top",
+      "label": "共享双层 Loop / 第一性原理 / 6张认知卡 / 硬护栏"
+    },
+    {
+      "id": "edge-harness-goal",
+      "fromNode": "node-harness",
+      "fromSide": "bottom",
+      "toNode": "node-goal",
+      "toSide": "top",
+      "label": "WOOP + 两阶段确认 + Goal 记忆"
+    },
+    {
+      "id": "edge-harness-dump",
+      "fromNode": "node-harness",
+      "fromSide": "bottom",
+      "toNode": "node-dump",
+      "toSide": "top",
+      "label": "卸压 + deferred + Reflection 记忆"
+    },
+    {
+      "id": "edge-dump-single",
+      "fromNode": "node-dump",
+      "fromSide": "left",
+      "toNode": "node-goal",
+      "toSide": "right",
+      "label": "pickW1 清空残留并转入"
+    },
+    {
+      "id": "edge-single-exec",
+      "fromNode": "node-single",
+      "fromSide": "bottom",
+      "toNode": "node-guard",
+      "toSide": "top",
+      "label": "confirmDraft 落库 -> 启动计时与护航"
+    },
+    {
+      "id": "edge-goal-exec",
+      "fromNode": "node-goal",
+      "fromSide": "bottom",
+      "toNode": "node-guard",
+      "toSide": "top",
+      "label": "首选任务入今日焦点 -> 执行 / 局部展开"
+    },
+    {
+      "id": "edge-exec-harness",
+      "fromNode": "node-guard",
+      "fromSide": "right",
+      "toNode": "node-eval-summary",
+      "toSide": "left",
+      "label": "W2 破局记忆回流 & 20 场景评测兜底"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦解决**起步困难（W1 破冰拆解）**与**中途分心（桌面轻采样温和拉回 + W2 再拆细）**。
 
-> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；自适应闭环规划工作流、Skill 与 AI 记忆契约见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)。
+> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；自适应闭环规划工作流、Skill 与 AI 记忆契约见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；交互式 C4 架构图与三大模式 Harness 活蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
 
 ---
 
@@ -72,4 +72,4 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 - **护航克制与隐私红线**：仅在用户 Opt-in 且步骤 `running` 时运行，不提权、不装驱动、不做硬拦截；窗口标题仅在内存中做关键词匹配，**严禁落盘或上传完整标题**。
 - **凭据与导出安全**：UI 按 `SecretStoreAdapter` 实际后端如实展示，明文过渡期与浏览器开发态**严禁出现“加密存储”字样**；JSON 导出**严禁包含 API Key**，导入后强制重新配置 Key 并重新确认联网披露。
 - **主窗生命周期与账本保护**：主窗点关闭仅 `hide()` 到托盘不销毁 WebView（托盘二次确认退出才销毁），`focus-pill` / `pullback-card` 为纯薄视图；W2 步骤替换与删除操作不得丢失或倒扣已投入的 `step_sessions` 计时账本。
-- **文档同步**：仅在目录结构、常用命令、对外契约或硬约束变化时同步维护本文件与 `README.md`，不记录单次任务流水账。
+- **文档同步**：仅在目录结构、常用命令、对外契约或硬约束变化时同步维护本文件与 `README.md`，不记录单次任务流水账；凡修改分层边界、W1/W2 状态机、三大模式 Skill、硬护栏阈值或离线评测标尺时，须同步更新 [`docs/architecture/focusos.c4`](docs/architecture/focusos.c4) 与对应蓝图文档。

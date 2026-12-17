@@ -1,0 +1,444 @@
+// FocusOS Desktop v0.1 — LikeC4 交互式架构与动态链路模型
+// 浏览方式：VS Code 安装 LikeC4 插件后打开本文件点右上角预览，或运行 npx likec4 start docs/architecture
+
+specification {
+  element actor {
+    style {
+      shape person
+      color slate
+    }
+  }
+  element external {
+    style {
+      color muted
+    }
+  }
+  element system {
+    style {
+      color primary
+    }
+  }
+  element layer {
+    style {
+      color secondary
+    }
+  }
+  element window {
+    style {
+      shape browser
+      color sky
+    }
+  }
+  element module {
+    style {
+      color indigo
+    }
+  }
+  element skill {
+    style {
+      color amber
+    }
+  }
+  element guard {
+    style {
+      color green
+    }
+  }
+  element store {
+    style {
+      shape storage
+      color slate
+    }
+  }
+
+  tag harness
+  tag single_task
+  tag long_term_goal
+  tag brain_dump
+  tag w2
+  tag memory
+  tag desktop
+  tag eval
+}
+
+model {
+  user = actor '用户' {
+    description '使用 FocusOS 完成破冰启动、分心拉回与长期目标推进'
+  }
+
+  deepseek = external 'DeepSeek API' {
+    description 'deepseek-chat JSON 模式，仅在用户同意联网披露后外发'
+  }
+
+  win32 = external 'Windows 10/11 OS' {
+    description '前台窗口句柄、空闲输入检测、Windows 凭据管理器、系统通知与单调时钟'
+  }
+
+  evals = system '离线评测套件 (evals/)' {
+    #eval
+    description '独立 Vitest 配置 (npm run eval:ai)，不参与应用打包与默认单测'
+
+    cases = module '20 条场景用例集' {
+      #eval
+      description 'evals/cases.ts：覆盖眼前的事 5 类、长期目标、理清思绪、外循环 Refine、预算边界与 W2 拆细'
+    }
+    scorers = guard '8 维确定性打分器' {
+      #eval
+      description 'evals/scorers.ts：零额外 API 费用评估 schema / guard / route / first / budget / cognitive / principles / behavior'
+    }
+  }
+
+  focusos = system 'FocusOS Desktop' {
+    description 'Windows AI 执行护航员桌面应用（Tauri 2 + React 19 + 纯 TS Harness 内核）'
+
+    ui = layer '视图层 (src/ui/)' {
+      description '纯 React 表现层，严禁直接读写存储、发 HTTP 或调用 Tauri invoke'
+
+      mainWindow = window '主窗 (main)' {
+        description '今日焦点 / 目标清单（规划箱） / 设置抽屉 / 破冰引导 / 可编辑确认卡 (PlanCards / GoalTree / ExecutionPrefs / GuardSettings)'
+      }
+      focusPill = window '悬浮微条 (focus-pill)' {
+        #desktop
+        description '纯薄视图：置顶显示当前计时微步、完成/卡住了/暂停按钮，不抢焦点'
+      }
+      pullbackCard = window '拉回卡 (pullback-card)' {
+        #desktop, #w2
+        description '纯薄视图：分心温和选择（回去继续/卡住了/歇5分钟/本次放行）、无操作恢复、W2 即时拆细'
+      }
+    }
+
+    orchestrator = layer '编排与状态层 (src/orchestrator/)' {
+      description 'Zustand Store、事务确认网关、正计时账本、护航状态机与三窗口同步'
+
+      store = module '工作区总控 (useFocusStore)' {
+        description '串行队列、主窗/拉回卡独立 AbortController、generation 竞态锁、Refine 快照撤回与状态刷新'
+      }
+      confirmGateway = guard '确认网关 (confirmGateways)' {
+        #harness, #memory
+        description '唯一落盘入口：校验 2–6 步与 2–60 分边界、原子事务提交、落库成功后 best-effort 静默写入 ai_memories'
+      }
+      timer = module '正计时与账本服务 (timerService)' {
+        #desktop
+        description '单调时钟计时、15 秒检查点、跨午夜切分 step_sessions、分心扣减与 W2 账本结转不倒扣'
+      }
+      guardCtrl = module '护航盾控制器 (distractionGuardController)' {
+        #desktop, #w2
+        description '6 态状态机：off / watching / pullback_open / w2_splitting / snoozed / idle_paused'
+      }
+      windowSync = module '三窗口事件桥 (windowSync)' {
+        #desktop
+        description '主窗向 focus-pill / pullback-card 推送只读视图并接收薄视图意图'
+      }
+      portability = module '备份导入导出 (dataPortability)' {
+        #memory
+        description 'JSON 导出严禁含 API Key；导入后清旧 Key、重置联网披露并过滤孤儿 goal 记忆'
+      }
+    }
+
+    workflows = layer 'Agent Harness 内核 (src/workflows/)' {
+      #harness
+      description '纯 TypeScript 逻辑内核，零 React / Zustand / Tauri 依赖，可独立跑单测与离线评测'
+
+      w1Machine = module 'W1 规划与微调状态机 (w1Machine)' {
+        #harness, #single_task, #long_term_goal, #brain_dump
+        description '管理单任务/长期目标/理清思绪三模式骨架、澄清轮次上限、switchFlow 状态重置、refineDraftSpec 外循环'
+      }
+      w2Machine = module 'W2 拆细与局部展开 (w2Machine)' {
+        #harness, #w2, #long_term_goal
+        description 'requestW2（卡住拆 2–3 个 2–5 分微步）、requestExpandStage（阶段展开）、requestExpandTask（任务展开）'
+      }
+      promptAssembler = module '上下文与 Prompt 装配器 (prompts)' {
+        #harness, #memory
+        description '组合第一性原理 + 场景特化 Skill + 6 张认知卡 + Top 3–5 精选本地记忆 + 执行偏好 + Rubric 标尺'
+      }
+
+      skillSingle = skill '「眼前的事」Skill (singleTask)' {
+        #harness, #single_task
+        description '5 类分流（learning/creation/engineering/errand/fuzzy）、首轮单问分水岭、次轮锁定单类细则'
+      }
+      skillGoal = skill '「长期目标」Skill (longTermGoal)' {
+        #harness, #long_term_goal
+        description 'WOOP 障碍预演 + 可见产出里程碑切片 + 单一主攻阶段推荐 + 注入该目标历史卡点记忆'
+      }
+      skillDump = skill '「理清思绪」Skill (brainDump)' {
+        #harness, #brain_dump
+        description '认知卸载：empathy_line 接住情绪 + deferred 暂放担忧（≤6）+ 过滤虚词 + items 提炼可动小事'
+      }
+      skillFirstPrinciples = skill '第一性原理协议 (firstPrinciples)' {
+        #harness
+        description '全场景共享 4 步幕后推演：还原真实目的 → 剥离隐含假前提 → 锚定客观基石 → 重构最短验证闭环'
+      }
+      skillCognitive = skill '6 张认知科学策略卡 (cognitive)' {
+        #harness
+        description 'micro_commitment / ugly_first_draft / zeigarnik_offload / affect_labeling / woop_obstacle / timebox_rhythm'
+      }
+      skillRubric = guard '自检标尺与正反例库 (rubric)' {
+        #harness
+        description '按 4 场景注入达标硬指标与“烂拆法 vs 好拆法”对照例，引导单次调用内自检'
+      }
+
+      deepseekClient = module '内循环执行引擎 (deepseekClient)' {
+        #harness
+        description '实时校验联网披露 → 外发请求 → 调用硬护栏 → 违例带错误自动纠偏重试 1 次 → 写 debug_logs.trace'
+      }
+      frameValidator = guard '分层硬护栏 (frameValidator + schemas)' {
+        #harness
+        description 'Zod 结构校验 + 禁说教/禁虚假加密 + 单问校验 + 抽象前缀拦截 + 首步阻力 + 5 条件时间预算硬校验'
+      }
+    }
+
+    adapters = layer '双轨适配层 (src/adapters/)' {
+      description '屏蔽桌面端 (Tauri) 与浏览器开发态差异，确保双轨均可完整运行'
+
+      storageAdapter = module '存储适配器 (storageAdapter)' {
+        #memory
+        description '桌面态走 SqliteStorageAdapter，浏览器态走 BrowserStorageAdapter（localStorage）'
+      }
+      secretStore = module '凭据适配器 (secretStore)' {
+        description '桌面态走 WindowsCredentialStore（含旧明文 Key 迁移），浏览器态走 BrowserPlaintextStore'
+      }
+      httpAdapter = module 'HTTP 适配器 (httpAdapter)' {
+        description '桌面态走 TauriHttpAdapter，浏览器态走 ViteProxyHttpAdapter，全链路透传 AbortSignal'
+      }
+      desktopBridge = module '桌面能力桥 (desktopBridge)' {
+        #desktop
+        description '封装前台监听、工作窗捕获/恢复、微条/拉回卡显隐、单调时钟与进程列表'
+      }
+    }
+
+    domain = layer '领域模型层 (src/domain/)' {
+      description '纯数据实体、状态枚举、跨午夜时间切分与记忆隐私过滤'
+
+      entities = module '核心实体与状态枚举 (entities)' {
+        description '四层树 Goal → Stage → Task → MicroStep、StepSession 账本、ActiveTimerState、AiMemoryEntry、DebugLogEntry'
+      }
+      memoryPrivacy = guard '记忆隐私卫士 (memoryPrivacy)' {
+        #memory
+        description '拦截 API Key/密码/敏感凭据写入或注入 Prompt，保障记忆隐私红线'
+      }
+      timeUtils = module '时间与账本切分 (time)' {
+        description '本地日期格式化、跨午夜 StepSession 自动拆段、异常恢复自动结算判定'
+      }
+    }
+
+    tauriShell = layer 'Tauri Rust 极薄外壳 (src-tauri/)' {
+      #desktop
+      description '仅提供原生桌面能力与 SQLite 持久化，不承载业务状态机'
+
+      windowTray = module '窗口、托盘与 Win32 控制 (lib + win32_poc)' {
+        #desktop
+        description '主窗关闭 hide 到托盘、不抢焦点显示微条/拉回卡、边缘吸附、最后工作窗恢复与系统兜底通知'
+      }
+      foregroundWatch = module '前台轻采样与空闲检测 (foreground_watch)' {
+        #desktop
+        description '仅在内存中匹配进程与窗口标题关键词，严禁落盘完整标题；同步检测系统无操作时长'
+      }
+      sqliteDb = store 'SQLite 持久化 (db.rs)' {
+        #memory
+        description '11 张业务与系统表（含 ai_memories 与 debug_logs.trace 幂等迁移），事务提交所有变更'
+      }
+      credStore = store 'Windows 凭据管理器 (credential_store)' {
+        description '通过系统凭据库存取 DeepSeek API Key'
+      }
+      monoClock = module '单调时钟 (monotonic_clock)' {
+        #desktop
+        description '提供不受系统改时间影响的毫秒级单调时间戳'
+      }
+    }
+  }
+
+  // ===== 全局顶层与分层关系 =====
+  user -> focusos.ui.mainWindow '规划拆解、确认落库、执行与配置'
+  user -> focusos.ui.focusPill '查看计时、完成/暂停/卡住了'
+  user -> focusos.ui.pullbackCard '分心选择或即时 W2 拆细'
+
+  // UI -> Orchestrator
+  focusos.ui.mainWindow -> focusos.orchestrator.store '触发动作与订阅状态'
+  focusos.ui.focusPill -> focusos.orchestrator.windowSync '发送薄视图意图 (PillIntent)'
+  focusos.ui.pullbackCard -> focusos.orchestrator.windowSync '发送薄视图意图 (CardIntent)'
+  focusos.orchestrator.windowSync -> focusos.ui.focusPill '推送只读 PillView'
+  focusos.orchestrator.windowSync -> focusos.ui.pullbackCard '推送只读 CardView'
+
+  // Orchestrator 内部与下层依赖
+  focusos.orchestrator.store -> focusos.orchestrator.confirmGateway '提交已编辑确认卡'
+  focusos.orchestrator.store -> focusos.orchestrator.timer '启动/暂停/完成/恢复计时'
+  focusos.orchestrator.store -> focusos.orchestrator.guardCtrl '同步护航状态与处理卡片决策'
+  focusos.orchestrator.store -> focusos.orchestrator.windowSync '广播视图与监听桌面事件'
+  focusos.orchestrator.store -> focusos.orchestrator.portability '导出与恢复备份'
+  focusos.orchestrator.guardCtrl -> focusos.orchestrator.timer '冻结/扣减分心/空闲结算/继续计时'
+  focusos.orchestrator.confirmGateway -> focusos.orchestrator.timer 'W2 替换结转计时或确认后立即开始'
+
+  // Orchestrator -> Workflows
+  focusos.orchestrator.store -> focusos.workflows.w1Machine '推进三模式状态与构造 Refine 规格'
+  focusos.orchestrator.store -> focusos.workflows.w2Machine '构造 W2 拆细与阶段/任务展开规格'
+  focusos.orchestrator.store -> focusos.workflows.deepseekClient '执行带内循环纠偏的 AI 调用'
+  focusos.orchestrator.confirmGateway -> focusos.workflows.frameValidator '复用 PLAN_STEP_LIMITS 与 memoryNoteSchema'
+
+  // Workflows 内部 Harness 协作
+  focusos.workflows.w1Machine -> focusos.workflows.promptAssembler '装配场景 Prompt 与筛选记忆'
+  focusos.workflows.w2Machine -> focusos.workflows.promptAssembler '装配 W2/展开 Prompt 与目标记忆'
+  focusos.workflows.w1Machine -> focusos.workflows.frameValidator '调用 explicitBudget 抽取明确预算'
+  focusos.workflows.promptAssembler -> focusos.workflows.skillSingle '挂载「眼前的事」方法论'
+  focusos.workflows.promptAssembler -> focusos.workflows.skillGoal '挂载「长期目标」WOOP 方法论'
+  focusos.workflows.promptAssembler -> focusos.workflows.skillDump '挂载「理清思绪」卸载方法论'
+  focusos.workflows.promptAssembler -> focusos.workflows.skillFirstPrinciples '注入第一性原理 4 步协议'
+  focusos.workflows.promptAssembler -> focusos.workflows.skillCognitive '注入 6 张认知策略卡'
+  focusos.workflows.promptAssembler -> focusos.workflows.skillRubric '注入场景达标标尺与正反例'
+  focusos.workflows.promptAssembler -> focusos.domain.memoryPrivacy '注入前过滤含凭据记忆'
+  focusos.workflows.deepseekClient -> focusos.workflows.frameValidator '校验 JSON 帧与全部硬护栏'
+
+  // Orchestrator / Workflows -> Adapters
+  focusos.workflows.deepseekClient -> focusos.adapters.httpAdapter '外发模型请求（透传 AbortSignal）'
+  focusos.orchestrator.store -> focusos.adapters.storageAdapter '读写状态、记忆与 debug_logs'
+  focusos.orchestrator.store -> focusos.adapters.secretStore '读取/保存/清除 API Key'
+  focusos.orchestrator.confirmGateway -> focusos.adapters.storageAdapter '原子落库并静默 upsert_ai_memory'
+  focusos.orchestrator.timer -> focusos.adapters.storageAdapter '写计时检查点与结算 step_sessions'
+  focusos.orchestrator.timer -> focusos.adapters.desktopBridge '读取单调时钟毫秒数'
+  focusos.orchestrator.guardCtrl -> focusos.adapters.desktopBridge '启停前台监听与恢复工作窗口'
+  focusos.orchestrator.windowSync -> focusos.adapters.desktopBridge '控制微条/拉回卡/托盘显隐'
+
+  // Adapters -> Tauri Shell & External
+  focusos.adapters.httpAdapter -> deepseek 'HTTPS POST /chat/completions'
+  focusos.adapters.storageAdapter -> focusos.tauriShell.sqliteDb '桌面态 Tauri IPC 读写 SQLite'
+  focusos.adapters.secretStore -> focusos.tauriShell.credStore '桌面态读写系统凭据库'
+  focusos.adapters.desktopBridge -> focusos.tauriShell.windowTray '窗口与托盘命令'
+  focusos.adapters.desktopBridge -> focusos.tauriShell.foregroundWatch '启停轻采样与空闲监听'
+  focusos.adapters.desktopBridge -> focusos.tauriShell.monoClock '获取单调时钟'
+
+  // Tauri Shell -> Windows OS
+  focusos.tauriShell.foregroundWatch -> win32 '内存级前台窗口/进程采样与空闲检测'
+  focusos.tauriShell.windowTray -> win32 'Win32 窗口置顶/无焦点显示/系统通知'
+  focusos.tauriShell.credStore -> win32 'Windows Credential Manager'
+  focusos.tauriShell.monoClock -> win32 '系统单调时钟'
+
+  // Domain 支撑
+  focusos.orchestrator.timer -> focusos.domain.timeUtils '跨午夜切分与恢复判定'
+  focusos.orchestrator.confirmGateway -> focusos.domain.memoryPrivacy '落库前阻断敏感记忆'
+  focusos.orchestrator.store -> focusos.domain.entities '共享四层实体与状态类型'
+
+  // 离线评测套件
+  evals.cases -> focusos.workflows.w1Machine '构造 3 大模式与 Refine 测试请求'
+  evals.cases -> focusos.workflows.w2Machine '构造 W2 拆细与阶段展开测试请求'
+  evals.cases -> focusos.workflows.deepseekClient '实测 DeepSeek 返回与内循环重试'
+  evals.scorers -> focusos.workflows.frameValidator '复用 Schema 与硬护栏判定'
+}
+
+views {
+  // 视图 1：系统上下文全景
+  view index {
+    title '01 · 系统上下文全景'
+    description 'FocusOS 与用户、DeepSeek 模型、Windows 系统及离线评测套件的边界关系'
+    include
+      user,
+      focusos,
+      deepseek,
+      win32,
+      evals
+  }
+
+  // 视图 2：FocusOS 六层单向依赖架构
+  view layers of focusos {
+    title '02 · FocusOS 六层单向依赖架构'
+    description 'ui → orchestrator → workflows / adapters → domain，以及极薄 Rust 外壳；双击任意层可继续下钻'
+    include
+      user,
+      *,
+      deepseek,
+      win32
+  }
+
+  // 视图 3：Agent Harness 内核全貌
+  view harness of focusos.workflows {
+    title '03 · Agent Harness 内核全貌'
+    description 'W1/W2 状态机、三大模式特化 Skill、第一性原理与认知策略库、分层硬护栏与离线评测'
+    include
+      focusos.orchestrator.store,
+      focusos.orchestrator.confirmGateway,
+      *,
+      focusos.adapters.httpAdapter,
+      focusos.domain.memoryPrivacy,
+      evals.*
+  }
+
+  // 视图 4：执行编排与桌面护航层
+  view execution of focusos.orchestrator {
+    title '04 · 编排状态、计时账本与护航控制器'
+    description 'Zustand 总控、确认网关、正计时账本、6 态护航盾与三窗口同步'
+    include
+      focusos.ui.*,
+      *,
+      focusos.adapters.*,
+      focusos.tauriShell.foregroundWatch,
+      focusos.tauriShell.sqliteDb
+  }
+
+  // 视图 5：动态链路 —「眼前的事」双层 Loop
+  dynamic view flow_single_task {
+    title '05 · 动态链路：「眼前的事」双层 Loop'
+    description '首轮 5 类分流与单问/直出 → 硬护栏内循环纠偏 → 确认卡 Refine 外循环 → 原子落库与 coping 记忆回流'
+
+    user -> focusos.ui.mainWindow '1. 输入眼前任务（如“今晚用2小时学harness”）'
+    focusos.ui.mainWindow -> focusos.orchestrator.store '2. beginW1("single_task") 发起请求'
+    focusos.orchestrator.store -> focusos.workflows.w1Machine '3. 构造 RequestSpec（抽取明确时长预算）'
+    focusos.workflows.w1Machine -> focusos.workflows.promptAssembler '4. 装配 Prompt：第一性原理 + singleTask + 认知卡 + Top3 coping 记忆 + rubric'
+    focusos.orchestrator.store -> focusos.workflows.deepseekClient '5. 实时校验联网披露并调用 DeepSeek'
+    focusos.workflows.deepseekClient -> deepseek '6. 发送单次 JSON 请求'
+    focusos.workflows.deepseekClient -> focusos.workflows.frameValidator '7. 内循环硬护栏校验（违例时带错误自动重试 1 次）'
+    focusos.orchestrator.store -> focusos.ui.mainWindow '8. 返回 question（最多2问）或可编辑 action_card'
+    user -> focusos.ui.mainWindow '9. [外循环可选] 手改步骤并提调整意见 (refineDraft)'
+    focusos.ui.mainWindow -> focusos.workflows.w1Machine '10. refineDraftSpec 锁定同卡型，带手改快照重生成'
+    user -> focusos.ui.mainWindow '11. 确认保存 / 加入今日 / 立刻开始'
+    focusos.orchestrator.store -> focusos.orchestrator.confirmGateway '12. confirmDraft 校验 2–6 步 / 2–60 分边界'
+    focusos.orchestrator.confirmGateway -> focusos.adapters.storageAdapter '13. 原子事务落盘任务与步骤 + best-effort 静默写入 coping 记忆'
+  }
+
+  // 视图 6：动态链路 —「长期目标」两阶段确认
+  dynamic view flow_long_term_goal {
+    title '06 · 动态链路：「长期目标」两阶段确认与局部展开'
+    description 'WOOP 骨架定调（最多 3 问）→ 确认唯一主攻阶段 → 注入 goal 历史记忆细化 → 落库'
+
+    user -> focusos.ui.mainWindow '1. 输入长期目标与背景约束'
+    focusos.orchestrator.store -> focusos.workflows.w1Machine '2. beginW1("long_term_goal") 进入阶段 1（skeleton_card）'
+    focusos.workflows.w1Machine -> focusos.workflows.promptAssembler '3. 装配 longTermGoal(WOOP) + 第一性原理 + Top3 goal / Top2 coping 记忆'
+    focusos.workflows.deepseekClient -> focusos.workflows.frameValidator '4. 校验 2–5 个产出里程碑阶段与推荐主攻索引'
+    focusos.orchestrator.store -> focusos.ui.mainWindow '5. 展示可编辑骨架卡，用户选定唯一主攻阶段'
+    user -> focusos.ui.mainWindow '6. 确认骨架进入阶段 2 (refineW1)'
+    focusos.orchestrator.store -> focusos.workflows.w1Machine '7. 重置 questions=0 与 refineHistory，锁定 goal_detail_card（最多 1 问）'
+    focusos.workflows.deepseekClient -> focusos.workflows.frameValidator '8. 校验 2–5 个任务且仅首选任务展开 2–6 个具体步骤'
+    user -> focusos.ui.mainWindow '9. 确认落库（或后续在规划箱点 requestExpandStage / Task 局部展开）'
+    focusos.orchestrator.confirmGateway -> focusos.adapters.storageAdapter '10. 原子事务写入 Goal/Stages/Tasks/MicroSteps + 静默关联 goal_id 记忆'
+  }
+
+  // 视图 7：动态链路 —「理清思绪」卸压转入
+  dynamic view flow_brain_dump {
+    title '07 · 动态链路：「理清思绪」认知卸载与转入推进'
+    description '先用 empathy_line 卸压 + deferred 暂放担忧 → 挑出 1 件最小的事 → 静默记录 reflection 记忆 → 无污染切入单任务或长期目标'
+
+    user -> focusos.ui.mainWindow '1. 倾倒混乱待办与焦虑念头'
+    focusos.orchestrator.store -> focusos.workflows.w1Machine '2. beginW1("brain_dump") 允许 1 次澄清或直出 brain_dump_pick'
+    focusos.workflows.w1Machine -> focusos.workflows.promptAssembler '3. 装配 brainDump + zeigarnik/affect_labeling + Top3 reflection 记忆'
+    focusos.workflows.deepseekClient -> focusos.workflows.frameValidator '4. 过滤虚词并校验至少 1 条具体可动项（含可选 empathy_line / deferred）'
+    focusos.orchestrator.store -> focusos.ui.mainWindow '5. 展示共情卸压句、可点选小事列表与折叠的“今天先放一边”'
+    user -> focusos.ui.mainWindow '6. 点选 1 件此刻最想动的小事'
+    focusos.orchestrator.store -> focusos.adapters.storageAdapter '7. 静默保存本轮 reflection 记忆（仅在用户采纳点选时写入）'
+    focusos.orchestrator.store -> focusos.workflows.w1Machine '8. pickW1 切换至 single_task 或 long_term_goal（清空跨模式残留字段，保留对话脉络）'
+  }
+
+  // 视图 8：动态链路 — 执行护航与 W2 卡住再拆细
+  dynamic view flow_guard_w2 {
+    title '08 · 动态链路：执行护航 + W2 卡住再拆细闭环'
+    description '仅在步骤 running 且 Opt-in 时内存轻采样 → 冻结计时与拉回卡 → W2 换载体降阻拆细 → 账本不倒扣与记忆加权'
+
+    focusos.orchestrator.timer -> focusos.orchestrator.guardCtrl '1. 微步进入 running，同步启动前台轻采样与空闲监控'
+    focusos.orchestrator.guardCtrl -> focusos.tauriShell.foregroundWatch '2. 下发关键词/进程名单与宽限秒数（仅内存匹配，不落盘标题）'
+    focusos.tauriShell.foregroundWatch -> focusos.orchestrator.guardCtrl '3. 超宽限期触发分心事件 (Detection) 或无操作事件 (Idle)'
+    focusos.orchestrator.guardCtrl -> focusos.orchestrator.timer '4. 立即 freeze 冻结计时并推送 pullback-card 选择卡'
+    focusos.orchestrator.windowSync -> focusos.ui.pullbackCard '5. 无焦点弹出拉回卡（回去继续 / 卡住了 / 歇5分钟 / 本次放行）'
+    user -> focusos.ui.pullbackCard '6. 选择“卡住了”（二次及以上须选/填卡住原因）'
+    focusos.orchestrator.store -> focusos.workflows.w2Machine '7. requestW2 携带任务背景、卡因与 goal/coping 记忆'
+    focusos.workflows.deepseekClient -> focusos.workflows.frameValidator '8. 强制校验 split_card：2–3 步、每步 2–5 分钟、换载体降阻'
+    user -> focusos.ui.pullbackCard '9. 确认替换微步（confirmDraft → timer.split）'
+    focusos.orchestrator.timer -> focusos.adapters.storageAdapter '10. 结算已投入账本（绝不丢失或倒扣）+ 写入带 split_group_id 的新微步并继续计时'
+    focusos.orchestrator.confirmGateway -> focusos.adapters.storageAdapter '11. 静默记入破局记忆（关联 source_split_group_id；步骤完成时自动 use_count + 1）'
+  }
+}
