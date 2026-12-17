@@ -43,7 +43,7 @@ it('骨架索引、背景、首选任务唯一性及嵌套微步硬质检', () =
   ]
   const card = { type: 'goal_detail_card', tasks: [{ title: '初稿', steps }, { title: '修订' }] }
   expect(validateFrame(card, 'ultra_light').type).toBe('goal_detail_card')
-  expect(() => validateFrame(card)).toThrow(/分钟/)
+  expect(validateFrame(card).type).toBe('goal_detail_card')
   for (const invalid of [
     { ...skeleton, recommended_stage_index: 2 },
     { ...skeleton, background_summary: '字'.repeat(301) },

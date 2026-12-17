@@ -17,7 +17,8 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     { title: '写下标题', est_minutes: 5 },
   ]
   const action = { type: 'action_card', title: '修订', steps }
-  const detail = { type: 'goal_detail_card', tasks: [{ title: '初稿', steps }, { title: '修订' }] }
+  const memory_note = { scope: 'goal', topic: '初稿', difficulty: '怕写坏', effective_strategy: '先贴材料' }
+  const detail = { type: 'goal_detail_card', memory_note, tasks: [{ title: '初稿', steps }, { title: '修订' }] }
   const frames = [
     {
       type: 'skeleton_card',
@@ -26,6 +27,7 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
       stages: [{ title: '材料' }, { title: '写作' }],
       recommended_stage_index: 0,
     },
+    detail,
     detail,
     detail,
     action,
@@ -56,11 +58,26 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     expect(data().goals.map((g) => g.title)).toEqual(['新标题'])
     const goal = data().goals[0],
       [other, main] = data().stages
+    expect(draft.committedGoalId).toBe(goal.id)
+    expect(data().ai_memories).toMatchObject([{ goal_id: goal.id, use_count: 1 }])
     expect([other.status, main.status]).toEqual(['unexpanded', 'active'])
     expect(data().tasks.map((t) => t.is_today_focus)).toEqual([true, false])
     await w.expand(goal.id, other.id)
     expect(data().tasks.length).toBe(2)
+    const expansion = state().draft!
+    const target = state().target
+    post.mockRejectedValueOnce(new Error('离线'))
+    await w.refineDraft(expansion.card, '先换一步')
+    expect(state().draft?.id).toBe(expansion.id)
+    expect(state().draft?.card).toEqual(expansion.card)
+    expect(state().previousFlow).toBeNull()
+    expect(state().target).toBe(target)
+    await w.refineDraft(expansion.card, '先换一步')
+    expect(state().flow).toBeNull()
+    expect(state().target).toEqual({ goal_id: goal.id, stage_id: other.id })
+    expect(state().draft?.id).not.toBe(expansion.id)
     await w.confirm(state().draft!, 'later')
+    expect(data().ai_memories).toMatchObject([{ goal_id: goal.id, use_count: 2 }])
     expect(data().tasks.length).toBe(4)
     const pending = data().tasks[1]
     await w.expand(goal.id, main.id, pending.id)
@@ -70,6 +87,9 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     await w.split(data().active_timer_state!.micro_step_id)
     await w.confirm(state().draft!)
     const first = data().active_timer_state!.micro_step_id
+    const group = data().micro_steps.find((s) => s.id === first)!.split_group_id
+    expect(data().ai_memories.find((m) => m.source_split_group_id === group))
+      .toMatchObject({ goal_id: goal.id, scope: 'goal' })
     await w.split(first)
     await w.split(first, reasons[0] + ' 仅供本次')
     expect(data().execution_preferences.resistance).toEqual({ 普通卡住: 2, [reasons[0]]: 1 })

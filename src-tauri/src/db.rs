@@ -107,7 +107,15 @@ pub fn init(c: Connection) -> Result<Db> {
     INSERT OR IGNORE INTO settings(id) VALUES(1);
     CREATE TABLE IF NOT EXISTS execution_preferences(id INTEGER PRIMARY KEY CHECK(id=1), step_mode TEXT DEFAULT 'standard', resistance TEXT DEFAULT '{}', habits TEXT DEFAULT '[]');
     INSERT OR IGNORE INTO execution_preferences(id) VALUES(1);
-    CREATE TABLE IF NOT EXISTS debug_logs(id TEXT PRIMARY KEY, created_at INTEGER, workflow TEXT, attempt INTEGER, result TEXT, local_ms INTEGER, api_ms INTEGER);")?;
+    CREATE TABLE IF NOT EXISTS ai_memories(id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('goal','reflection','coping')), goal_id TEXT, source_split_group_id TEXT, topic TEXT NOT NULL CHECK(length(topic) BETWEEN 1 AND 40), difficulty TEXT NOT NULL CHECK(length(difficulty)<=80), effective_strategy TEXT NOT NULL CHECK(length(effective_strategy)<=100), cognitive_tag TEXT, use_count INTEGER NOT NULL DEFAULT 1 CHECK(use_count>=1), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, CHECK((scope='goal')=(goal_id IS NOT NULL)));
+    CREATE TABLE IF NOT EXISTS debug_logs(id TEXT PRIMARY KEY, created_at INTEGER, workflow TEXT, attempt INTEGER, result TEXT, local_ms INTEGER, api_ms INTEGER, trace TEXT);")?;
+    if !c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('debug_logs') WHERE name='trace')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        c.execute_batch("ALTER TABLE debug_logs ADD COLUMN trace TEXT")?;
+    }
     if !c.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('micro_steps') WHERE name='split_group_id')",
         [],
@@ -209,6 +217,7 @@ fn load(c: &Connection) -> Result<Value> {
         "active_timer_state":rows(c,"SELECT * FROM active_timer_state")?.pop(),
         "settings":rows(c,"SELECT api_key,theme,disclosure_accepted,guard_enabled_default,guard_grace_sec,idle_pause_min,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
         "execution_preferences":rows(c,"SELECT step_mode,resistance,habits FROM execution_preferences")?.pop(),
+        "ai_memories":rows(c,"SELECT * FROM ai_memories ORDER BY use_count DESC, updated_at DESC")?,
         "debug_logs":rows(c,"SELECT * FROM debug_logs ORDER BY rowid DESC LIMIT 50")?
     }))
 }
@@ -317,10 +326,10 @@ pub fn db_quick_start(db: State<Db>, payload: QuickStart) -> Result<(), String> 
     db.write(|c| quick_start(c, payload))
 }
 fn w1(c: &Connection, p: Plan) -> Result<()> {
-    require((2..=5).contains(&p.steps.len()) && !p.title.trim().is_empty())?;
+    require((2..=6).contains(&p.steps.len()) && !p.title.trim().is_empty())?;
     c.execute("INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,?,'active',?)",params![p.id,p.title,p.background_summary,p.is_today_focus])?;
     for (i, s) in p.steps.iter().enumerate() {
-        require((3..=15).contains(&s.est_minutes))?;
+        require((2..=60).contains(&s.est_minutes))?;
         insert_step(c, &p.id, s, i as i64, 0, None)?;
     }
     Ok(())
@@ -426,6 +435,10 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    UpsertAiMemory { payload: Value },
+    DeleteAiMemory { payload: Value },
+    ClearAiMemories { payload: Value },
+    BoostAiMemoryBySplitGroup { payload: Value },
     CommitW1LongTermGoal { payload: GoalPlan },
     CommitExpandStage { payload: StagePlan },
     CommitExpandTask { payload: Plan },
@@ -502,7 +515,7 @@ fn db_commit_expand_stage(c: &Connection, p: StagePlan) -> Result<()> {
     Ok(())
 }
 fn db_commit_expand_task(c: &Connection, p: Plan) -> Result<()> {
-    require(!p.title.trim().is_empty() && (2..=5).contains(&p.steps.len()))?;
+    require(!p.title.trim().is_empty() && (2..=6).contains(&p.steps.len()))?;
     require(
         c.execute(
             "UPDATE tasks SET title=?,background_summary=?,is_today_focus=?,status='active'
@@ -513,7 +526,7 @@ fn db_commit_expand_task(c: &Connection, p: Plan) -> Result<()> {
         )? == 1,
     )?;
     for (i, s) in p.steps.iter().enumerate() {
-        require((3..=15).contains(&s.est_minutes))?;
+        require((2..=60).contains(&s.est_minutes))?;
         insert_step(c, &p.id, s, i as i64, 0, None)?;
     }
     Ok(())
@@ -556,8 +569,63 @@ fn delete_parent(c: &Connection, parent: &str, id: &str) -> Result<()> {
     c.execute(&format!("UPDATE micro_steps SET is_deleted=1 WHERE task_id IN (SELECT id FROM tasks WHERE {key}=?)"),[id])?;
     require(!c.query_row("SELECT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.is_deleted)",[],|r|r.get::<_,bool>(0))?)
 }
+fn trim_memories(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "DELETE FROM ai_memories WHERE id NOT IN
+        (SELECT id FROM ai_memories ORDER BY use_count DESC, updated_at DESC LIMIT 50)",
+    )
+}
+fn upsert_memory(c: &Connection, mut p: Value) -> Result<()> {
+    let normalize = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    let topic = normalize(p["topic"].as_str().unwrap_or_default());
+    require(!topic.is_empty())?;
+    let entries = rows(c, "SELECT * FROM ai_memories")?;
+    let old = entries.iter().find(|m| m["id"] == p["id"]).or_else(|| {
+        entries.iter().find(|m| {
+            m["scope"] == p["scope"]
+                && m["goal_id"] == p["goal_id"]
+                && normalize(m["topic"].as_str().unwrap_or_default()) == topic
+                && (m["source_split_group_id"].is_null()
+                    || p["source_split_group_id"].is_null()
+                    || m["source_split_group_id"] == p["source_split_group_id"])
+        })
+    });
+    if let Some(m) = old {
+        let increment = i64::from(m["id"] != p["id"]);
+        p["id"] = m["id"].clone();
+        p["created_at"] = m["created_at"].clone();
+        let count = m["use_count"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+        p["use_count"] = json!(count + increment);
+        if p["source_split_group_id"].is_null() {
+            p["source_split_group_id"] = m["source_split_group_id"].clone();
+        }
+    }
+    c.execute("INSERT OR REPLACE INTO ai_memories(id,scope,goal_id,source_split_group_id,topic,difficulty,effective_strategy,cognitive_tag,use_count,created_at,updated_at)
+        VALUES(?1->>'id',?1->>'scope',?1->>'goal_id',?1->>'source_split_group_id',?1->>'topic',?1->>'difficulty',?1->>'effective_strategy',?1->>'cognitive_tag',?1->>'use_count',?1->>'created_at',?1->>'updated_at')", [p.to_string()])?;
+    trim_memories(c)
+}
 fn change(c: &Connection, p: Change) -> Result<()> {
     let n = match p {
+        Change::UpsertAiMemory { payload } => return upsert_memory(c, payload),
+        Change::DeleteAiMemory { payload } => {
+            c.execute(
+                "DELETE FROM ai_memories WHERE id=?",
+                [payload["id"].as_str()],
+            )?;
+            return Ok(());
+        }
+        Change::ClearAiMemories { payload } => {
+            c.execute(
+                "DELETE FROM ai_memories WHERE ?1 IS NULL OR scope=?1",
+                [payload["scope"].as_str()],
+            )?;
+            return Ok(());
+        }
+        Change::BoostAiMemoryBySplitGroup { payload } => {
+            c.execute("UPDATE ai_memories SET use_count=use_count+1, updated_at=? WHERE source_split_group_id=?",
+                params![payload["at"].as_i64(),payload["split_group_id"].as_str()])?;
+            return Ok(());
+        }
         Change::CommitW1LongTermGoal { payload } => return db_commit_w1_long_term_goal(c, payload),
         Change::CommitExpandStage { payload } => return db_commit_expand_stage(c, payload),
         Change::CommitExpandTask { payload } => return db_commit_expand_task(c, payload),
@@ -636,7 +704,7 @@ fn change(c: &Connection, p: Change) -> Result<()> {
     require(n == 1)
 }
 fn clear(c: &Connection) -> Result<()> {
-    c.execute_batch("DELETE FROM active_timer_state;DELETE FROM step_sessions;DELETE FROM schedule_blocks;DELETE FROM micro_steps;DELETE FROM tasks;DELETE FROM stages;DELETE FROM goals;")
+    c.execute_batch("DELETE FROM active_timer_state;DELETE FROM step_sessions;DELETE FROM schedule_blocks;DELETE FROM micro_steps;DELETE FROM tasks;DELETE FROM stages;DELETE FROM goals;DELETE FROM ai_memories WHERE scope='goal';")
 }
 #[tauri::command]
 pub fn db_commit_w1_single_task(db: State<Db>, payload: Plan) -> Result<(), String> {
@@ -710,9 +778,19 @@ fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
 }
 fn import_data(c: &Connection, p: &Value) -> Result<()> {
     clear(c)?;
+    c.execute("DELETE FROM ai_memories", [])?;
     insert_entities(c, p)?;
+    if let Some(memories) = p.get("ai_memories") {
+        require(memories.is_array())?;
+        c.execute("INSERT INTO ai_memories(id,scope,goal_id,source_split_group_id,topic,difficulty,effective_strategy,cognitive_tag,use_count,created_at,updated_at)
+            SELECT value->>'id',value->>'scope',value->>'goal_id',value->>'source_split_group_id',value->>'topic',value->>'difficulty',value->>'effective_strategy',value->>'cognitive_tag',value->>'use_count',value->>'created_at',value->>'updated_at'
+            FROM json_each(?) WHERE value->>'scope' != 'goal' OR value->>'goal_id' IN (SELECT id FROM goals)", [memories.to_string()])?;
+        trim_memories(c)?;
+    }
     let mut settings = p["settings"].clone();
-    let fields = settings.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)?;
+    let fields = settings
+        .as_object_mut()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
     fields.entry("theme").or_insert(json!("light"));
     fields.entry("idle_pause_min").or_insert(json!(0));
     save_settings(c, &settings)?;
@@ -733,10 +811,12 @@ pub struct DebugLog {
     result: String,
     local_ms: i64,
     api_ms: i64,
+    #[serde(default)]
+    trace: Option<String>,
 }
 fn append_log(c: &Connection, log: DebugLog) -> Result<()> {
     c.execute(
-        "INSERT INTO debug_logs VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO debug_logs(id,created_at,workflow,attempt,result,local_ms,api_ms,trace) VALUES(?,?,?,?,?,?,?,?)",
         params![
             log.id,
             log.created_at,
@@ -744,7 +824,8 @@ fn append_log(c: &Connection, log: DebugLog) -> Result<()> {
             log.attempt,
             log.result,
             log.local_ms,
-            log.api_ms
+            log.api_ms,
+            log.trace
         ],
     )?;
     c.execute(

@@ -39,6 +39,32 @@ function setup(wall = start) {
     },
   }
 }
+it('记忆失败不回滚已确认计划，手调允许六步和2–60分钟，元信息不进入业务实体', async () => {
+  const { db, timer, draft } = setup()
+  if (draft.card.type !== 'action_card') throw Error()
+  draft.mode = 'ultra_light'
+  draft.card.steps = [2, 60, 2, 3, 4, 5].map((est_minutes) => ({ title: '试跑', est_minutes }))
+  draft.card.meta = { fp_lens: { essence: '不会落入任务' } }
+  draft.card.memory_note = { scope: 'coping', topic: '报告', difficulty: '启动', effective_strategy: '试跑' }
+  const write = db.write.bind(db)
+  let attempts = 0
+  db.write = async (...args) => {
+    if (args[0] === 'upsert_ai_memory') {
+      attempts++
+      expect(draft.committed).toBe(true)
+      throw Error('记忆不可用')
+    }
+    await write(...args)
+  }
+  const first = await confirmDraft(db, timer(), draft)
+  await confirmDraft(db, timer(), draft)
+  const data = await db.load()
+  expect(first).toBe(data.micro_steps[0].id)
+  expect(attempts).toBe(1)
+  expect(data.micro_steps).toHaveLength(6)
+  expect(data.tasks).toHaveLength(1)
+  expect(JSON.stringify(data)).not.toMatch(/memory_note|fp_lens|不会落入任务/)
+})
 it('本地午夜切分、恢复窗口以最后检查点为准', () => {
   const parts = splitSessionAcrossMidnight('s', start, 26)
   expect(parts.map((s) => [s.local_date, s.duration_sec])).toEqual([

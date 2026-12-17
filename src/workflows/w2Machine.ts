@@ -1,6 +1,6 @@
-import type { ExecutionPreferences, Goal, Stage, MicroStep, Task } from '../domain/entities'
+import type { AiMemoryEntry, ExecutionPreferences, Goal, Stage, MicroStep, Task } from '../domain/entities'
 import type { RequestSpec } from './schemas'
-import { memory, w1Prompt, w2Prompt } from './prompts'
+import { assemble } from './prompts'
 export const reasons = [
   '缺前置资料或工具',
   '不清楚做到什么标准才算完',
@@ -13,13 +13,14 @@ export function requestW2(
   reason = '',
   prefs?: ExecutionPreferences,
   goal?: Goal,
+  memories?: AiMemoryEntry[],
 ): RequestSpec | null {
   if (step.stuck_count >= 1 && !reason.trim()) return null
   return {
     workflow: 'W2',
     allowed: ['split_card'],
     mode: 'standard',
-    prompt: w2Prompt + memory(prefs),
+    ...assemble('split_card', false, prefs?.step_mode ?? 'standard', prefs, memories, goal?.id),
     context: JSON.stringify({
       goal: goal?.background_summary,
       task: task.title,
@@ -35,12 +36,13 @@ export function requestExpandStage(
   stage: Stage,
   existingStages: Stage[],
   prefs: ExecutionPreferences,
+  memories?: AiMemoryEntry[],
 ): RequestSpec {
   return {
     workflow: 'W2',
     allowed: ['goal_detail_card'],
     mode: prefs.step_mode,
-    prompt: w1Prompt('goal_detail_card', false, prefs.step_mode, prefs),
+    ...assemble('goal_detail_card', false, prefs.step_mode, prefs, memories, goal.id),
     context: JSON.stringify({
       goal: goal.title,
       background: goal.background_summary,
@@ -56,12 +58,13 @@ export function requestExpandTask(
   stage: Stage | undefined,
   task: Task,
   prefs: ExecutionPreferences,
+  memories?: AiMemoryEntry[],
 ): RequestSpec {
   return {
     workflow: 'W2',
     allowed: ['action_card'],
     mode: prefs.step_mode,
-    prompt: w1Prompt('action_card', false, prefs.step_mode, prefs),
+    ...assemble('action_card', false, prefs.step_mode, prefs, memories, goal.id),
     context: JSON.stringify({
       goal: goal.title,
       background: goal.background_summary,

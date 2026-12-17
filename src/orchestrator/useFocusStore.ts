@@ -1,6 +1,7 @@
 import { create } from 'zustand'
+import { hasMemoryCredential } from '../domain/memoryPrivacy'
 import type { DesktopBridge } from '../adapters/desktopBridge'
-import type { ExecutionPreferences, GuardSettings } from '../domain/entities'
+import type { AiMemoryEntry, MemoryScope, ExecutionPreferences, GuardSettings } from '../domain/entities'
 import {
   DistractionGuardController,
   type CardIntent,
@@ -33,6 +34,9 @@ import {
   beginW1,
   pickW1,
   refineW1,
+  refineDraftSpec,
+  switchFlow,
+  withMeta,
   requestExpandStage,
   requestExpandTask,
   type Skeleton,
@@ -43,7 +47,7 @@ import {
   type Frame,
   type RequestSpec,
 } from '../workflows'
-import { confirmDraft, type Draft, type Exit } from './confirmGateways'
+import { confirmDraft, remember, type Draft, type Exit } from './confirmGateways'
 import { TimerService } from './timerService'
 
 interface FocusState {
@@ -151,6 +155,9 @@ const initial = {
   reason: '',
   frame: null as Frame | null,
   draft: null as Draft | null,
+  refining: false,
+  previousDraft: null as Draft | null,
+  previousFlow: null as W1 | null,
   target: undefined as Draft['target'],
 }
 
@@ -173,6 +180,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     if (session === windowSession && !changed) set({ windowMaximized })
   }
   let serial = Promise.resolve()
+  let mainAbort: AbortController | null = null
+  let cardRequest: { view: CardState; controller: AbortController } | null = null
   let generation = 0,
     revoked = false
   function enqueue(action: () => Promise<void>) {
@@ -196,6 +205,10 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     }, 6000)
   }
   async function publish(force = false) {
+    if (cardRequest && guard.card !== cardRequest.view) {
+      cardRequest.controller.abort()
+      cardRequest = null
+    }
     const { theme } = get().data.settings
     const id = timer.current?.micro_step_id
     const step = get().data.micro_steps.find((s) => s.id === id)
@@ -235,10 +248,23 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       }
     })
   }
-  function cancel() {
+  function stopMain() {
     generation++
+    mainAbort?.abort()
+    mainAbort = null
+  }
+  function cancelRefine() {
+    if (!get().refining) return
+    stopMain()
+    set({ refining: false, loading: false })
+  }
+  function cancel() {
+    stopMain()
     set({
       loading: false,
+      refining: false,
+      previousDraft: null,
+      previousFlow: null,
       flow: null,
       source: '',
       reason: '',
@@ -248,29 +274,117 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       error: '',
     })
   }
-  async function ask(spec: RequestSpec, flow: W1 | null, source = '', target?: Draft['target']) {
+  async function ask(
+    spec: RequestSpec,
+    flow: W1 | null,
+    {
+      source = '',
+      target,
+      revision,
+      reason,
+    }: {
+      source?: string
+      target?: Draft['target']
+      revision?: { snapshot: Draft; feedback: string }
+      reason?: string
+    } = {},
+  ) {
     if (get().loading) return
     const token = ++generation
-    set({ loading: true, error: '', source, target })
+    const controller = new AbortController()
+    mainAbort = controller
+    const previousFlow = revision ? structuredClone(flow) : null
+    set({
+      loading: true,
+      refining: !!revision,
+      error: '',
+      source,
+      target,
+      ...(revision ? { draft: revision.snapshot } : { previousDraft: null, previousFlow: null }),
+    })
     try {
       const key = await secrets.get()
       if (token !== generation) return
-      const frame = await client.run(spec, key ?? '', () => token === generation)
+      const frame = await client.run(spec, key ?? '', controller.signal)
       if (token !== generation) return
+      if (flow) {
+        flow = withMeta({ ...flow, explicitBudgetMin: spec.explicitBudgetMin }, frame)
+        if (revision) flow.refineHistory = [...flow.refineHistory, revision.feedback].slice(-3)
+      }
       const draft =
         'steps' in frame || frame.type === 'goal_detail_card'
-          ? { card: frame, source, mode: spec.mode, skeleton: flow?.skeleton, target }
+          ? {
+              id: crypto.randomUUID(),
+              card: frame,
+              source,
+              reason,
+              mode: spec.mode,
+              skeleton: flow?.skeleton,
+              target,
+            }
           : null
-      set({ frame, draft, flow })
+      set({ frame, draft, flow, previousDraft: revision?.snapshot ?? null, previousFlow })
     } catch (error) {
-      if (token === generation) set({ error: String(error), target: undefined })
+      if (token === generation) set({ error: String(error) })
     } finally {
-      if (token === generation) set({ loading: false })
+      if (token === generation) {
+        mainAbort = null
+        set({ loading: false, refining: false })
+      }
     }
+  }
+  async function refineDraft(editedCard: Draft['card'], feedback: string) {
+    const { draft, target, data, flow, loading } = get()
+    if (
+      !draft ||
+      draft.pending ||
+      loading ||
+      !feedback.trim() ||
+      editedCard.type === 'split_card' ||
+      editedCard.type !== draft.card.type ||
+      (!flow && !target)
+    )
+      return
+    const context = flow
+      ? { flow }
+      : {
+          flow: null,
+          goal: data.goals.find((g) => g.id === target!.goal_id)!,
+          stage: data.stages.find((s) => s.id === target!.stage_id),
+          task: data.tasks.find((t) => t.id === target!.task_id),
+        }
+    const snapshot = { ...draft, card: structuredClone(editedCard) }
+    const spec = refineDraftSpec(
+      context,
+      editedCard,
+      feedback,
+      { ...prefs(), step_mode: draft.mode },
+      data.ai_memories,
+    )
+    await ask(spec, flow, { target, revision: { snapshot, feedback } })
+  }
+  function undoRefine() {
+    const { previousDraft, previousFlow, loading } = get()
+    if (!previousDraft || loading) return
+    set({
+      draft: { ...previousDraft, id: crypto.randomUUID() },
+      frame: previousDraft.card,
+      flow: previousFlow,
+      previousFlow: null,
+      previousDraft: null,
+      error: '',
+    })
+  }
+  async function boost(id: string) {
+    const group = get().data.micro_steps.find((s) => s.id === id)?.split_group_id
+    if (group)
+      await db
+        .write('boost_ai_memory_by_split_group', { split_group_id: group, at: Date.now() })
+        .catch(() => {})
   }
   const prefs = () => get().data.execution_preferences
   function advance(flow: W1, skip = false) {
-    return ask(requestW1(flow, skip, prefs()), flow)
+    return ask(requestW1(flow, skip, prefs(), get().data.ai_memories), flow)
   }
   async function savePreferences(next: ExecutionPreferences) {
     if (
@@ -296,22 +410,28 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       reason,
       prefs(),
       data.goals.find((g) => g.id === task.goal_id),
+      data.ai_memories,
     )
   }
   async function askCard(view: CardState, reason = '') {
     if (view.loading || view.draft) return
     const spec = splitSpec(view.id, reason)
     if (!spec) return
+    cardRequest?.controller.abort()
+    const controller = new AbortController()
+    cardRequest = { view, controller }
     view.loading = true
     view.error = ''
     try {
       const key = await secrets.get()
-      if (guard.card !== view) return
-      const frame = await client.run(spec, key ?? '', () => guard.card === view)
-      if (frame.type === 'split_card') view.draft = { source: view.id, mode: spec.mode, card: frame }
+      if (guard.card !== view || controller.signal.aborted) return
+      const frame = await client.run(spec, key ?? '', controller.signal)
+      if (guard.card === view && frame.type === 'split_card')
+        view.draft = { id: crypto.randomUUID(), source: view.id, reason, mode: spec.mode, card: frame }
     } catch (e) {
-      view.error = String(e)
+      if (!controller.signal.aborted && guard.card === view) view.error = String(e)
     } finally {
+      if (cardRequest?.controller === controller) cardRequest = null
       view.loading = false
       if (guard.card === view) void enqueue(() => publish())
     }
@@ -323,7 +443,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       try {
         if (p.action === 'confirm') {
           if (!view.draft || p.card?.type !== 'split_card') return
-          view.draft.card = p.card
+          view.draft.card = { ...p.card, memory_note: view.draft.card.memory_note }
           const id = await confirmDraft(db, timer, view.draft, 'start', true)
           if (!id) return
           if (get().source === view.id) cancel()
@@ -340,6 +460,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           }
           if (p.action === 'ask') void askCard(view, p.reason)
         } else {
+          if (p.action === 'cancel') cardRequest?.controller.abort()
           const notice = await guard.choose(get().data, p.action)
           if (notice) showNotice(view.id, notice)
           if (p.action === 'stuck' && view.mode === 'choice' && guard.card?.mode === 'split') {
@@ -383,6 +504,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           } else if (p.action === 'pause' || p.action === 'complete') {
             if (get().source === p.id) cancel()
             await timer.pause(p.action === 'complete')
+            if (p.action === 'complete') await boost(p.id)
             set({ selected: p.action === 'pause' ? p.id : '' })
           }
         }),
@@ -391,6 +513,19 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   return {
     ...initial,
     configure,
+    refineDraft,
+    cancelRefine,
+    undoRefine,
+    async upsertMemory(entry: AiMemoryEntry) {
+      if (hasMemoryCredential(entry)) {
+        const error = 'AI 记忆不能包含密钥、密码等敏感凭据'
+        set({ error })
+        throw new Error(error)
+      }
+      return mutate(() => db.write('upsert_ai_memory', { ...entry, updated_at: Date.now() }), true)
+    },
+    deleteMemory: (id: string) => mutate(() => db.write('delete_ai_memory', { id }), true),
+    clearMemories: (scope?: MemoryScope) => mutate(() => db.write('clear_ai_memories', { scope }), true),
     savePreferences: (patch: Partial<ExecutionPreferences>) =>
       mutate(() => savePreferences({ ...prefs(), ...patch }), true),
     clearPreferences: () => mutate(() => savePreferences(emptyData().execution_preferences), true),
@@ -529,6 +664,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       mutate(async () => {
         if (timer.current?.micro_step_id === id) await timer.pause(true)
         else await db.write('change', { kind: 'complete', id, at: Date.now() })
+        await boost(id)
         set({ selected: '' })
       }),
     change: (p: Change) =>
@@ -552,6 +688,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           if (inside(get().selected)) set({ selected: '' })
         }
         await db.write('change', p)
+        if (p.kind === 'complete') await boost(p.id)
       }),
     add: (id: string, title: string) =>
       mutate(() =>
@@ -597,23 +734,28 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       const { flow, frame } = get()
       if (!flow || frame?.type !== 'question') return
       const next = answerW1(flow, frame.question, answer)
-      return advance({ ...next, mode, questions: 0, skeleton: undefined })
+      return advance(switchFlow(next, mode))
     },
-    pick: (item: string, mode: 'single_task' | 'long_term_goal') => advance(pickW1(get().flow!, item, mode)),
+    pick: async (item: string, mode: 'single_task' | 'long_term_goal') => {
+      const { flow, frame, loading } = get()
+      if (!flow || loading || frame?.type !== 'brain_dump_pick') return
+      const note = frame.memory_note
+      if (note)
+        void enqueue(async () => {
+          await remember(db, { ...note, scope: 'reflection' }).catch(() => {})
+          await refresh()
+        })
+      await advance(pickW1(flow, item, mode))
+    },
     expand: (goal_id: string, stage_id: string, task_id?: string) => {
       const { data, loading, frame, source } = get()
       if (loading || frame || source) return set({ error: '请先完成或取消当前草案' })
       const goal = data.goals.find((g) => g.id === goal_id)!
       const stage = data.stages.find((s) => s.id === stage_id)
       const spec = task_id
-        ? requestExpandTask(
-            goal,
-            stage,
-            data.tasks.find((t) => t.id === task_id)!,
-            prefs(),
-          )
-        : requestExpandStage(goal, stage!, data.stages, prefs())
-      return ask(spec, null, '', { goal_id, stage_id, task_id })
+        ? requestExpandTask(goal, stage, data.tasks.find((t) => t.id === task_id)!, prefs(), data.ai_memories)
+        : requestExpandStage(goal, stage!, data.stages, prefs(), data.ai_memories)
+      return ask(spec, null, { target: { goal_id, stage_id, task_id } })
     },
     chooseReason: (reason: string) =>
       enqueue(async () => {
@@ -633,22 +775,31 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           set({ reason: choice })
         } else if (!reason && source !== id) await count('普通卡住')
         const spec = splitSpec(id, reason)
-        if (spec) request = ask(spec, null, id)
+        if (spec) request = ask(spec, null, { source: id, reason })
         else set({ source: id, error: '' })
       })
       await request
     },
-    confirm: (draft: Draft, exit?: Exit) =>
-      mutate(async () => {
+    confirm: (draft: Draft, exit?: Exit, editedCard?: Draft['card']) => {
+      if (get().draft !== draft) return Promise.resolve()
+      stopMain()
+      set({ loading: false, refining: false })
+      return mutate(async () => {
         if (get().draft !== draft) return
+        if (editedCard && editedCard.type === draft.card.type)
+          draft.card = { ...editedCard, memory_note: draft.card.memory_note }
         try {
           const id = await confirmDraft(db, timer, draft, exit)
           if (id)
-            set({ ...locationFor(exit === 'later' ? '目标清单' : '今日焦点'), selected: exit === 'later' ? '' : id })
+            set({
+              ...locationFor(exit === 'later' ? '目标清单' : '今日焦点'),
+              selected: exit === 'later' ? '' : id,
+            })
         } finally {
           if (draft.committed) cancel()
         }
-      }),
+      })
+    },
   }
 }
 

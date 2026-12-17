@@ -1,7 +1,7 @@
 import { fetch as desktopFetch } from '@tauri-apps/plugin-http'
 
 export interface HttpAdapter {
-  post(key: string, body: unknown): Promise<unknown>
+  post(key: string, body: unknown, signal?: AbortSignal): Promise<unknown>
 }
 function request(key: string, body: unknown) {
   return {
@@ -15,17 +15,20 @@ async function decode(response: Response) {
   return response.json()
 }
 export class TauriHttpAdapter implements HttpAdapter {
-  post(key: string, body: unknown) {
+  post(key: string, body: unknown, signal?: AbortSignal) {
     return desktopFetch('https://api.deepseek.com/v1/chat/completions', {
       ...request(key, body),
+      signal,
       maxRedirections: 0,
     }).then(decode)
   }
 }
 export class ViteProxyHttpAdapter implements HttpAdapter {
-  post(key: string, body: unknown) {
-    return fetch('/api/deepseek/v1/chat/completions', { ...request(key, body), redirect: 'error' }).then(
-      decode,
-    )
+  post(key: string, body: unknown, signal?: AbortSignal) {
+    return fetch('/api/deepseek/v1/chat/completions', {
+      ...request(key, body),
+      signal,
+      redirect: 'error',
+    }).then(decode)
   }
 }

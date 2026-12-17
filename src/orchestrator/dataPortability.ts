@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { hasMemoryCredential } from '../domain/memoryPrivacy'
 import type { Backup, DataState } from '../domain/entities'
 import { splitSessionAcrossMidnight } from '../domain/time'
 
@@ -8,6 +9,23 @@ const id = z.string().min(1),
   flag = z.boolean()
 const date = z.iso.date()
 const schema = z.object({
+  ai_memories: z
+    .array(
+      z.object({
+        id,
+        scope: z.enum(['goal', 'reflection', 'coping']),
+        goal_id: id.nullable(),
+        source_split_group_id: id.nullable(),
+        topic: title.max(40),
+        difficulty: z.string().max(80),
+        effective_strategy: z.string().max(100),
+        cognitive_tag: z.string().max(40).nullable(),
+        use_count: count.positive(),
+        created_at: count,
+        updated_at: count,
+      }),
+    )
+    .default([]),
   goals: z.array(
     z.object({
       is_deleted: flag.default(false),
@@ -85,8 +103,20 @@ const schema = z.object({
 })
 function normalize(value: unknown): Backup {
   const d = schema.parse(value)
-  const groups = [d.goals, d.stages, d.tasks, d.micro_steps, d.schedule_blocks, d.step_sessions]
+  d.ai_memories = d.ai_memories.filter((m) => !hasMemoryCredential(m))
+  const groups = [
+    d.goals,
+    d.stages,
+    d.tasks,
+    d.micro_steps,
+    d.schedule_blocks,
+    d.step_sessions,
+    d.ai_memories,
+  ]
   const [goals, , tasks, steps] = groups.map((rows) => new Set(rows.map((r) => r.id)))
+  d.ai_memories = d.ai_memories.filter((m) =>
+    m.scope === 'goal' ? m.goal_id && goals.has(m.goal_id) : m.goal_id === null,
+  )
   const stages = new Map(d.stages.map((s) => [s.id, s.goal_id]))
   if (
     groups.some((rows) => new Set(rows.map((r) => r.id)).size !== rows.length) ||

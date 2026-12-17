@@ -1,13 +1,58 @@
-import { frameSchema, type Frame, type Mode } from './schemas'
+import { frameSchema, PLAN_STEP_LIMITS, type Frame, type Mode, type RequestSpec } from './schemas'
 
-export const verbs =
-  '打开 新建 写下 写出 写入 填写 列出 列下 复制 粘贴 拖入 导入 下载 保存 点击 输入 标记 圈出 截图 拍照 找出 找到 搜索 搜出 创建 添加 插入 删除 选中 勾选 发送 画出 读一遍 翻到 取出 拿出 放入 摆好 贴上 记录 摘录 敲下 打印 重命名 拆开 拨打 拿起 放下 关掉 关闭 浏览 扫描 抄写 抄下 写 贴 画'.split(
-    ' ',
-  )
-const abstract = /^(推进|研究|处理|完善|准备|思考|优化|搞定|了解|学习)/
+const abstract = /^(推进|研究|处理|完善|准备|思考|优化|搞定|了解|学习|随意)/
 const filler = /^(没有了?|没了|无|随便|就这些|都行|不知道|算了|结束|暂时没有|没别的了)[。！？!…]*$/
 
-export function validateFrame(input: unknown, mode: Mode = 'standard'): Frame {
+const localStep = /第\s*[\d一二三四五六七八九十几X]+\s*步|最后一?步|首步|这一步|每一步|每步|单步|某一步/i
+const material = /演讲稿|发言稿|汇报|报告|视频|课程|网课|会议|播客|录音|音频|电影|讲座/
+const investment = /(?:用|花费?|投入|安排|专注|抽出?|留出|预留)(?:了|约|大约)?$/
+const duration = /(\d+(?:\.\d+)?|一|两|二|三|四|半)\s*个?\s*(小时|分钟)(?:\s*(\d+)\s*分钟)?/g
+const total = /总(?:体|共|计|长|时长|时间|预算|耗时|用时)|整体|全程|整个(?:任务|计划)|一共|预算|合计|只有|只剩|可用时间/
+const adjustment = /(?:改成|调成|设为|改为|调整为|延长|缩短|压缩|压)(?:到|至|为)?[：:]?$/
+
+// Only literal user durations are evidence. A revision needs an explicit whole-plan cue.
+export function explicitBudget(input: string, totalOnly = false) {
+  if (
+    /每天|每日|每周|每晚|各用|分[两二三四五六七八九十多几\d]+[天次]|跨天|累计|[两二三四五六七八九十多几\d]+[天周月]/.test(
+      input,
+    )
+  )
+    return
+  let fallback: number | undefined
+  for (const clause of input.split(/[，,。；;！？!?\n]/)) {
+    const matches = [...clause.matchAll(duration)]
+    let start = 0
+    for (const [i, match] of matches.entries()) {
+      const before = clause.slice(start, match.index).trim()
+      start = match.index + match[0].length
+      const after = clause.slice(start, matches[i + 1]?.index).trim()
+      const whole = total.test(before)
+      const invested = investment.test(before)
+      if (
+        (totalOnly && !whole) ||
+        localStep.test(before) ||
+        /^(?:前|后|内|之[前后内]|以[前后内])/.test(after) ||
+        /(?:已经|用了|花了|过去|剩余倒计时)$/.test(before) ||
+        (!whole && adjustment.test(before)) ||
+        (material.test(before) && !invested && !/预算(?:为|改成|设为)?$/.test(before)) ||
+        (material.test(after) && !/^(?:写|看|听|学|剪辑|整理|复盘|制作|处理|转写|分析|总结|完成|准备)/.test(after))
+      )
+        continue
+      const n =
+        ({ 一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 半: 0.5 } as Record<string, number>)[match[1]] ?? Number(match[1])
+      const minutes = Math.round(match[2] === '小时' ? n * 60 + Number(match[3] ?? 0) : n)
+      if (invested || whole) return minutes
+      fallback ??= minutes
+    }
+  }
+  return fallback
+}
+
+export function validateFrame(
+  input: unknown,
+  mode: Mode = 'standard',
+  context: Pick<RequestSpec, 'explicitBudgetMin' | 'taskType'> = {},
+): Frame {
   const parsed = frameSchema.safeParse(input)
   if (!parsed.success)
     throw new Error(
@@ -25,7 +70,7 @@ export function validateFrame(input: unknown, mode: Mode = 'standard'): Frame {
     throw new Error('禁止说教或承诺加密')
   if (f.type === 'question') {
     if (
-      /[?？].+|以及|同时|并且|另外|(什么|多少|如何|哪|多久|是否|吗).*[，,、和].*(什么|多少|如何|哪|多久|是否|吗)/.test(
+      /[?？].*[?？]|以及|同时|并且|另外|(什么|多少|如何|哪|多久|是否|吗).*[，,、和].*(什么|多少|如何|哪|多久|是否|吗)/.test(
         f.question,
       )
     )
@@ -35,13 +80,29 @@ export function validateFrame(input: unknown, mode: Mode = 'standard'): Frame {
     if (!f.items.length) throw new Error('只列出具体待办，不能全是虚词')
   } else if (f.type !== 'skeleton_card') {
     const steps = f.type === 'goal_detail_card' ? f.tasks.flatMap((t) => t.steps ?? []) : f.steps
-    const [min, max] = f.type === 'split_card' ? [2, 5] : [mode === 'standard' ? 5 : 3, 15]
+    const split = f.type === 'split_card'
+    const min = PLAN_STEP_LIMITS.minMinutes
+    const max = split ? 5 : mode === 'standard' ? PLAN_STEP_LIMITS.maxMinutes : 15
+    const firstMax = split || mode === 'ultra_light' ? 5 : 15
     steps.forEach(({ title, est_minutes }, i) => {
-      if (abstract.test(title) || !verbs.some((v) => title.startsWith(v) && title.length > v.length))
-        throw new Error('第' + (i + 1) + '步请用具体物理动词开头并写明对象')
+      if (abstract.test(title)) throw new Error('第' + (i + 1) + '步请用具体物理动词开头并写明对象')
+      if (i === 0 && est_minutes > firstMax) throw new Error('第1步请控制在' + firstMax + '分钟内')
       if (est_minutes < min || est_minutes > max)
         throw new Error('第' + (i + 1) + '步分钟数应为' + min + '–' + max)
     })
+    const budget = context.explicitBudgetMin
+    if (
+      f.type === 'action_card' &&
+      mode === 'standard' &&
+      (context.taskType ?? f.meta?.task_type) !== 'errand' &&
+      budget != null &&
+      budget >= 30 &&
+      budget <= 240
+    ) {
+      const sum = steps.reduce((total, step) => total + step.est_minutes, 0)
+      if (sum * 100 < budget * 70 || sum * 100 > budget * 125)
+        throw new Error('总时长应为' + budget + '分钟预算的70%–125%，当前' + sum + '分钟')
+    }
   }
   return f
 }

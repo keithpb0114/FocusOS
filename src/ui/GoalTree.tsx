@@ -562,6 +562,8 @@ export function GoalTree() {
           <button
             type="button"
             className="btn btn-glass btn-sm"
+            disabled={w.refining}
+            title={w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined}
             onClick={() => w.navigate('今日焦点')}
           >
             回到此刻
@@ -575,7 +577,17 @@ export function GoalTree() {
             className="glass-card p-6"
           >
             {w.draft && w.target ? (
-              <DraftEditor draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
+              <DraftEditor
+                key={w.draft.id ?? 'draft'}
+                draft={w.draft}
+                confirm={w.confirm}
+                cancel={w.cancel}
+                onRefine={w.draft.card.type !== 'split_card' ? w.refineDraft : undefined}
+                refining={w.refining}
+                onCancelRefine={w.cancelRefine}
+                canUndoRefine={!!w.previousDraft}
+                onUndoRefine={w.undoRefine}
+              />
             ) : (
               <div className="flex items-center justify-between gap-3">
                 <span role="status" className="muted-text">
@@ -596,6 +608,8 @@ export function GoalTree() {
             <button
               type="button"
               className="btn btn-primary mt-1"
+              disabled={w.refining}
+              title={w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined}
               onClick={() => w.navigate('今日焦点')}
             >
               回到此刻

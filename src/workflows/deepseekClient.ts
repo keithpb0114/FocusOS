@@ -3,13 +3,15 @@ import { validateFrame } from './frameValidator'
 import type { Frame, RequestSpec } from './schemas'
 
 interface ClientOptions {
-  http: { post(key: string, body: unknown): Promise<unknown> }
+  http: { post(key: string, body: unknown, signal?: AbortSignal): Promise<unknown> }
   isDisclosureAccepted(): Promise<boolean>
   log(entry: DebugLogEntry): Promise<void>
 }
 export class DeepSeekClient {
   constructor(private options: ClientOptions) {}
-  async run(spec: RequestSpec, key: string, current = () => true): Promise<Frame> {
+  async run(spec: RequestSpec, key: string, currentOrSignal?: AbortSignal | (() => boolean)): Promise<Frame> {
+    const signal = typeof currentOrSignal === 'function' ? undefined : currentOrSignal
+    const cancelled = () => signal?.aborted || (typeof currentOrSignal === 'function' && !currentOrSignal())
     const messages = [
       { role: 'system', content: spec.prompt },
       { role: 'user', content: spec.context },
@@ -21,21 +23,36 @@ export class DeepSeekClient {
         response_format: { type: 'json_object' },
         messages: [...messages],
       }
-      if (!(await this.options.isDisclosureAccepted())) throw new Error('请先在设置中心同意联网披露')
-      if (!current()) throw new Error('已取消')
-      if (!key) throw new Error('请先在设置中心保存 DeepSeek API Key')
-      const sent = performance.now()
-      let received = sent,
+      let sent = start,
+        received = start,
         result = '通过'
+      let trace: string | undefined
+      let dispatched = false
       try {
-        const response = (await this.options.http.post(key, body)) as {
+        if (cancelled()) throw new Error('已取消')
+        if (!(await this.options.isDisclosureAccepted())) throw new Error('请先在设置中心同意联网披露')
+        if (!key) throw new Error('请先在设置中心保存 DeepSeek API Key')
+        if (cancelled()) throw new Error('已取消')
+        dispatched = true
+        sent = performance.now()
+        const response = (await this.options.http.post(key, body, signal)) as {
           choices?: { message?: { content?: string } }[]
         }
         received = performance.now()
+        if (cancelled()) throw new Error('已取消')
         const content = response?.choices?.[0]?.message?.content ?? ''
         try {
-          const frame = validateFrame(JSON.parse(content), spec.mode)
+          const frame = validateFrame(JSON.parse(content), spec.mode, spec)
           if (!spec.allowed.includes(frame.type)) throw new Error('本轮只允许 ' + spec.allowed.join(' 或 '))
+          trace = JSON.stringify({
+            node: frame.type,
+            mode: spec.mode,
+            task_type: spec.taskType ?? frame.meta?.task_type,
+            cognitive: frame.meta?.cognitive_signal,
+            budget: spec.explicitBudgetMin ?? frame.meta?.time_budget_min,
+            hits: spec.hits ?? 0,
+            fp_lens: frame.meta?.fp_lens,
+          })
           return frame
         } catch (error) {
           result = error instanceof SyntaxError ? 'JSON 解析失败，请输出完整 JSON' : String(error)
@@ -46,21 +63,28 @@ export class DeepSeekClient {
           )
         }
       } catch (error) {
+        if (cancelled()) {
+          received = performance.now()
+          result = '已取消'
+          throw new Error(result)
+        }
         if (result === '通过') {
           received = performance.now()
           result = '请求失败'
         }
         throw error
       } finally {
-        await this.options.log({
-          id: crypto.randomUUID(),
-          created_at: Date.now(),
-          workflow: spec.workflow,
-          attempt,
-          result,
-          api_ms: Math.round(received - sent),
-          local_ms: Math.round(sent - start + performance.now() - received),
-        })
+        if (dispatched || result === '已取消')
+          await this.options.log({
+            id: crypto.randomUUID(),
+            created_at: Date.now(),
+            workflow: spec.workflow,
+            attempt,
+            result,
+            trace,
+            api_ms: Math.round(received - sent),
+            local_ms: Math.round(sent - start + performance.now() - received),
+          })
       }
     }
   }

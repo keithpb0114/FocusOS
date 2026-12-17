@@ -20,20 +20,20 @@ describe('确定性帧契约', () => {
   it('限制单问长度、选项、语气和隐私承诺', () => {
     expect(validateFrame(question)).toEqual(question)
     for (const q of [
-      '字'.repeat(61),
+      '字'.repeat(81),
       '有材料吗？时间呢？',
       '想写什么，计划多久？',
       '你必须努力',
       '会加密存储',
     ])
       expect(() => validateFrame({ ...question, question: q })).toThrow()
-    for (const options of [['有'], ['有', '无', '三', '四', '五'], ['字'.repeat(16), '无']])
+    for (const options of [['有'], ['有', '无', '三', '四', '五'], ['字'.repeat(21), '无']])
       expect(() => validateFrame({ ...question, options })).toThrow()
   })
   it('限制步数、时长与具体动词', () => {
     expect(validateFrame(action).type).toBe('action_card')
     expect(validateFrame(card(3), 'ultra_light').type).toBe('action_card')
-    for (const n of [3, 4, 16]) expect(() => validateFrame(card(n))).toThrow()
+    for (const n of [1, 16, 61]) expect(() => validateFrame(card(n))).toThrow()
     for (const n of [2, 5]) expect(validateFrame(card(n, 'split_card')).type).toBe('split_card')
     for (const n of [1, 6]) expect(() => validateFrame(card(n, 'split_card'))).toThrow()
     expect(() =>
@@ -102,7 +102,7 @@ it('未同意零外发；首次失败后撤回不再外发', async () => {
 it('携带具体质检错误修复一次并分开记录开销', async () => {
   const { post, log, run } = setup()
   post
-    .mockResolvedValueOnce(response(JSON.stringify(card(2))))
+    .mockResolvedValueOnce(response(JSON.stringify(card(1))))
     .mockResolvedValueOnce(response(JSON.stringify(action)))
   expect((await run()).type).toBe('action_card')
   expect(post.mock.calls[1][1].messages.at(-1).content).toContain('分钟')

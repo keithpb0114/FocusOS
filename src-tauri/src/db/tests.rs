@@ -250,7 +250,7 @@ fn schema_and_plan() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        10
+        11
     );
     assert!(insert_step(&c, "missing", &step("c"), 2, 0, None).is_err());
 }
@@ -337,6 +337,121 @@ fn deleting_split_children_keeps_sessions_in_their_group() {
     }
 }
 #[test]
+fn memory_commands_merge_rank_and_replace_on_import() {
+    let db = setup();
+    let apply = |kind: &str, payload: Value| {
+        let cmd = serde_json::from_value(json!({"kind":kind,"payload":payload})).unwrap();
+        db.write(|c| change(c, cmd)).unwrap();
+    };
+    let memory = |id: &str, topic: &str, group: &str| {
+        json!({
+            "id":id, "topic":topic, "scope":"coping", "goal_id":null,
+            "source_split_group_id":group, "difficulty":"卡住", "effective_strategy":"占位",
+            "cognitive_tag":null, "use_count":1, "created_at":1, "updated_at":1
+        })
+    };
+    apply("upsert_ai_memory", memory("a", "A b", "first"));
+    apply("upsert_ai_memory", memory("b", " ab ", "first"));
+    apply("upsert_ai_memory", memory("c", "ab", "second"));
+    apply(
+        "boost_ai_memory_by_split_group",
+        json!({"split_group_id":"second","at":4}),
+    );
+    let d = snapshot(&db);
+    assert_eq!(d["ai_memories"].as_array().unwrap().len(), 2);
+    assert_eq!(d["ai_memories"][0]["id"], "c");
+    assert_eq!(d["ai_memories"][1]["id"], "a");
+    assert_eq!(d["ai_memories"][1]["use_count"], 2);
+    let mut goal = memory("g", "目标", "third");
+    goal["scope"] = json!("goal");
+    goal["goal_id"] = json!("missing");
+    apply("upsert_ai_memory", goal);
+    db.write(clear).unwrap();
+    assert_eq!(snapshot(&db)["ai_memories"], d["ai_memories"]);
+    apply("delete_ai_memory", json!({"id":"a"}));
+    assert_eq!(snapshot(&db)["ai_memories"].as_array().unwrap().len(), 1);
+    db.write(|c| import_data(c, &d)).unwrap();
+    assert_eq!(snapshot(&db)["ai_memories"], d["ai_memories"]);
+    for n in 1..=51 {
+        let mut m = memory(&n.to_string(), &n.to_string(), "third");
+        m["updated_at"] = json!(n);
+        apply("upsert_ai_memory", m);
+    }
+    let top = snapshot(&db)["ai_memories"].clone();
+    assert_eq!(top.as_array().unwrap().len(), 50);
+    assert_eq!(top[49]["id"], "4");
+    apply("clear_ai_memories", json!({"scope":"goal"}));
+    assert_eq!(snapshot(&db)["ai_memories"], top);
+    apply("clear_ai_memories", json!({}));
+    assert_eq!(snapshot(&db)["ai_memories"], json!([]));
+    apply("upsert_ai_memory", memory("old", "旧经验", "x"));
+    let mut legacy = d;
+    legacy.as_object_mut().unwrap().remove("ai_memories");
+    db.write(|c| import_data(c, &legacy)).unwrap();
+    assert_eq!(snapshot(&db)["ai_memories"], json!([]));
+}
+
+#[test]
+fn legacy_trace_migration_is_idempotent() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE debug_logs(id TEXT PRIMARY KEY, created_at INTEGER, workflow TEXT, attempt INTEGER, result TEXT, local_ms INTEGER, api_ms INTEGER);
+        INSERT INTO debug_logs VALUES('old',0,'W1',1,'通过',1,2);").unwrap();
+    let db = init(init(c).unwrap().0.into_inner().unwrap()).unwrap();
+    db.write(|c| {
+        append_log(
+            c,
+            DebugLog {
+                id: "new".into(),
+                created_at: 1,
+                workflow: "W2".into(),
+                attempt: 1,
+                result: "通过".into(),
+                local_ms: 1,
+                api_ms: 2,
+                trace: Some("摘要".into()),
+            },
+        )
+    })
+    .unwrap();
+    let d = snapshot(&db);
+    assert_eq!(d["debug_logs"][0]["trace"], "摘要");
+    assert!(d["debug_logs"][1]["trace"].is_null());
+}
+
+#[test]
+fn plan_limits_allow_six_steps_only_within_two_to_sixty_minutes() {
+    for (n, minutes, valid) in [
+        (6, 2, true),
+        (6, 60, true),
+        (7, 5, false),
+        (2, 1, false),
+        (2, 61, false),
+    ] {
+        let db = init(Connection::open_in_memory().unwrap()).unwrap();
+        let steps = (0..n)
+            .map(|i| Step {
+                est_minutes: minutes,
+                ..step(&i.to_string())
+            })
+            .collect();
+        assert_eq!(
+            db.write(|c| w1(
+                c,
+                Plan {
+                    id: "t".into(),
+                    title: "样例".into(),
+                    background_summary: String::new(),
+                    is_today_focus: false,
+                    steps,
+                }
+            ))
+            .is_ok(),
+            valid
+        );
+    }
+}
+
+#[test]
 fn logs_keep_latest_fifty() {
     let db = setup();
     for i in 0..55 {
@@ -351,6 +466,7 @@ fn logs_keep_latest_fifty() {
                     result: "通过".into(),
                     local_ms: 2,
                     api_ms: 500,
+                    trace: None,
                 },
             )
         })

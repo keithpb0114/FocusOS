@@ -132,7 +132,7 @@ function Pullback({ view }: { view: CardView }) {
             loading={!!view.loading}
             draft={view.draft}
             cancel={() => send('cancel')}
-            confirm={(draft) => send('confirm', { card: draft.card })}
+            confirm={(draft, _exit, card) => send('confirm', { card: card ?? draft.card })}
             split={(_, reason) => send('ask', { reason })}
             chooseReason={(reason) => send('reason', { reason })}
             embedded
@@ -243,7 +243,7 @@ function SplitPanel(
   const step = w.step
 
   const content = w.draft ? (
-    <DraftEditor draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
+    <DraftEditor key={w.draft.id ?? 'draft'} draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
   ) : (
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
@@ -788,8 +788,15 @@ function SettingsDrawer() {
                           <div className="logs-list scroll-area">
                             {w.data.debug_logs.map((l) => (
                               <div key={l.id} className="log-row">
-                                {new Date(l.created_at).toLocaleTimeString()} · {l.workflow} #{l.attempt} ·{' '}
-                                {l.local_ms}ms / {l.api_ms}ms · {l.result}
+                                <div>
+                                  {new Date(l.created_at).toLocaleTimeString()} · {l.workflow} #{l.attempt} ·{' '}
+                                  {l.local_ms}ms / {l.api_ms}ms · {l.result}
+                                </div>
+                                {l.trace && (
+                                  <div className="log-trace" title={l.trace}>
+                                    {l.trace}
+                                  </div>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -899,6 +906,8 @@ function Dashboard() {
                 data-tour-target={item.tour}
                 className="nav-pill-btn"
                 aria-pressed={active}
+                disabled={w.refining}
+                title={w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined}
                 onClick={() => w.navigate(item.key)}
               >
                 {active && <motion.span layoutId="nav-pill-active" className="nav-pill-indicator" />}
@@ -1016,7 +1025,7 @@ function Dashboard() {
         ) : (
           <div className="stage-container">
             <div className="stage-center">
-              <div className="flex items-center gap-2.5">
+              <div className="my-auto flex items-center gap-2.5">
                 <span className="guard-dot watching" />
                 <span className="muted-text">正在打开专注空间…</span>
               </div>

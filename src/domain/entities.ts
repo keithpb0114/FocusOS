@@ -97,6 +97,21 @@ export interface DebugLogEntry {
   result: string
   local_ms: number
   api_ms: number
+  trace?: string | null
+}
+export type MemoryScope = 'goal' | 'reflection' | 'coping'
+export interface AiMemoryEntry {
+  id: string
+  scope: MemoryScope
+  goal_id: string | null
+  source_split_group_id: string | null
+  topic: string
+  difficulty: string
+  effective_strategy: string
+  cognitive_tag: string | null
+  use_count: number
+  created_at: number
+  updated_at: number
 }
 export interface ExecutionPreferences {
   step_mode: 'standard' | 'ultra_light'
@@ -114,12 +129,14 @@ export interface DataState {
   settings: AppSettings
   execution_preferences: ExecutionPreferences
   debug_logs: DebugLogEntry[]
+  ai_memories: AiMemoryEntry[]
 }
 export type Entities = Pick<
   DataState,
   'goals' | 'stages' | 'tasks' | 'micro_steps' | 'schedule_blocks' | 'step_sessions'
 >
 export interface Backup extends Entities {
+  ai_memories: AiMemoryEntry[]
   settings: GuardSettings & { disclosure_accepted: false }
   execution_preferences: ExecutionPreferences
 }

@@ -2,7 +2,7 @@
 
 FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦解决**起步困难（W1 破冰拆解）**与**中途分心（桌面轻采样温和拉回 + W2 再拆细）**。
 
-> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑均以此为准）。
+> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；自适应闭环规划工作流、Skill 与 AI 记忆契约见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)。
 
 ---
 
@@ -15,6 +15,7 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
   - 浏览器开发态：`npm run dev`（`http://127.0.0.1:1420`）
   - 类型检查：`npm run typecheck`
   - 单元测试：`npm run test`
+  - AI 离线评测：`npm run eval:ai`（需配置 `DEEPSEEK_API_KEY`，独立配置不参与 `npm run test`）
   - 前端构建：`npm run build`
   - 桌面开发态：`npm run tauri:dev`
   - 桌面打包：`npm run tauri:build`
@@ -55,7 +56,8 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 目标结构遵循**单向依赖**（`ui -> orchestrator -> workflows / adapters -> domain`）：
 
 - `src-tauri/`：Tauri 2 极薄 Rust 外壳（窗口/托盘、Win32 前台轻采样、单调时钟、凭据管理器、HTTP/通知插件），**不承载业务状态机**。
-- `src/workflows/`：纯 TypeScript 工作流内核（W1/W2 状态机、Prompt、Zod 帧校验、LLM 客户端）。**严禁引入 `react`、`zustand`、`src/ui/`、`src/orchestrator/` 或 `@tauri-apps/*`**，须支持 Vitest 纯逻辑运行。
+- `src/workflows/`：纯 TypeScript 工作流内核（W1/W2 状态机、`skills/` 第一性原理/认知策略与三模式特化 Skill、Zod 帧校验、分层护栏、DeepSeek 客户端）。**严禁引入 `react`、`zustand`、`src/ui/`、`src/orchestrator/` 或 `@tauri-apps/*`**，须支持 Vitest 纯逻辑运行。
+- `evals/`：基于独立 `vitest.eval.config.ts` 的零依赖 AI 离线评测用例集与确定性打分器（不参与应用打包与默认单测）。
 - `src/ui/`：React 视图层。**严禁直接读写存储、发起 HTTP 请求或直接调用 Tauri `invoke`**，所有读写与桌面调用一律经 `src/orchestrator/` 调度。
 - `src/orchestrator/`：Zustand Store、W1/W2 确认网关、正计时服务、护航盾控制器。
 - `src/adapters/`：双轨适配层（SQLite/Browser 存储、Tauri/ViteProxy HTTP、DesktopBridge、SecretStoreAdapter），保证浏览器开发态与桌面态双轨可跑。

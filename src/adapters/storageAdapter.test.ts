@@ -6,6 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
 
 function browser() {
   const old = JSON.parse(JSON.stringify(emptyData()))
+  delete old.ai_memories
   delete old.settings.theme
   delete old.settings.idle_pause_min
   let value = JSON.stringify(old)
@@ -74,4 +75,50 @@ it('快速开始双轨独立命令，步骤冲突回滚整个任务，W1 仍拒�
     steps: [{ id: 'only', title: '写标题', est_minutes: 3 }],
   })).rejects.toThrow()
   expect(await db.load()).toEqual(before)
+})
+
+it('旧缓存补齐记忆，双轨命令一致；按主题去重、按组加权、按效果淘汰', async () => {
+  const db = browser()
+  const memories = async () => (await db.load()).ai_memories
+  expect(await memories()).toEqual([])
+  const m = {
+    id: 'a',
+    scope: 'coping' as const,
+    goal_id: null,
+    source_split_group_id: 's',
+    topic: ' A B ',
+    difficulty: '难',
+    effective_strategy: '先写一行',
+    cognitive_tag: null,
+    use_count: 1,
+    created_at: 1,
+    updated_at: 1,
+  }
+  await new SqliteStorageAdapter().write('upsert_ai_memory', m)
+  expect(invoke).toHaveBeenCalledWith('db_change', { payload: { kind: 'upsert_ai_memory', payload: m } })
+  await db.write('upsert_ai_memory', m)
+  await db.write('upsert_ai_memory', { ...m, id: 'b', topic: 'ab', updated_at: 2 })
+  expect(await memories()).toMatchObject([{ id: 'a', use_count: 2, updated_at: 2 }])
+  await db.write('upsert_ai_memory', { ...m, effective_strategy: '手改' })
+  await db.write('upsert_ai_memory', { ...m, id: 'parallel', source_split_group_id: 'other' })
+  await db.write('boost_ai_memory_by_split_group', { split_group_id: 'other', at: 2 })
+  expect(await memories()).toHaveLength(2)
+  await db.write('delete_ai_memory', { id: 'parallel' })
+  await db.write('upsert_ai_memory', { ...m, scope: 'reflection', id: 'r', source_split_group_id: 'other' })
+  await db.write('boost_ai_memory_by_split_group', { split_group_id: 's', at: 3 })
+  expect(await memories()).toMatchObject([{ use_count: 3, effective_strategy: '手改' }, { use_count: 1 }])
+  await db.write('upsert_ai_memory', { ...m, scope: 'goal', id: 'g', goal_id: 'g' })
+  await db.write('clear_business_data')
+  expect(await memories()).toHaveLength(2)
+  await db.write('clear_ai_memories', { scope: 'reflection' })
+  for (let n = 1; n <= 51; n++)
+    await db.write('upsert_ai_memory', { ...m, id: String(n), topic: String(n), updated_at: n })
+  const top = await memories()
+  expect(top).toHaveLength(50)
+  expect(top[0].id).toBe('a')
+  expect(top.at(-1)?.id).toBe('3')
+  await db.write('delete_ai_memory', { id: 'a' })
+  expect(await memories()).toHaveLength(49)
+  await db.write('clear_ai_memories', {})
+  expect(await memories()).toEqual([])
 })

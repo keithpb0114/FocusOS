@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
+import { hasMemoryCredential } from '../domain/memoryPrivacy'
 import type {
   ActiveTimerState,
+  AiMemoryEntry,
+  MemoryScope,
   Backup,
   AppSettings,
   DataState,
@@ -25,6 +28,10 @@ export type Change =
   | { kind: 'delete'; id: string }
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
+  | ['upsert_ai_memory', AiMemoryEntry]
+  | ['delete_ai_memory', { id: string }]
+  | ['clear_ai_memories', { scope?: MemoryScope }]
+  | ['boost_ai_memory_by_split_group', { split_group_id: string; at: number }]
   | ['quick_start', { task_id: string; step_id: string; title: string; est_minutes: number }]
   | ['commit_w1_single_task', Plan]
   | ['commit_w1_long_term_goal', GoalPlan]
@@ -42,6 +49,13 @@ export type Mutation =
   | ['clear_plaintext_api_key']
   | ['import_data', Backup]
 
+function checkMemoryWrite([command, payload]: Mutation) {
+  if (
+    (command === 'upsert_ai_memory' && hasMemoryCredential(payload)) ||
+    (command === 'import_data' && payload.ai_memories?.some(hasMemoryCredential))
+  ) throw new Error('AI 记忆不能包含密钥、密码等敏感凭据')
+}
+
 export interface StorageAdapter {
   load(): Promise<DataState>
   write(...mutation: Mutation): Promise<void>
@@ -50,8 +64,14 @@ export class SqliteStorageAdapter implements StorageAdapter {
   load() {
     return invoke<DataState>('db_load_state')
   }
-  write(...[command, payload]: Mutation) {
+  async write(...mutation: Mutation) {
+    checkMemoryWrite(mutation)
+    const [command, payload] = mutation
     if (
+      command === 'upsert_ai_memory' ||
+      command === 'delete_ai_memory' ||
+      command === 'clear_ai_memories' ||
+      command === 'boost_ai_memory_by_split_group' ||
       command.startsWith('commit_expand_') ||
       command === 'commit_w1_long_term_goal' ||
       command === 'save_execution_preferences'
@@ -83,6 +103,7 @@ export function emptyData(): DataState {
     },
     execution_preferences: { step_mode: 'standard', resistance: {}, habits: [] },
     debug_logs: [],
+    ai_memories: [],
   }
 }
 function check(ok: unknown): asserts ok {
@@ -95,6 +116,12 @@ function checkIdlePause(minutes: unknown) {
 
 function checkTheme(theme: unknown) {
   if (theme !== 'light' && theme !== 'dark') throw new Error('主题无效')
+}
+function topMemories(entries: AiMemoryEntry[]) {
+  return entries.sort((a, b) => b.use_count - a.use_count || b.updated_at - a.updated_at).slice(0, 50)
+}
+function normalizeTopic(topic: string) {
+  return topic.replace(/\s/g, '').toLowerCase()
 }
 function apply(d: DataState, ...[command, p]: Mutation) {
   function goal(id: string) {
@@ -180,13 +207,59 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     d.active_timer_state = null
   }
   function expand(plan: Plan) {
-    check(plan.steps.length >= 2 && plan.steps.length <= 5)
+    check(plan.steps.length >= 2 && plan.steps.length <= 6)
     plan.steps.forEach((s, i) => {
-      check(s.est_minutes >= 3 && s.est_minutes <= 15)
+      check(s.est_minutes >= 2 && s.est_minutes <= 60)
       add(plan.id, s, i)
     })
   }
   switch (command) {
+    case 'upsert_ai_memory': {
+      check(
+        p.topic.trim() &&
+          p.topic.length <= 40 &&
+          p.difficulty.length <= 80 &&
+          p.effective_strategy.length <= 100 &&
+          p.use_count >= 1 &&
+          (p.scope === 'goal') === !!p.goal_id,
+      )
+      const old =
+        d.ai_memories.find((m) => m.id === p.id) ??
+        d.ai_memories.find(
+          (m) =>
+            m.scope === p.scope &&
+            m.goal_id === p.goal_id &&
+            normalizeTopic(m.topic) === normalizeTopic(p.topic) &&
+            // Distinct W2 groups need separate completion counters even if their summaries match.
+            (!m.source_split_group_id ||
+              !p.source_split_group_id ||
+              m.source_split_group_id === p.source_split_group_id),
+        )
+      if (old) {
+        Object.assign(old, p, {
+          id: old.id,
+          created_at: old.created_at,
+          use_count: old.use_count + Number(old.id !== p.id),
+          source_split_group_id: p.source_split_group_id ?? old.source_split_group_id,
+        })
+      } else d.ai_memories.push(p)
+      d.ai_memories = topMemories(d.ai_memories)
+      break
+    }
+    case 'delete_ai_memory':
+      d.ai_memories = d.ai_memories.filter((m) => m.id !== p.id)
+      break
+    case 'clear_ai_memories':
+      d.ai_memories = d.ai_memories.filter((m) => p.scope && m.scope !== p.scope)
+      break
+    case 'boost_ai_memory_by_split_group':
+      for (const m of d.ai_memories) {
+        if (m.source_split_group_id !== p.split_group_id) continue
+        m.use_count++
+        m.updated_at = p.at
+      }
+      d.ai_memories = topMemories(d.ai_memories)
+      break
     case 'save_execution_preferences':
       d.execution_preferences = p
       break
@@ -249,12 +322,9 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     }
     case 'commit_w1_single_task': {
       const { steps, ...t } = p
-      check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && steps.length >= 2 && steps.length <= 5)
+      check(t.title.trim() && !d.tasks.some((x) => x.id === t.id))
       d.tasks.push({ ...t, status: 'active', goal_id: null, stage_id: null })
-      steps.forEach((s, i) => {
-        check(s.est_minutes >= 3 && s.est_minutes <= 15)
-        add(t.id, s, i)
-      })
+      expand(p)
       break
     }
     case 'commit_w2_split': {
@@ -378,6 +448,9 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       if ('idle_pause_min' in p.settings) checkIdlePause(p.settings.idle_pause_min)
       return {
         ...p,
+        ai_memories: topMemories(
+          (p.ai_memories ?? []).filter((m) => m.scope !== 'goal' || p.goals.some((g) => g.id === m.goal_id)),
+        ),
         settings: {
           ...p.settings,
           theme: p.settings.theme ?? 'light',
@@ -406,6 +479,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     case 'clear_business_data':
       return {
         ...emptyData(),
+        ai_memories: d.ai_memories.filter((m) => m.scope !== 'goal'),
         settings: d.settings,
         execution_preferences: d.execution_preferences,
         debug_logs: d.debug_logs,
@@ -421,6 +495,7 @@ export class BrowserStorageAdapter implements StorageAdapter {
   private read(): DataState {
     const value = this.storage.getItem(this.key)
     const data: DataState = value ? JSON.parse(value) : emptyData()
+    data.ai_memories ??= []
     data.settings = { ...emptyData().settings, ...data.settings }
     if (data.settings.theme !== 'dark') data.settings.theme = 'light'
     return data
@@ -429,6 +504,7 @@ export class BrowserStorageAdapter implements StorageAdapter {
     return this.read()
   }
   async write(...mutation: Mutation) {
+    checkMemoryWrite(mutation)
     // Mutate a private snapshot synchronously; publish only after all checks succeed.
     const next = apply(this.read(), ...mutation)
     this.storage.setItem(this.key, JSON.stringify(next))
