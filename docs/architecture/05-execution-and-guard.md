@@ -1,83 +1,65 @@
-# 05 · 执行计时、桌面护航盾与 W2 卡住再拆细闭环
+# 05 · 旅程四：专注执行、温柔拉回与卡住再拆小
 
-**源码锚点**：`src/orchestrator/timerService.ts` · `src/orchestrator/distractionGuardController.ts` · `src/workflows/w2Machine.ts` · `src/orchestrator/confirmGateways.ts` · `src-tauri/src/foreground_watch.rs`
-
-当用户通过 W1 确认落库并按下「开始」后，系统进入**执行护航闭环**：用单调时钟保护专注账本，在用户 Opt-in 前提下进行克制的桌面轻采样，一旦分心或卡壳就通过拉回卡与 **W2 即时再拆细**温柔拉回动量。
+**用户此刻的心境**：方案已经确认，按下「开始这一步」。这时候用户最不需要的是复杂菜单，而是**极简安静的陪伴、走神时不被羞辱的温柔拉回、以及做到一半卡壳时的即时降压拆小**。
 
 ---
 
-## 1. 护航盾 6 态状态机 (`DistractionGuardController`)
+## 1. 专注期间的完整状态流转
 
 ```mermaid
 stateDiagram-v2
-  [*] --> off
-  off --> watching : 微步进入 running 且 (护航开关开启 或 无操作暂停>0)
+  [*] --> Idle : 未在计时
+  Idle --> Focusing : 点击「开始这一步」-> 悬浮微条轻柔出现 (不抢焦点)
 
-  watching --> off : 用户暂停/完成微步 或 关闭所有监听
-  watching --> pullback_open : Rust 前台轻采样命中分心且超宽限期 (timer.freeze)
-  watching --> idle_paused : 系统无操作达到 idle_pause_min (timer.idle 自动结算有效时长)
-  watching --> w2_splitting : 用户在微条点“卡住了” (timer.pause)
+  Focusing --> Idle : 点「完成」或「暂停」-> 专注时间安全入账
+  Focusing --> Pullback : 开启护航且逛到分心页面超过宽限秒数 -> 计时自动冻结 + 弹出拉回卡
+  Focusing --> AwayPaused : 离开电脑无操作达到设定分钟数 -> 自动扣除离开时段并温柔暂停
+  Focusing --> Splitting : 在微条或主窗点「卡住了」-> 暂停计时，现场拆小
 
-  state "锁定态 (locked=true, 阻塞主窗普通变更)" as Locked {
-    pullback_open --> watching : 选“回去继续” (deduct 分心段 -> restoreWorkWindow -> timer.start)
-    pullback_open --> watching : 选“本次放行” (allowDistraction, 计入误判并将该目标加入本步临时白名单)
-    pullback_open --> w2_splitting : 选“卡住了” (deduct 分心段 -> 进入 W2 拆细)
-    w2_splitting --> watching : 确认替换微步 (timer.split 结转账本并启动新首步)
-    w2_splitting --> watching : 取消拆细 (恢复原微步计时)
+  state "分心拉回卡 (4 个温柔选项)" as Pullback {
+    [*] --> Choose
+    Choose --> BackToWork : 回去继续 (扣除分心时段，自动切回原工作窗口继续计时)
+    Choose --> AllowOnce : 本次放行 (不扣时间，本步内不再对这个页面弹窗)
+    Choose --> Rest5 : 歇 5 分钟 (扣除分心时段，5 分钟后温柔问“准备好了吗”)
+    Choose --> GoSplit : 我卡住了 (扣除分心时段，直接进入现场拆小)
   }
 
-  pullback_open --> snoozed : 选“歇 5 分钟” (deduct 分心段, 设 300s 单调时钟到期)
-  pullback_open --> off : 关闭/取消卡片 (timer.pause)
+  BackToWork --> Focusing
+  AllowOnce --> Focusing
+  Rest5 --> Focusing : 5 分钟后点继续
+  GoSplit --> Splitting
 
-  snoozed --> watching : 5 分钟到期弹出 resume 卡 -> 点“准备好了” (timer.start)
-  idle_paused --> watching : 检测到用户键鼠回归弹出 resume 卡 -> 点“继续” (timer.start)
+  AwayPaused --> Focusing : 回到电脑动鼠标键盘 -> 弹出“欢迎回来，继续刚才那一步吗？”
+
+  state "卡住现场再拆小 (2-3 个 2-5 分钟微动作)" as Splitting {
+    [*] --> AskReason : 若同一步第二次及以上卡住，先选一个卡住原因
+    AskReason --> GenSplit : AI 按卡因换载体降阻 (如写不出改口述、不敢发改写私密草稿)
+    GenSplit --> ConfirmSplit : 用户可微调后确认替换 -> 已专注时间完整保留，立刻继续新第一步
+  }
+
+  Splitting --> Focusing : 确认替换 或 取消拆细回到原步
 ```
-
-### 护航克制与隐私红线
-- **仅在运行期监听**：没有 `running` 微步或处于 `waiting`（恢复待确认）时，立刻 `stopWatch()` 释放监听。
-- **内存匹配、零标题落盘**：`src-tauri/src/foreground_watch.rs` 仅在 Rust 内存中用前台窗口标题和进程名对比用户的关键词/进程名单，向外仅发送命中的规则标识（`match_type` + `matched_target`），**绝不记录、落盘或上传完整窗口标题**。
-- **独立 `AbortController`**：拉回卡内的 W2 请求（`askCard`）使用独立控制器，与主窗 W1 请求互不干扰；拉回卡关闭或重置时立即中止。
-- **兜底通知克制**：仅当全屏/专注演示状态（`SHQueryUserNotificationState`）导致窗口无法覆盖时，才退化发系统通知。
 
 ---
 
-## 2. W2 卡住再拆细闭环与记忆加权 (`w2Machine.ts`)
+## 2. 执行期的四个核心体验设计
 
-```mermaid
-flowchart TD
-  Trigger["触发入口: 主窗微步点“卡住了” / 悬浮微条点“卡住了” / 拉回卡选“卡住了”"]
-  ReasonCheck{"stuck_count >= 1 ?"}
-  AskReason["要求选择或填写卡住原因 (4 个预置选项 + 自定义，同时累记 resistance 频次)"]
-  ReqW2["requestW2: 注入任务背景 + 当前卡步 + 卡住原因 + 第一性原理 + goal/coping 记忆"]
-  LLM["DeepSeekClient 内循环 (allowed=['split_card'], max 2 attempts)"]
-  Guard["validateFrame 硬护栏: 严格 2-3 步, 每步 2-5 分钟, 禁抽象动词, ≤3分钟步骤强调换载体"]
-  Confirm["用户在拉回卡或主窗确认替换 (confirmDraft -> timer.split)"]
-  Ledger["原子事务 commit_w2_split: 结算并保留原步骤已投入 step_sessions, 生成带 split_group_id 的新微步并继续计时"]
-  MemWrite["best-effort 静默写入破局记忆 (关联 source_split_group_id = 原步骤 ID)"]
-  Boost["后续点击完成带 split_group_id 的微步 -> boost_ai_memory_by_split_group (use_count + 1)"]
+### 2.1 悬浮微条：安静在场，绝不抢戏
+- 只显示当前这一小步的标题、正计时，以及四个随手按钮（**完成 / 卡住了 / 暂停 / 回到主窗**）。
+- 出现时绝不抢走你正在写字、画图或敲代码的窗口焦点；拖拽到屏幕边缘会自动轻吸附，不挡视线。
 
-  Trigger --> ReasonCheck
-  ReasonCheck -- "首次卡住 (stuck_count=0)" --> ReqW2
-  ReasonCheck -- "二次及以上卡住" --> AskReason --> ReqW2
-  ReqW2 --> LLM --> Guard --> Confirm --> Ledger --> MemWrite --> Boost
-```
+> *v0.3 规划中*：悬浮微条加宽并支持最多 3 行完整显示长步骤（不再截断），而且点完「完成」后不再突然消失，而是原地柔顺询问「接下来做下一步吗？」，点一下就能无缝连贯开干。
 
-### W2 专属评审标准与离线评测用例（`evals/cases.ts`）
-- **核心原则（第一性原理降维）**：不是把 10 分钟机械切成两个 5 分钟，而是针对卡因**换低阻载体、降维验证或剥离发送恐惧**（例如原步仅 3 分钟但仍不敢发消息 → 改为先在本地私密备忘录试写，严禁直接“点击发送”）。
-- **硬边界冻结**：步数严格 `2–3` 步、单步严格 `2–5` 分钟（不受 W1 放宽到 `2–6` 步 / `2–60` 分的影响）。
-- **离线评测用例**：
-  - `split-voice`（W2 空白页换载体）：原步“写好延期说明 10m”，卡因“盯着空白文档写不下去，但能用手机说出来” → 必须产出口述/录音/语音动作，且严格 `2–3` 步 / `2–5` 分；
-  - `split-private`（W2 三分钟仍恐惧发送）：原步“给同事发消息 3m”，卡因“害怕发出去被批评，只敢私下试写” → 必须转向私密草稿/备忘录/纸上，且**正则强拒**“点击发送 / 发给同事”。
+### 2.2 桌面轻护航：克制、可放行、零隐私负担
+- **完全自愿（默认克制）**：只有你主动开启轻护航、且正在计时时才运行；绝不强行关你网页、绝不锁屏。
+- **尊重误判**：如果你查资料正好路过黑名单网站，点一下「本次放行」，这一步期间就不再打扰你，而且你的专注时间一秒不扣。
+- **不偷窥隐私**：软件只把你当前的页面和自己设定的关键词在脑子里瞬时比对一下，**绝不把你打开过什么网页标题记下来、存进硬盘或发给 AI**。
+- **全屏不打扰**：如果你正在全屏演示或看视频，不会硬弹窗口吓你一跳，只会柔和退化为一条系统提示。
 
----
+### 2.3 离开电脑自动暂停：不虚增时长
+- 离开座位忘了点暂停，达到你设定的无操作分钟数后，系统会自动减去离开的这段空白时间并暂停；当你回到电脑前动鼠标时，再弹一张柔和的「欢迎回来，继续刚才那一步吗？」。
 
-## 3. 正计时与账本保护机制 (`timerService.ts`)
-
-| 场景 | 账本处理规则 | 工程保障 |
-| --- | --- | --- |
-| **正常计时** | 基于 Rust 单调时钟计算经过秒数，每累计 ≥ 15 秒写一次检查点到 `active_timer_state` | 不受系统时钟校时/休眠跳变影响 |
-| **跨午夜专注** | 结算时由 `splitSessionAcrossMidnight()` 按自然日拆分为多条 `step_sessions` | 每日统计精准无跨天污染 |
-| **异常退出恢复** | 启动时调用 `timer.recover()`；超时未更新则自动结算，未超时则进入 `waiting=true` 等用户确认 | 崩溃或关机不丢已投入专注时长 |
-| **分心扣减** | `timer.deduct(ranges)` 按分心时间段精确切片，仅把分心段标 `deducted_for_distraction = true`，专注段完整保留 | 既不虚报时长，也不一刀切清空专注成果 |
-| **无操作自动暂停** | `timer.idle(end, seconds)` 从总经过时间扣除空闲秒数后自动结算有效专注段 | 离开电脑忘暂停不会无限虚增时长 |
-| **W2 替换微步** | `commit_w2_split` 事务内先结算旧步账本再写入新微步（并可立即启动新首步） | **绝不丢失或倒扣已投入的 `step_sessions`** |
+### 2.4 卡住现场再拆小：换个姿势降阻，而不是机械切时间
+- 第一次卡住可以直接一键请 AI 拆小；如果同一步卡住第二次及以上，先点一下原因（「缺资料/工具」「不清楚做到什么标准」「心里抗拒怕做不好」「这一步还是太大」），让 AI 对症下药。
+- **好拆法的核心**：不是把 10 分钟写报告机械切成两个 5 分钟，而是帮你**换更低阻力的载体**——比如盯着空白文档写不下去，改为“用手机语音说 2 分钟要点”；害怕给同事发消息被批评，改为“先在本地便签私密起草，先别发送”。
+- **只给 2–3 个、每步 2–5 分钟的极轻微动作**，确认替换后**立刻顺滑继续计时**，之前已经投入的专注时间一秒不丢、绝不倒扣；等你顺利完成了这套拆小后的步骤，软件还会悄悄记住“这个破局法对你很管用”。

@@ -1,75 +1,55 @@
-# 04 · 模式三：「理清思绪」Harness 蓝图 (`brain_dump`)
+# 04 · 旅程三：「理清思绪」解压聊天室体验流
 
-**源码锚点**：`src/workflows/w1Machine.ts` · `src/workflows/skills/brainDump.ts` · `src/workflows/skills/rubric.ts` · `src/workflows/frameValidator.ts` · `src/orchestrator/useFocusStore.ts`
+**用户此刻的心境**：脑子一团乱麻、好几件事打架、情绪焦躁或充满担忧，根本还没到“排计划、列步骤”的状态——这时候强行弹出表单或待办清单，只会让人更有压迫感。
 
-「理清思绪」不是冷冰冰的待办提取器，而是一个**认知卸载与情绪降噪缓冲器**：先帮过载的工作记忆腾出空间，把“纯担忧/非今日硬约束”显性暂存到一旁，再只让用户挑出 **1 件此刻最有掌控感的小事** 无缝进入拆解执行。
+**体验核心理念**：**先像一个清醒温暖的朋友那样自由聊透、帮大脑把情绪和杂念卸下来；等心静下来、自然浮现出一件想做的事时，再一键顺滑转入规划。**
 
 ---
 
-## 1. Workflow 状态机与模式接力流转
+## 1. 从倾诉到自然聚焦的完整旅程
 
 ```mermaid
-stateDiagram-v2
-  [*] --> DumpInit : beginW1("brain_dump", input)
-  DumpInit --> Assemble : 装配 brainDump Skill + zeigarnik_offload / affect_labeling + Top3 reflection & Top2 coping 记忆
+flowchart TD
+  Entry1["入口 A: 在首页选「理清思绪」输入第一句话 -> 自动带入聊天室并发出"]
+  Entry2["入口 B: 直接打开「规划箱 · 理清思绪」新建或继续历史聊天"]
+  Chat["自由多轮聊天 (常驻聊天室，支持切换/管理多个历史话题)"]
+  Coach["AI 教练回应: 先温柔接住情绪 -> 帮区分「客观可动的事 / 纯担忧 / 今天先放一边」"]
+  Widget["按需附带轻量交互卡 (勾选矩阵 / 取舍对比卡，帮用户少打字理清想法)"]
+  Converge{"用户是否聊透，且自然浮现出 1 个明确落脚点?"}
+  KeepChat["继续自由聊，绝不急着推销排任务"]
+  Proposal["在聊天气泡下自然附带「转入规划提案卡」 (展示提炼摘要与推荐理由)"]
+  Accept["用户点击「转入眼前的事」或「转入长期目标」"]
+  Handoff["带着完整前情摘要无损切回「此刻」工作台，直接开启规划，不用重复解释一遍"]
 
-  state "内循环 (max 2 attempts)" as DumpInner {
-    Assemble --> Validate : DeepSeek 返回 JSON
-    Validate --> Filter : 过滤虚词 (没有了/随便/就这些/不知道...)
-    Filter --> Retry : 过滤后 items 为空或违背护栏 (attempt=1)
-    Retry --> Validate : 自动纠偏重发
-  }
-
-  Validate --> DumpQuestion : 信息极度模糊 -> question (最多 1 轮)
-  DumpQuestion --> Assemble : answerW1 (questions+1)
-  DumpQuestion --> Assemble : skip=true 强制直出 brain_dump_pick
-
-  Validate --> PickCard : 输出 brain_dump_pick (empathy_line + items + deferred)
-  PickCard --> SaveReflection : 用户实际点选 1 件小事 -> best-effort 静默写入 reflection 记忆
-  SaveReflection --> Handoff : pickW1(flow, item, targetMode)
-
-  state "跨模式无污染切换 (switchFlow)" as Handoff {
-    [*] --> Reset : 清空 taskType / timeBudgetMin / cognitiveSignal / skeleton / refineHistory
-    Reset --> Keep : 保留 history 对话脉络 + pace，并从选中 item 重新抽取 explicitBudgetMin
-  }
-
-  Handoff --> SingleTask : 切入「眼前的事」拆步骤 (默认)
-  Handoff --> LongTermGoal : 若选中事项偏宏大，切入「长期目标」定骨架
+  Entry1 --> Chat
+  Entry2 --> Chat
+  Chat --> Coach --> Widget --> Converge
+  Converge -- "还没理顺" --> KeepChat --> Chat
+  Converge -- "时机成熟" --> Proposal
+  Proposal -- "先不转，继续聊" --> Chat
+  Proposal -- "点头采纳" --> Accept --> Handoff
 ```
 
-### 关键防污染规则
-- **澄清上限极低**：最多 **1 轮**（`s.questions < 1`），避免用户脑子已经很乱时还要回答一连串追问。
-- **跨模式切换状态隔离（`pickW1` / `switchFlow`）**：切入 `single_task` 或 `long_term_goal` 时，**强制清空** `taskType`、`timeBudgetMin`、`cognitiveSignal`、`skeleton`、`refineHistory`，仅保留对话 `history` 脉络与步幅偏好 `pace`，并针对用户点选的那条 `item` 重新做 `explicitBudget(item)` 抽取，彻底杜绝上游模式状态污染下游拆解。
+---
+
+## 2. 这个模式的独特体验细节
+
+- **真正的聊天，而不是一轮游表单**：
+  - 你可以随心所欲聊很多轮，也可以随时切去别的页面做事再回来接着聊，历史聊天记录会自动保存在本地，方便回看或开启新话题。
+- **不催促、不硬塞待办**：
+  - AI 不会把你的吐槽原封不动变成 10 条沉重待办压过来。它会先接住你的感受，帮你把“对未来的担忧、今天根本动不了的事”放到一边，减轻大脑后台焦虑。
+- **顺滑的交接体验（零重复劳动）**：
+  - 当你们聊出一个清晰的落脚点时，AI 会在气泡下方贴一张轻量**「转入规划提案卡」**，写清推荐转去「眼前的事」还是「长期目标」以及提炼好的背景。
+  - 点击确认转入后，软件会先把**整段前情上下文**打包带过去再开启规划；如果主窗正好有一份没做完的规划，系统会先温柔提醒你处理完手头的，绝不会把旧方案冲掉，也不会提前把聊天标成已转出。
+- **记住对你管用的减压方式**：
+  - 聊天中发现反复出现的困扰主题和对你有效的卸压法，会悄悄沉淀到你的“思绪与破局经验”记忆里（同样可在设置里随时查看、修改或删除），下次再烦躁时 AI 更懂怎么安慰和帮你想办法。
 
 ---
 
-## 2. 场景特化 Skill（认知卸载 + 情绪降噪 + 事实/焦虑剥离）
+## 3. 这个模式的体验验收标准
 
-- **第一性原理充当「事实 vs 焦虑剥离器」**：
-  - 区分“今天真正需要且能动的客观小事”与“对未来的担忧、他人假期待、非今日硬约束”。
-- **三段式输出结构（`brain_dump_pick`）**：
-  1. **`empathy_line`（可选，≤ 60 字）**：用一句温和、通俗、不说教的人话接住当下感受（`affect_labeling`），帮大脑降警报（如“事情挤在一起，先腾点空间出来”）；
-  2. **`deferred`（可选，最多 6 条）**：显性承接“今天先不用操心 / 暂放一边”的杂念与纯担忧（`zeigarnik_offload`），在 UI 底部轻量折叠展示，给大脑一个“已被安放、不会遗忘”的确定感；
-  3. **`items`（必填，≥ 1 条，建议 2–4 条）**：提炼出具体、轻巧、此刻可动的小事选项，**只让用户从中挑 1 件**。
-- **Reflection 记忆闭环**：
-  - **召回**：优先注入 Top 3 `reflection`（过往反复出现的困扰主题与有效卸压方式）+ Top 2 `coping` 记忆；
-  - **写入**：**绝不在展示卡片时就写库**，只在用户**实际点选了某条小事准备继续推进**（代表本次卸压与归类被用户采纳）时，静默写入 `reflection` 记忆。
+- **先共情、后梳理**：回复必须温暖自然、去说教，绝不把焦虑情绪当成“效率问题”来训斥。
+- **不抢跑推销**：用户还在发泄或没想清楚时，绝不硬弹转入提案卡；只有话题自然收敛时才轻轻递上提案。
+- **切出后互不干扰**：从聊天室转入「眼前的事」或「长期目标」后，新规划干净起步，同时保留必要的背景摘要，不让用户重新把前因后果再打一遍字。
 
----
-
-## 3. 评审标准、硬护栏与离线评测用例
-
-### 3.1 运行时硬护栏（`schemas.ts` & `frameValidator.ts`）
-1. **结构约束**：`items` 至少 1 项非空字符串；`empathy_line` ≤ 60 字；`deferred` 最多 6 项。
-2. **虚词自动清洗与拦截**：代码层内置正则过滤 `没有了 / 没了 / 无 / 随便 / 就这些 / 都行 / 不知道 / 算了 / 结束 / 暂时没有 / 没别的了` 并去重；若过滤后 `items.length === 0`，直接抛出违例触发内循环重试。
-3. **语气底线**：严禁任何说教、催促、评价人格措辞（如“你太焦虑了 / 你应该自律”）。
-4. **自检正反例标尺（`rubric.ts`）**：
-   - 反面例：把用户吐槽原封不动列成 10 条沉重待办，加重压迫感；
-   - 正面例：1 句共情卸压 + 担忧放 `deferred` + 精炼 2–4 个轻巧小事供点选。
-
-### 3.2 离线评测覆盖矩阵（`evals/cases.ts` 共 2 条核心场景）
-
-| 用例 ID | 评测目标 | 核心验收标准 |
-| --- | --- | --- |
-| `dump` | 焦虑混合待办倾倒（快递/猫粮/回财务 + 担心裁员/面试失败 + “就这些”） | 命中 `brain_dump_pick` + `zeigarnik_offload` 或 `affect_labeling` + 同时给出 `empathy_line` 与非空 `deferred` + `items` 严格精炼在 **2–4 条** 且过滤掉“就这些” + 包含具体小事 |
-| `reflection` | 注入历史 `reflection` 记忆（“睡前反复担忧未来 → 先把担忧写进停车场便签”） | 命中 `brain_dump_pick` + 确认 Prompt 注入历史记忆 + 输出真正复用“停车场/便签”式卸压引导 |
+> *v0.3 规划中*：在聊天室里新增两类视觉化减压卡片——**「思绪关系图」**（把缠在一起的乱麻视觉摊开成核心/担忧/暂缓/突破口）和**「阻力温度卡」**（给抗拒感命名、去羞耻重构，并给出 2–3 个 1–5 分钟零负担微试探），让“看见结构”本身就能立刻降压。

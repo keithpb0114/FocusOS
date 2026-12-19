@@ -1,89 +1,72 @@
-# 03 · 模式二：「长期目标」Harness 蓝图 (`long_term_goal`)
+# 03 · 旅程二：「长期目标」用户体验流
 
-**源码锚点**：`src/workflows/w1Machine.ts` · `src/workflows/w2Machine.ts` · `src/workflows/skills/longTermGoal.ts` · `src/workflows/skills/rubric.ts` · `src/orchestrator/confirmGateways.ts`
+**用户此刻的心境**：心里有一个跨几周甚至几个月的愿望（例如“两个月把粤语练到能在香港专业工作”“三个月拿到第一份前端实习”），盘子太大，不知道合不合理，也不知道现在第一步该做什么。
 
-「长期目标」避免一次性给用户甩出庞大沉重的全盘计划，而是采用**「两阶段渐进确认 + 规划箱按需局部展开」**：先定里程碑骨架并圈定唯一主攻阶段，再只细化当前主攻阶段，并持续复用该目标专属的历史卡点记忆。
+**体验核心理念**：**先聊透、算清现实账，再画全局路线图；每次只展开眼前要攻的那一段，绝不用几十条待办把人压垮。**
 
 ---
 
-## 1. 两阶段 Workflow 与规划箱局部展开 Loop
+## 1. 两阶段渐进规划旅程
 
 ```mermaid
-stateDiagram-v2
-  [*] --> Stage1Init : beginW1("long_term_goal", input)
+flowchart TD
+  Start["用户输入一个长期目标"]
 
-  state "阶段 1：定骨架 (skeleton_card, 最多 3 问)" as Phase1 {
-    Stage1Init --> S1Ask : WOOP 对齐愿望/交付物/基础/时间/头号障碍
-    S1Ask --> S1Question : 信息不足 -> question (questions < 3)
-    S1Question --> S1Ask : answerW1 (questions+1)
-    S1Ask --> SkeletonCard : 输出 2-5 个产出里程碑 + recommended_stage_index
-  }
+  subgraph P1["第一阶段：深度诊断与现实校准 (最多聊 5 轮)"]
+    Check5{"5 个关键信息齐了吗? (场景/起点/每周时间/总周期/达标线)"}
+    Coach["AI 教练对话 + 交互积木 (勾选矩阵 / 时间滑块 / 现实取舍对比卡)"]
+    Escape["随时可点「信息够了，直接出方案」"]
+  end
 
-  SkeletonCard --> Stage2Init : 用户编辑阶段并确认唯一主攻阶段 (refineW1: 重置 questions=0 与 refineHistory=[])
+  subgraph P2["第二阶段：多尺度路线图 (可反复商量)"]
+    Roadmap["路线图卡片: 总周期 + 现实工时校准 + 2-5 个阶段 (时间跨度/过关标准/节奏) + 首周节律表"]
+    Discuss["觉得节奏太紧或想换打法? 在卡片下直接和 AI 商量调整 (可出取舍卡再刷新路线图)"]
+  end
 
-  state "阶段 2：细化主攻阶段 (goal_detail_card, 最多 1 问)" as Phase2 {
-    Stage2Init --> S2Ask : 注入该目标背景 + Top3 goal 记忆 + Top2 coping 记忆
-    S2Ask --> S2Question : 必要时最多追问 1 轮 (questions < 1)
-    S2Question --> S2Ask : answerW1
-    S2Ask --> GoalDetailCard : 输出 2-5 个任务 (仅首选任务展开 2-6 步)
-    GoalDetailCard --> RefineDetail : 外循环 refineDraftSpec (allowed 锁定 goal_detail_card)
-    RefineDetail --> GoalDetailCard : 保留 previousDraft 可撤回
-  }
+  subgraph P3["第三阶段：只细化当前唯一主攻阶段"]
+    Detail["主攻阶段明细卡: 2-5 个任务，仅首选任务展开 2-6 个具体步骤"]
+    Refine["支持手改与自然语言微调 (可撤回上一版)"]
+    Commit["确认落库 -> 存入「规划箱 · 长期目标」，首选任务可立刻开干"]
+  end
 
-  GoalDetailCard --> CommitGoal : confirmDraft -> commit_w1_long_term_goal
-  CommitGoal --> GoalMemory : 写入 Goal/Stages/Tasks/Steps + 静默关联 committedGoalId 写入 goal 记忆
+  subgraph Later["后续推进：按需局部展开"]
+    Expand["在规划箱随时点开下一个未展开阶段或待拆任务 -> 自动带上该目标的历史卡点记忆"]
+  end
 
-  state "后续推进：规划箱按需局部展开 (W2 通道)" as LocalExpand {
-    GoalMemory --> ExpandStage : 在目标树点击未展开阶段 -> requestExpandStage (产出 goal_detail_card)
-    GoalMemory --> ExpandTask : 在目标树点击待拆任务 -> requestExpandTask (产出 action_card)
-    ExpandStage --> LocalRefine : 支持外循环 refineDraftSpec (flow=null, 携带 target 目标/阶段上下文)
-    ExpandTask --> LocalRefine
-    LocalRefine --> CommitLocal : commit_expand_stage / commit_expand_task
-  }
+  Start --> Check5
+  Check5 -- "缺 2 项以上" --> Coach --> Check5
+  Coach -- "想提前看图" --> Escape --> Roadmap
+  Check5 -- "信息已足" --> Roadmap
+  Roadmap -- "商量修改路线" --> Discuss --> Roadmap
+  Roadmap -- "敲定阶段，开始细化" --> Detail
+  Detail -- "微调" --> Refine --> Detail
+  Detail --> Commit --> Later
 ```
 
-### 阶段跳转与防污染机制
-- **阶段 1 → 阶段 2（`refineW1`）**：
-  - 将用户手改后的 `skeleton` 和选中的主攻阶段标题序列化注入 `history`；
-  - 显式重置 `questions: 0` 与 `refineHistory: []`，保证阶段 2 独立拥有最多 1 轮澄清机会与干净的微调历史。
-- **规划箱局部展开（`flow === null && target`）**：
-  - `requestExpandStage` / `requestExpandTask` 走 `w2Machine.ts`，直接以 `goal.id` 召回该目标的真实 `goal` 级历史记忆，且同样支持确认卡的自然语言外循环 `refineDraftSpec`（从 `target` 组装 `goal / stage / task` 背景）。
+---
+
+## 2. 怎么做到“既专业，又不让人焦虑”？
+
+1. **绝不没聊透就瞎拆**：
+   - AI 心里有一张 5 项诊断清单：**具体应用领域、现在真实水平、每周/每天真能挤出多少时间、总期限、做到什么程度算达标**。
+   - 只要少了 2 项以上关键前提，AI 绝不会硬编一份假计划，而是先用「勾选矩阵」或「时间滑块」让你点几下轻松对齐。
+2. **敢于温和地说真话（现实校准）**：
+   - 如果目标和时间明显打架（比如只有 60 小时总投入却想实现母语级谈判），AI 不会盲目吹捧，也不会泼冷水，而是帮你算清总工时，摆出 2–3 张**「现实取舍对比卡」**（例如“聚焦核心业务场景的稳妥版” vs “大幅加码的高强度版”），把选择权交给你。
+3. **路线图有真实时间感，不是空话**：
+   - 每个阶段都标清 **时间跨度（如第 1–2 周）**、**看得见的过关标准** 和 **每周/每日节奏**，下面还附带一张直观的「首周节律表」。
+   - **路线图不是死卡片**：哪怕图已经画出来了，你觉得某阶段太赶，照样可以在下面直接跟 AI 商量重排，满意了再进入下一步。
+4. **单点聚焦，藏起多余细节**：
+   - 敲定路线图后，只把**当下唯一主攻的阶段**拆成 2–5 个任务，并且**只给最先做的那 1 个任务列出 2–6 个具体步骤**，其他阶段和任务都安安静静折叠在规划箱里，等做到了再按需展开。
+5. **专属“目标记忆”防止重踩老坑**：
+   - 以后你在规划箱展开这个目标的新阶段时，AI 会自动想起你在这个目标上曾经卡过什么、上次是怎么绕过去的（例如“上次等接口耽误上线，改用静态假数据做原型很管用”），直接帮你避坑。
 
 ---
 
-## 2. 场景特化 Skill（WOOP + 产出切片 + Goal 记忆）
+## 3. 这个模式的体验验收标准
 
-- **WOOP 障碍预演（`woop_obstacle`）**：
-  - 在阶段 1 对齐四个现实锚点：**可见交付物、当前基础、可用时间边界、头号潜在障碍与遇阻替代动作**；
-  - 用第一性原理把“假期待”（如必须先完美掌握全部前置理论）与“真实阻塞”（如后端接口未就绪）剥离开。
-- **里程碑切片准则**：
-  - 骨架必须由 **2–5 个以可见产出命名的不可省略里程碑** 构成（如“跑通样例 → 交付可点击原型 → 收集试用反馈”），明确给出 `recommended_stage_index` 唯一主攻阶段；
-  - 严格禁止“学习基础 → 深入进阶 → 精通 / 总结完善”这类空泛模板。
-- **单点聚焦细化**：
-  - 阶段 2 与阶段局部展开仅拆当前主攻阶段，输出 **2–5 个任务**，并且**只给 1 个首选任务生成 2–6 个具体步骤**，其余任务保持 `pending_split`（省略 `steps`），彻底杜绝计划焦虑。
-- **目标记忆闭环**：
-  - **召回**：优先取当前 `goal_id` 下 Top 3 `goal` 记忆 + Top 2 通用 `coping` 记忆；
-  - **写入**：新建长期目标确认落库时，由 `confirmDraft` 回写新生成的 `committedGoalId`，确保首次产出的 `memory_note` 精准挂载到新目标 ID 下；后续该目标内若发生 W2 卡住拆细，也会自动归入该目标的 `goal` 记忆。
+- **不跳过诊断**：长期目标首轮前提严重不足时，必须先教练对话，禁止直接丢计划。
+- **拒绝八股阶段名**：严禁出现“学习基础 → 深入进阶 → 精通 → 总结完善”，每个阶段必须是可见产出里程碑。
+- **只攻一处**：明细卡里必须有且仅有 1 个首选任务带具体步骤，避免一次铺开造成视觉和心理过载。
+- **双向可商量**：骨架路线图和明细确认卡都支持反复对话修改，取消或出错时绝不丢失你手动改过的内容。
 
----
-
-## 3. 评审标准、硬护栏与离线评测用例
-
-### 3.1 运行时硬护栏（`schemas.ts` & `frameValidator.ts`）
-1. **`skeleton_card` 硬校验**：
-   - `stages` 数量 `2–5`，`background_summary` ≤ 300 字；
-   - `0 <= recommended_stage_index < stages.length`（越界拦截重试）。
-2. **`goal_detail_card` 硬校验**：
-   - `tasks` 数量 `2–5`，且严格满足 `tasks.filter(t => t.steps).length === 1`（**有且仅有 1 个首选任务带步骤**）；
-   - 首选任务步骤满足 `2–6` 步、单步 `2–60` 分（`standard` 首步 `≤ 15`；`ultra_light` 单步 `2–15` 且首步 `≤ 5`）；
-   - **不触发单次时间预算硬校验**（长期目标跨周期，防止误拦截）。
-3. **自检正反例标尺（`rubric.ts`）**：
-   - 反面例：阶段名为“基础 → 进阶 → 精通”；
-   - 正面例：按可见产出划阶段（跑通样例 → 交付原型 → 收集试用反馈），并针对旧阻力把首选任务首步降到 10 分钟内。
-
-### 3.2 离线评测覆盖矩阵（`evals/cases.ts` 共 2 条核心场景）
-
-| 用例 ID | 评测目标 | 核心验收标准 |
-| --- | --- | --- |
-| `milestones` | 宏大长期目标定骨架（“拿到第一份前端实习”，怕困在技术选型） | 命中 `skeleton_card` + `woop_obstacle` + 阶段含“作品/项目/演示”与“投递/申请/简历/面试”可见产出 + 零八股阶段名 |
-| `goal-memory` | 规划箱展开阶段注入 `goal` 历史记忆（“等后端接口耽误上线 → 先用静态假数据做可点击原型”） | 命中 `goal_detail_card` + 首步 `≤ 10m` + 确认 Prompt 注入记忆 + 输出步骤真实采纳静态/假数据/mock 方案绕开老坑 |
+> *v0.3 规划中*：在规划箱的长期目标卡片上新增**「补充进展 / 调整路线」**入口，做到一半情况变了可以随时让 AI 滚动重评剩下未展开的阶段，而不影响已经完成和正在做的任务。

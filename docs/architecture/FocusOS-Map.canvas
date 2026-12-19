@@ -1,197 +1,197 @@
 {
   "nodes": [
     {
-      "id": "group-arch",
+      "id": "group-top-left",
       "type": "group",
-      "x": -760,
+      "x": -820,
       "y": -560,
-      "width": 760,
-      "height": 420,
+      "width": 780,
+      "height": 400,
       "color": "5",
-      "label": "一 · 全局系统架构与红线 (LikeC4 + ER + 三窗口)"
+      "label": "一 · 产品空间与页面地图 (用户能看到什么)"
     },
     {
-      "id": "group-harness",
+      "id": "group-top-right",
       "type": "group",
-      "x": 60,
+      "x": 20,
       "y": -560,
-      "width": 760,
-      "height": 420,
+      "width": 800,
+      "height": 400,
       "color": "3",
-      "label": "二 · 小型 Agent Harness 总控 (双层 Loop + 硬护栏 + 记忆 + 离线评测)"
+      "label": "二 · AI 教练大脑、4 种交互积木与透明记忆"
     },
     {
       "id": "group-modes",
       "type": "group",
-      "x": -760,
-      "y": -60,
-      "width": 1580,
-      "height": 440,
+      "x": -820,
+      "y": -80,
+      "width": 1640,
+      "height": 430,
       "color": "4",
-      "label": "三 · 三大核心入口模式 Harness (各自 Workflow / Loop / Skill / 评审标准)"
+      "label": "三 · 三大核心入口的用户体验旅程 (怎么接住人 -> 怎么互动 -> 怎么算达标)"
     },
     {
       "id": "group-exec",
       "type": "group",
-      "x": -760,
-      "y": 440,
-      "width": 1580,
-      "height": 340,
+      "x": -820,
+      "y": 420,
+      "width": 1640,
+      "height": 330,
       "color": "6",
-      "label": "四 · 执行计时、桌面护航盾与 W2 卡住再拆细闭环"
+      "label": "四 · 专注执行陪伴、温柔拉回与体验验收红线"
     },
     {
       "id": "node-readme",
       "type": "file",
       "file": "architecture/README.md",
-      "x": -720,
+      "x": -780,
       "y": -500,
-      "width": 330,
-      "height": 320
+      "width": 340,
+      "height": 300
     },
     {
-      "id": "node-system",
+      "id": "node-space",
       "type": "file",
       "file": "architecture/00-system-overview.md",
-      "x": -360,
+      "x": -410,
       "y": -500,
-      "width": 330,
-      "height": 320
+      "width": 340,
+      "height": 300
     },
     {
-      "id": "node-harness",
+      "id": "node-brain",
       "type": "file",
       "file": "architecture/01-harness-overview.md",
-      "x": 100,
+      "x": 60,
       "y": -500,
-      "width": 350,
-      "height": 320
+      "width": 380,
+      "height": 300
     },
     {
-      "id": "node-c4-tip",
+      "id": "node-c4-guide",
       "type": "text",
-      "x": 480,
+      "x": 470,
       "y": -500,
       "width": 310,
-      "height": 320,
+      "height": 300,
       "color": "2",
-      "text": "### 交互式 C4 下钻图\n\n文件：`docs/architecture/focusos.c4`\n\n包含 **8 个可交互视图**：\n1. 系统上下文全景\n2. FocusOS 六层单向依赖（可点击下钻）\n3. Agent Harness 内核全貌\n4. 编排、计时与护航层\n5. 动态链路：眼前的事双层 Loop\n6. 动态链路：长期目标两阶段\n7. 动态链路：理清思绪卸压转入\n8. 动态链路：护航盾 + W2 拆细\n\n打开方式：VS Code LikeC4 插件预览，或运行 `npx likec4 start docs/architecture`"
+      "text": "### 可点击下钻的体验地图\n\n文件：`docs/architecture/focusos.c4`\n\n**7 个纯产品体验视角视图**（零代码名词）：\n1. 产品体验全景地图\n2. 用户页面与三窗口地图\n3. AI 教练大脑与体验把关\n4. 旅程一：眼前的事\n5. 旅程二：长期目标\n6. 旅程三：理清思绪聊天室\n7. 旅程四：专注陪伴与拉回\n\n在 VS Code 点预览，或运行 `npx likec4 start docs/architecture` 用浏览器看。"
     },
     {
       "id": "node-single",
       "type": "file",
       "file": "architecture/02-mode-single-task.md",
-      "x": -720,
-      "y": 0,
-      "width": 470,
-      "height": 340,
+      "x": -780,
+      "y": -20,
+      "width": 500,
+      "height": 330,
       "color": "4"
     },
     {
       "id": "node-goal",
       "type": "file",
       "file": "architecture/03-mode-long-term-goal.md",
-      "x": -210,
-      "y": 0,
-      "width": 470,
-      "height": 340,
+      "x": -250,
+      "y": -20,
+      "width": 500,
+      "height": 330,
       "color": "4"
     },
     {
       "id": "node-dump",
       "type": "file",
       "file": "architecture/04-mode-brain-dump.md",
-      "x": 300,
-      "y": 0,
-      "width": 480,
-      "height": 340,
+      "x": 280,
+      "y": -20,
+      "width": 500,
+      "height": 330,
       "color": "4"
     },
     {
-      "id": "node-guard",
+      "id": "node-exec",
       "type": "file",
       "file": "architecture/05-execution-and-guard.md",
-      "x": -720,
-      "y": 500,
-      "width": 980,
-      "height": 240,
+      "x": -780,
+      "y": 480,
+      "width": 1030,
+      "height": 230,
       "color": "6"
     },
     {
-      "id": "node-eval-summary",
+      "id": "node-redlines",
       "type": "text",
-      "x": 300,
-      "y": 500,
-      "width": 480,
-      "height": 240,
+      "x": 280,
+      "y": 480,
+      "width": 500,
+      "height": 230,
       "color": "1",
-      "text": "### 评审与验收铁律\n\n- **单向依赖红线**：`npm run test` 内 `boundaries.test.ts` 强制守护\n- **6 处统一边界**：非 `split` 统一 `2–6` 步 / `2–60` 分；`W2` 冻结 `2–3` 步 / `2–5` 分\n- **离线评测**：`npm run eval:ai` 跑 20 条真实场景 × 8 维确定性打分（零额外 API 费）\n- **活蓝图同步**：改分层、Loop、Skill、护栏或评测标准时，同步更新 `focusos.c4` 与对应文档"
+      "text": "### 5 条不可妥协的体验红线\n\n1. **绝不擅自替用户落盘**：所有方案先经可编辑确认卡，用户亲手确认才保存。\n2. **不评判、不说教**：先接住阻力与情绪，再给极轻的第一步。\n3. **不跳过诊断、不甩八股**：长期目标先对齐现实算清工时，拒绝“基础→进阶→精通”。\n4. **护航克制、零标题隐私**：仅开启且计时中轻提醒，不强拦、不存窗口标题。\n5. **已专注时间一秒不丢**：卡住重拆或调整，绝不丢失或倒扣已投入时长。"
     }
   ],
   "edges": [
     {
-      "id": "edge-sys-harness",
-      "fromNode": "node-system",
+      "id": "edge-space-brain",
+      "fromNode": "node-space",
       "fromSide": "right",
-      "toNode": "node-harness",
+      "toNode": "node-brain",
       "toSide": "left",
-      "label": "单向边界约束 + 数据与记忆底座"
+      "label": "页面承接交互 / 大脑负责规划与质检"
     },
     {
-      "id": "edge-harness-single",
-      "fromNode": "node-harness",
+      "id": "edge-brain-single",
+      "fromNode": "node-brain",
       "fromSide": "bottom",
       "toNode": "node-single",
       "toSide": "top",
-      "label": "共享双层 Loop / 第一性原理 / 6张认知卡 / 硬护栏"
+      "label": "5 类处境分流 + 预算贴合"
     },
     {
-      "id": "edge-harness-goal",
-      "fromNode": "node-harness",
+      "id": "edge-brain-goal",
+      "fromNode": "node-brain",
       "fromSide": "bottom",
       "toNode": "node-goal",
       "toSide": "top",
-      "label": "WOOP + 两阶段确认 + Goal 记忆"
+      "label": "5 项诊断 + 多尺度路线图 + 只攻一段"
     },
     {
-      "id": "edge-harness-dump",
-      "fromNode": "node-harness",
+      "id": "edge-brain-dump",
+      "fromNode": "node-brain",
       "fromSide": "bottom",
       "toNode": "node-dump",
       "toSide": "top",
-      "label": "卸压 + deferred + Reflection 记忆"
+      "label": "自由聊透卸压 + 提案卡交接"
     },
     {
-      "id": "edge-dump-single",
+      "id": "edge-dump-handoff",
       "fromNode": "node-dump",
       "fromSide": "left",
       "toNode": "node-goal",
       "toSide": "right",
-      "label": "pickW1 清空残留并转入"
+      "label": "聊透后带前情一键转入规划"
     },
     {
       "id": "edge-single-exec",
       "fromNode": "node-single",
       "fromSide": "bottom",
-      "toNode": "node-guard",
+      "toNode": "node-exec",
       "toSide": "top",
-      "label": "confirmDraft 落库 -> 启动计时与护航"
+      "label": "确认后立刻开始 -> 悬浮微条轻陪伴"
     },
     {
       "id": "edge-goal-exec",
       "fromNode": "node-goal",
       "fromSide": "bottom",
-      "toNode": "node-guard",
+      "toNode": "node-exec",
       "toSide": "top",
-      "label": "首选任务入今日焦点 -> 执行 / 局部展开"
+      "label": "首选任务开始推进 / 后续按需展开"
     },
     {
-      "id": "edge-exec-harness",
-      "fromNode": "node-guard",
+      "id": "edge-exec-redlines",
+      "fromNode": "node-exec",
       "fromSide": "right",
-      "toNode": "node-eval-summary",
+      "toNode": "node-redlines",
       "toSide": "left",
-      "label": "W2 破局记忆回流 & 20 场景评测兜底"
+      "label": "20 个真实场景考卷 + 5 条体验红线兜底"
     }
   ]
 }
