@@ -29,11 +29,41 @@ it('敏感记忆不静默写入、不进备份或提示，过滤在 Top N 之前
   const data = { ...emptyData(), ai_memories: [...unsafe, safe] }
   const exported = exportData(data)
   expect(JSON.parse(exported).ai_memories).toEqual([safe])
-  expect(parseBackup(JSON.stringify(data)).ai_memories).toEqual([safe])
+  expect(() => parseBackup(JSON.stringify(data))).toThrow(/敏感凭据/)
+  expect(parseBackup(exported).ai_memories).toEqual([safe])
   const spec = requestW1(beginW1('single_task', '写稿'), false, undefined, data.ai_memories)
   expect(spec.hits).toBe(1)
   expect(spec.prompt).toContain(safe.effective_strategy)
   expect(spec.prompt).not.toContain('example')
+})
+
+it('备份全业务实体递归拦截凭据，含路线图、任务背景、步骤和偏好', () => {
+  const data = emptyData()
+  data.goals.push({ id: 'g', title: '目标', background_summary: '', status: 'active', created_at: 1 })
+  data.stages.push({ id: 's', goal_id: 'g', title: '阶段', sort_order: 0, status: 'active' })
+  data.tasks.push({
+    id: 't', title: '任务', background_summary: '', goal_id: 'g', stage_id: 's', status: 'active', is_today_focus: false,
+  })
+  data.micro_steps.push({
+    id: 'm', task_id: 't', title: '步骤', est_minutes: 3, stuck_count: 0, status: 'todo', sort_order: 0, is_deleted: false,
+  })
+  expect(parseBackup(exportData(data)).goals[0].title).toBe('目标')
+  for (const inject of [
+    (d: typeof data) => { d.goals[0].feasibility_note = '约60小时 sk-example-only' },
+    (d: typeof data) => { d.goals[0].background_summary = '密码：example-only' },
+    (d: typeof data) => { d.goals[0].horizon = 'bearer example-only' },
+    (d: typeof data) => { d.stages[0].milestone = 'api_key=example-only' },
+    (d: typeof data) => { d.stages[0].rhythm = JSON.stringify([{ data: '{"password":"example-only"}' }]) },
+    (d: typeof data) => { d.tasks[0].title = 'sk-example-only' },
+    (d: typeof data) => { d.tasks[0].background_summary = 'secret=example-only' },
+    (d: typeof data) => { d.micro_steps[0].title = '密码是example-only' },
+    (d: typeof data) => { d.execution_preferences.habits = ['sk-example-only'] },
+  ]) {
+    const unsafe = structuredClone(data)
+    inject(unsafe)
+    expect(() => exportData(unsafe)).toThrow(/敏感凭据/)
+    expect(() => parseBackup(JSON.stringify(unsafe))).toThrow(/敏感凭据/)
+  }
 })
 
 it('浏览器和 SQLite 适配器均在写入或替换数据前拒绝敏感记忆', async () => {

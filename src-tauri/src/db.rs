@@ -34,7 +34,8 @@ mod m3_tests {
             "commit_w1_long_term_goal",
             json!({
               "goal_id":"g","title":"论文","background_summary":"背景","created_at":1,
-              "stages":[{"id":"s","title":"材料"},{"id":"x","title":"写作"}],
+              "horizon":"八周","feasibility_note":"每周五小时",
+              "stages":[{"id":"s","title":"材料","timeframe":"第一周","milestone":"证据清单","rhythm":"每天一篇"},{"id":"x","title":"写作"}],
               "stage_id":"s","tasks":[task("t",true),task("u",false)]
             }),
         )
@@ -45,6 +46,12 @@ mod m3_tests {
     fn long_term_and_local_expansion() {
         let db = setup();
         let d = snapshot(&db);
+        assert_eq!(d["goals"][0]["horizon"], "八周");
+        assert_eq!(d["goals"][0]["feasibility_note"], "每周五小时");
+        assert_eq!(d["stages"][0]["timeframe"], "第一周");
+        assert_eq!(d["stages"][0]["milestone"], "证据清单");
+        assert_eq!(d["stages"][0]["rhythm"], "每天一篇");
+        assert_eq!(d["stages"][1]["rhythm"], Value::Null);
         assert_eq!(d["stages"][1]["status"], "unexpanded");
         assert_eq!(d["tasks"][1]["status"], "pending_split");
         assert_eq!(d["micro_steps"].as_array().unwrap().len(), 2);
@@ -108,6 +115,7 @@ pub fn init(c: Connection) -> Result<Db> {
     CREATE TABLE IF NOT EXISTS execution_preferences(id INTEGER PRIMARY KEY CHECK(id=1), step_mode TEXT DEFAULT 'standard', resistance TEXT DEFAULT '{}', habits TEXT DEFAULT '[]');
     INSERT OR IGNORE INTO execution_preferences(id) VALUES(1);
     CREATE TABLE IF NOT EXISTS ai_memories(id TEXT PRIMARY KEY, scope TEXT NOT NULL CHECK(scope IN ('goal','reflection','coping')), goal_id TEXT, source_split_group_id TEXT, topic TEXT NOT NULL CHECK(length(topic) BETWEEN 1 AND 40), difficulty TEXT NOT NULL CHECK(length(difficulty)<=80), effective_strategy TEXT NOT NULL CHECK(length(effective_strategy)<=100), cognitive_tag TEXT, use_count INTEGER NOT NULL DEFAULT 1 CHECK(use_count>=1), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, CHECK((scope='goal')=(goal_id IS NOT NULL)));
+    CREATE TABLE IF NOT EXISTS thought_threads(id TEXT PRIMARY KEY, title TEXT NOT NULL, messages TEXT NOT NULL DEFAULT '[]', handed_off_to TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS debug_logs(id TEXT PRIMARY KEY, created_at INTEGER, workflow TEXT, attempt INTEGER, result TEXT, local_ms INTEGER, api_ms INTEGER, trace TEXT);")?;
     if !c.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('debug_logs') WHERE name='trace')",
@@ -122,6 +130,21 @@ pub fn init(c: Connection) -> Result<Db> {
         |r| r.get::<_, bool>(0),
     )? {
         c.execute_batch("ALTER TABLE micro_steps ADD COLUMN split_group_id TEXT")?;
+    }
+    for (table, column) in [
+        ("goals", "horizon"),
+        ("goals", "feasibility_note"),
+        ("stages", "timeframe"),
+        ("stages", "milestone"),
+        ("stages", "rhythm"),
+    ] {
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+            [table, column],
+            |r| r.get::<_, bool>(0),
+        )? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        }
     }
     for table in ["goals", "stages", "tasks"] {
         if !c.query_row(
@@ -191,10 +214,12 @@ fn rows(c: &Connection, query: &str) -> Result<Vec<Value>> {
                 | "guard_enabled_default"
                 | "onboarding_completed"
                 | "disclosure_accepted" => json!(row.get::<_, bool>(i)?),
-                "distraction_keywords" | "distraction_processes" | "habits" | "resistance" => {
-                    serde_json::from_str(&row.get::<_, String>(i)?)
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?
-                }
+                "distraction_keywords"
+                | "distraction_processes"
+                | "habits"
+                | "resistance"
+                | "messages" => serde_json::from_str(&row.get::<_, String>(i)?)
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?,
                 _ => match row.get_ref(i)? {
                     ValueRef::Integer(n) => json!(n),
                     ValueRef::Text(_) => json!(row.get::<_, String>(i)?),
@@ -217,6 +242,7 @@ fn load(c: &Connection) -> Result<Value> {
         "active_timer_state":rows(c,"SELECT * FROM active_timer_state")?.pop(),
         "settings":rows(c,"SELECT api_key,theme,disclosure_accepted,guard_enabled_default,guard_grace_sec,idle_pause_min,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
         "execution_preferences":rows(c,"SELECT step_mode,resistance,habits FROM execution_preferences")?.pop(),
+        "thought_threads":rows(c,"SELECT * FROM thought_threads ORDER BY updated_at DESC, rowid DESC LIMIT 20")?,
         "ai_memories":rows(c,"SELECT * FROM ai_memories ORDER BY use_count DESC, updated_at DESC")?,
         "debug_logs":rows(c,"SELECT * FROM debug_logs ORDER BY rowid DESC LIMIT 50")?
     }))
@@ -435,6 +461,9 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    UpsertThoughtThread { payload: Value },
+    DeleteThoughtThread { payload: Value },
+    ClearThoughtThreads,
     UpsertAiMemory { payload: Value },
     DeleteAiMemory { payload: Value },
     ClearAiMemories { payload: Value },
@@ -463,6 +492,9 @@ pub struct StagePlan {
 }
 #[derive(Deserialize)]
 struct StageInput {
+    timeframe: Option<String>,
+    milestone: Option<String>,
+    rhythm: Option<String>,
     id: String,
     title: String,
 }
@@ -470,6 +502,8 @@ struct StageInput {
 pub struct GoalPlan {
     #[serde(flatten)]
     detail: StagePlan,
+    horizon: Option<String>,
+    feasibility_note: Option<String>,
     title: String,
     background_summary: String,
     created_at: i64,
@@ -482,19 +516,21 @@ fn db_commit_w1_long_term_goal(c: &Connection, p: GoalPlan) -> Result<()> {
             && p.background_summary.chars().count() <= 300,
     )?;
     c.execute(
-        "INSERT INTO goals(id,title,background_summary,created_at,status) VALUES(?,?,?,?,'active')",
+        "INSERT INTO goals(id,title,background_summary,created_at,horizon,feasibility_note,status) VALUES(?,?,?,?,?,?,'active')",
         params![
             p.detail.goal_id,
             p.title,
             p.background_summary,
-            p.created_at
+            p.created_at,
+            p.horizon,
+            p.feasibility_note
         ],
     )?;
     for (i, s) in p.stages.iter().enumerate() {
         require(!s.title.trim().is_empty())?;
         c.execute(
-            "INSERT INTO stages(id,goal_id,title,sort_order,status) VALUES(?,?,?,?,'unexpanded')",
-            params![s.id, p.detail.goal_id, s.title, i],
+            "INSERT INTO stages(id,goal_id,title,sort_order,timeframe,milestone,rhythm,status) VALUES(?,?,?,?,?,?,?,'unexpanded')",
+            params![s.id, p.detail.goal_id, s.title, i, s.timeframe, s.milestone, s.rhythm],
         )?;
     }
     db_commit_expand_stage(c, p.detail)
@@ -569,6 +605,74 @@ fn delete_parent(c: &Connection, parent: &str, id: &str) -> Result<()> {
     c.execute(&format!("UPDATE micro_steps SET is_deleted=1 WHERE task_id IN (SELECT id FROM tasks WHERE {key}=?)"),[id])?;
     require(!c.query_row("SELECT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.is_deleted)",[],|r|r.get::<_,bool>(0))?)
 }
+// The TS adapters check before IPC. Also reject credentials on direct IPC/import.
+fn sensitive_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let s = lower.as_str();
+    s.match_indices("sk-").any(|(i, _)| {
+        !s[..i].ends_with(|ch: char| ch.is_ascii_alphanumeric())
+            && s[i + 3..]
+                .starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+    }) || s.replace([' ', '-', '_'], "").contains("apikey")
+        || s.contains("bearer ")
+        || [
+            "密码",
+            "口令",
+            "密钥",
+            "password",
+            "passwd",
+            "access_token",
+            "access-token",
+            "access token",
+            "secret",
+        ]
+        .iter()
+        .any(|label| {
+            s.match_indices(label).any(|(i, _)| {
+                let rest = s[i + label.len()..].trim_start_matches(['"', '\'']);
+                rest.starts_with([':', '：', '=', '是', '为'])
+                    || rest.starts_with(char::is_whitespace)
+            })
+        })
+}
+fn sensitive(value: &Value) -> bool {
+    match value {
+        Value::String(s) => sensitive_text(s),
+        Value::Array(items) => items.iter().any(sensitive),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, v)| sensitive_text(&format!("{key}:")) || sensitive(v)),
+        _ => false,
+    }
+}
+fn insert_thread(c: &Connection, p: &Value) -> Result<()> {
+    require(
+        !sensitive(p)
+            && p["id"].is_string()
+            && p["title"].is_string()
+            && (p["handed_off_to"].is_null()
+                || matches!(
+                    p["handed_off_to"].as_str(),
+                    Some("single_task" | "long_term_goal")
+                )),
+    )?;
+    let messages = p["messages"]
+        .as_array()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let recent = &messages[messages.len().saturating_sub(40)..];
+    c.execute(
+        "INSERT INTO thought_threads(id,title,messages,handed_off_to,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        params![p["id"].as_str(), p["title"].as_str(), json!(recent).to_string(),
+            p["handed_off_to"].as_str(), p["created_at"].as_i64(), p["updated_at"].as_i64()],
+    )?;
+    Ok(())
+}
+fn trim_threads(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "DELETE FROM thought_threads WHERE rowid NOT IN
+        (SELECT rowid FROM thought_threads ORDER BY updated_at DESC, rowid DESC LIMIT 20)",
+    )
+}
 fn trim_memories(c: &Connection) -> Result<()> {
     c.execute_batch(
         "DELETE FROM ai_memories WHERE id NOT IN
@@ -578,7 +682,7 @@ fn trim_memories(c: &Connection) -> Result<()> {
 fn upsert_memory(c: &Connection, mut p: Value) -> Result<()> {
     let normalize = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
     let topic = normalize(p["topic"].as_str().unwrap_or_default());
-    require(!topic.is_empty())?;
+    require(!topic.is_empty() && !sensitive(&p))?;
     let entries = rows(c, "SELECT * FROM ai_memories")?;
     let old = entries.iter().find(|m| m["id"] == p["id"]).or_else(|| {
         entries.iter().find(|m| {
@@ -594,7 +698,9 @@ fn upsert_memory(c: &Connection, mut p: Value) -> Result<()> {
         let increment = i64::from(m["id"] != p["id"]);
         p["id"] = m["id"].clone();
         p["created_at"] = m["created_at"].clone();
-        let count = m["use_count"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+        let count = m["use_count"]
+            .as_i64()
+            .ok_or(rusqlite::Error::InvalidQuery)?;
         p["use_count"] = json!(count + increment);
         if p["source_split_group_id"].is_null() {
             p["source_split_group_id"] = m["source_split_group_id"].clone();
@@ -606,6 +712,22 @@ fn upsert_memory(c: &Connection, mut p: Value) -> Result<()> {
 }
 fn change(c: &Connection, p: Change) -> Result<()> {
     let n = match p {
+        Change::UpsertThoughtThread { payload } => {
+            c.execute(
+                "DELETE FROM thought_threads WHERE id=?",
+                [payload["id"].as_str()],
+            )?;
+            insert_thread(c, &payload)?;
+            return trim_threads(c);
+        }
+        Change::DeleteThoughtThread { payload } => {
+            c.execute(
+                "DELETE FROM thought_threads WHERE id=?",
+                [payload["id"].as_str()],
+            )?;
+            return Ok(());
+        }
+        Change::ClearThoughtThreads => return c.execute_batch("DELETE FROM thought_threads"),
         Change::UpsertAiMemory { payload } => return upsert_memory(c, payload),
         Change::DeleteAiMemory { payload } => {
             c.execute(
@@ -704,7 +826,7 @@ fn change(c: &Connection, p: Change) -> Result<()> {
     require(n == 1)
 }
 fn clear(c: &Connection) -> Result<()> {
-    c.execute_batch("DELETE FROM active_timer_state;DELETE FROM step_sessions;DELETE FROM schedule_blocks;DELETE FROM micro_steps;DELETE FROM tasks;DELETE FROM stages;DELETE FROM goals;DELETE FROM ai_memories WHERE scope='goal';")
+    c.execute_batch("DELETE FROM active_timer_state;DELETE FROM step_sessions;DELETE FROM schedule_blocks;DELETE FROM micro_steps;DELETE FROM tasks;DELETE FROM stages;DELETE FROM goals;DELETE FROM thought_threads;DELETE FROM ai_memories WHERE scope='goal';")
 }
 #[tauri::command]
 pub fn db_commit_w1_single_task(db: State<Db>, payload: Plan) -> Result<(), String> {
@@ -763,8 +885,8 @@ pub fn db_clear_plaintext_api_key(db: State<Db>) -> Result<(), String> {
 
 fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
     for (table,columns) in [
-        ("goals","id,title,background_summary,status,created_at,is_deleted"),
-        ("stages","id,goal_id,title,sort_order,status,is_deleted"),
+        ("goals","id,title,background_summary,status,created_at,is_deleted,horizon,feasibility_note"),
+        ("stages","id,goal_id,title,sort_order,status,is_deleted,timeframe,milestone,rhythm"),
         ("tasks","id,goal_id,stage_id,title,background_summary,status,is_today_focus,is_deleted"),
         ("micro_steps","id,task_id,title,est_minutes,stuck_count,status,sort_order,is_deleted,completed_at,split_group_id"),
         ("schedule_blocks","id,task_id,local_date,sort_order"),
@@ -774,6 +896,17 @@ fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
         let fields=columns.split(',').map(|key|if key=="is_deleted" {"coalesce(value->>'is_deleted',0)".into()} else {format!("value->>'{key}'")}).collect::<Vec<_>>().join(",");
         c.execute(&format!("INSERT INTO {table}({columns}) SELECT {fields} FROM json_each(?)"),[p[table].to_string()])?;
     }
+    if let Some(threads) = p.get("thought_threads") {
+        for thread in threads
+            .as_array()
+            .ok_or(rusqlite::Error::InvalidQuery)?
+            .iter()
+            .rev()
+        {
+            insert_thread(c, thread)?;
+        }
+        trim_threads(c)?;
+    }
     Ok(())
 }
 fn import_data(c: &Connection, p: &Value) -> Result<()> {
@@ -781,7 +914,7 @@ fn import_data(c: &Connection, p: &Value) -> Result<()> {
     c.execute("DELETE FROM ai_memories", [])?;
     insert_entities(c, p)?;
     if let Some(memories) = p.get("ai_memories") {
-        require(memories.is_array())?;
+        require(memories.is_array() && !sensitive(memories))?;
         c.execute("INSERT INTO ai_memories(id,scope,goal_id,source_split_group_id,topic,difficulty,effective_strategy,cognitive_tag,use_count,created_at,updated_at)
             SELECT value->>'id',value->>'scope',value->>'goal_id',value->>'source_split_group_id',value->>'topic',value->>'difficulty',value->>'effective_strategy',value->>'cognitive_tag',value->>'use_count',value->>'created_at',value->>'updated_at'
             FROM json_each(?) WHERE value->>'scope' != 'goal' OR value->>'goal_id' IN (SELECT id FROM goals)", [memories.to_string()])?;

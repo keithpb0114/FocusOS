@@ -250,10 +250,120 @@ fn schema_and_plan() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        11
+        12
     );
     assert!(insert_step(&c, "missing", &step("c"), 2, 0, None).is_err());
 }
+fn thread(n: usize) -> Value {
+    json!({"id":n.to_string(),"title":"工作","created_at":1,"updated_at":n,
+        "messages":[{"id":"a","role":"user","content":"周五交稿","created_at":1},
+                    {"id":"b","role":"assistant","content":"先聊聊","created_at":2,
+                     "widgets":[{"kind":"chip_matrix","title":"方向","groups":[{"id":"topic","label":"方向","options":["期限","范围"]}]}]}]})
+}
+
+#[test]
+fn thread_limits_privacy_and_isolated_clear() {
+    let db = setup();
+    let apply = |kind: &str, payload: Value| {
+        let command = serde_json::from_value(json!({"kind":kind,"payload":payload})).unwrap();
+        db.write(|c| change(c, command))
+    };
+    apply(
+        "upsert_ai_memory",
+        json!({"id":"m","scope":"reflection","topic":"写稿","difficulty":"开头",
+        "effective_strategy":"先口述","created_at":1,"updated_at":1,"use_count":1}),
+    )
+    .unwrap();
+    for i in (0..22).rev() {
+        apply("upsert_thought_thread", thread(i)).unwrap();
+    }
+    let before = snapshot(&db);
+    let threads = &before["thought_threads"];
+    assert_eq!(threads.as_array().unwrap().len(), 20);
+    assert_eq!(threads[0]["messages"], thread(21)["messages"]);
+    assert_eq!(threads[19]["id"], "2");
+    let mut bad = thread(21);
+    bad["messages"][1]["widgets"][0]["groups"][0]["options"][1] = json!("sk-test-only");
+    assert!(apply("upsert_thought_thread", bad).is_err());
+    assert_eq!(snapshot(&db), before);
+    let mut updated = thread(2);
+    updated["updated_at"] = json!(24);
+    updated["messages"] = json!((0..42)
+        .map(|i| json!({"id":i.to_string(),"role":"user","content":"文本","created_at":i}))
+        .collect::<Vec<_>>());
+    apply("upsert_thought_thread", updated).unwrap();
+    assert_eq!(
+        snapshot(&db)["thought_threads"][0]["messages"][0]["id"],
+        "2"
+    );
+    apply("delete_thought_thread", json!({"id":"2"})).unwrap();
+    assert_eq!(
+        snapshot(&db)["thought_threads"].as_array().unwrap().len(),
+        19
+    );
+    apply("clear_thought_threads", Value::Null).unwrap();
+    let cleared = snapshot(&db);
+    assert_eq!(cleared["thought_threads"], json!([]));
+    assert_eq!(cleared["tasks"], before["tasks"]);
+    assert_eq!(cleared["ai_memories"], before["ai_memories"]);
+    db.write(|c| import_data(c, &before)).unwrap();
+    assert_eq!(snapshot(&db), before);
+    db.write(clear).unwrap();
+    let after = snapshot(&db);
+    assert_eq!(after["thought_threads"], json!([]));
+    assert_eq!(after["ai_memories"], before["ai_memories"]);
+}
+
+#[test]
+fn roadmap_migration_backup_and_thread_import_rollback() {
+    let db = setup();
+    let c = db.0.into_inner().unwrap();
+    c.execute_batch(
+        "ALTER TABLE goals DROP COLUMN horizon; ALTER TABLE stages DROP COLUMN rhythm;
+        DROP TABLE thought_threads;",
+    )
+    .unwrap();
+    let db = init(c).unwrap();
+    let db = init(db.0.into_inner().unwrap()).unwrap();
+    let mut legacy = snapshot(&db);
+    legacy.as_object_mut().unwrap().remove("thought_threads");
+    legacy["goals"] =
+        json!([{"id":"g","title":"粤语","background_summary":"","status":"active","created_at":0}]);
+    legacy["stages"] =
+        json!([{"id":"s","goal_id":"g","title":"站会","status":"unexpanded","sort_order":0}]);
+    db.write(|c| import_data(c, &legacy)).unwrap();
+    let old = snapshot(&db);
+    assert_eq!(old["goals"][0].get("horizon"), Some(&Value::Null));
+    assert_eq!(old["stages"][0].get("rhythm"), Some(&Value::Null));
+    let mut backup = old.clone();
+    backup["goals"][0]["horizon"] = json!("八周");
+    backup["goals"][0]["feasibility_note"] = json!("56小时");
+    backup["stages"][0]["timeframe"] = json!("第一周");
+    backup["stages"][0]["milestone"] = json!("复述日期");
+    backup["stages"][0]["rhythm"] = json!("每天一小时");
+    backup["thought_threads"] = json!([thread(1)]);
+    backup["thought_threads"][0]["handed_off_to"] = Value::Null;
+    db.write(|c| import_data(c, &backup)).unwrap();
+    assert_eq!(snapshot(&db), backup);
+    for bad in [
+        json!([thread(2), thread(2)]),
+        json!({}),
+        json!([{"id":"bad","messages":"[]"}]),
+    ] {
+        let mut invalid = old.clone();
+        invalid["thought_threads"] = bad;
+        assert!(db.write(|c| import_data(c, &invalid)).is_err());
+        assert_eq!(snapshot(&db), backup);
+    }
+    let mut unsafe_backup = backup.clone();
+    unsafe_backup["thought_threads"][0]["messages"][1]["handoff_proposal"] =
+        json!({"carried_context":"密码：不可入库"});
+    assert!(db.write(|c| import_data(c, &unsafe_backup)).is_err());
+    assert_eq!(snapshot(&db), backup);
+    db.write(|c| import_data(c, &legacy)).unwrap();
+    assert_eq!(snapshot(&db), old);
+}
+
 #[test]
 fn running_split_is_atomic() {
     let db = setup();

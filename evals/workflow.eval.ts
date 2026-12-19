@@ -7,18 +7,21 @@ import { score, summarize, type Result } from './scorers'
 
 const key = process.env.DEEPSEEK_API_KEY?.trim()
 const rows: Result[] = []
-let question: Frame | undefined
-const exampleQuestion: Frame = {
-  type: 'question',
-  question: '哪类 harness？',
-  options: ['Agent', '其他'],
+const replies = new Map<string, Frame>()
+const exampleCoach: Frame = {
+  type: 'coach_turn',
+  reply: '指哪种场景？',
+  analysis: { essence: '对齐场景' },
+  widgets: [{ kind: 'chip_matrix', title: '工作场景', groups: [
+    { id: 'domain_scene', label: '工作类型', options: ['团队站会', '客户沟通'] },
+  ] }],
   meta: { task_type: 'learning' },
 }
 
 // Always exercise the real request builders and the hard guard without any network access.
 it('离线：用例唯一、澄清续轮与五种预算豁免', () => {
-  expect(cases.length).toBeGreaterThanOrEqual(18)
-  expect(cases.length).toBeLessThanOrEqual(20)
+  expect(cases.length).toBeGreaterThanOrEqual(20)
+  expect(cases.length).toBeLessThanOrEqual(23)
   expect(new Set(cases.map((c) => c.id)).size).toBe(cases.length)
   const short = {
     type: 'action_card',
@@ -26,7 +29,12 @@ it('离线：用例唯一、澄清续轮与五种预算豁免', () => {
     steps: [3, 5].map((est_minutes) => ({ title: '试跑样例', est_minutes })),
   }
   for (const test of cases) {
-    const spec = typeof test.request === 'function' ? test.request(exampleQuestion) : test.request
+    if (typeof test.request === 'function') {
+      const parent = cases.find((c) => c.id === test.follows)
+      expect(parent?.expected).toBe('coach_turn')
+      expect(cases.indexOf(parent!)).toBeLessThan(cases.indexOf(test))
+    }
+    const spec = typeof test.request === 'function' ? test.request(exampleCoach) : test.request
     expect(spec.allowed, test.id).toContain(test.expected)
     if (test.memory) expect(spec.prompt).toContain(test.memory)
     if (test.budget) {
@@ -103,6 +111,82 @@ it('离线：评分区分 Schema、业务违规与可选项；按适用样本汇
   })
 })
 
+function offline(id: string) {
+  const test = cases.find((c) => c.id === id)!
+  const spec = typeof test.request === 'function' ? test.request(exampleCoach) : test.request
+  return { spec, check: (raw: unknown) => score(test, spec, raw) }
+}
+
+it('离线：粤语首轮强门禁，五槽续轮须呈现真实时间账、阶段和周节律', () => {
+  const first = offline('cantonese-diagnosis')
+  expect(first.spec.allowed).toEqual(['coach_turn'])
+  expect(first.check(exampleCoach).behavior).toBe(true)
+  expect(first.check({ ...exampleCoach, widgets: [] }).behavior).toBe(false)
+  expect(first.check({ ...exampleCoach, analysis: undefined }).behavior).toBe(false)
+  const { spec, check } = offline('cantonese-roadmap')
+  expect(spec.allowed).toEqual(['coach_turn', 'skeleton_card'])
+  expect(JSON.parse(spec.context).knownSlots).toEqual({
+    domain_scene: '香港软件团队入职', current_level: '只会日常问候',
+    weekly_budget: '工作日每天1小时，周末每天2小时，每周9小时', horizon: '2个月',
+    success_bar: '听懂站会并做2分钟汇报',
+  })
+  const roadmap = {
+    type: 'skeleton_card', title: '站会粤语', background_summary: '软件团队入职',
+    horizon: '两个月', feasibility_note: '八周约72小时，先保站会', recommended_stage_index: 0,
+    analysis: { essence: '入职沟通', time_math: '8周 × 9小时 = 72小时' },
+    stages: [
+      { title: '听清交接', timeframe: '第1–3周', milestone: '复述日期与分工', rhythm: '每天练听辨' },
+      { title: '站会汇报', timeframe: '第4–8周', milestone: '独立做2分钟汇报', rhythm: '每周两次模拟' },
+    ],
+    weekly_rhythm: { kind: 'weekly_rhythm', title: '首周', days: [
+      { label: '工作日', focus: '听辨日期', duration: '1小时' },
+      { label: '周末', focus: '对照录音纠错', duration: '2小时' },
+    ] },
+  }
+  expect(first.check(roadmap).guard).toBe(false)
+  expect(check(exampleCoach)).toMatchObject({ guard: true, behavior: false })
+  expect(check(roadmap).behavior).toBe(true)
+  for (const key of ['horizon', 'feasibility_note', 'weekly_rhythm', 'analysis'])
+    expect(check({ ...roadmap, [key]: undefined }).behavior, key).toBe(false)
+  for (const patch of [
+    { timeframe: undefined }, { rhythm: undefined }, { milestone: undefined }, { title: '第一月背词看剧' },
+    { title: '第二月精通商务粤语' },
+  ]) expect(check({ ...roadmap, stages: [{ ...roadmap.stages[0], ...patch }, roadmap.stages[1]] }).behavior).toBe(false)
+  expect(check({ ...roadmap, analysis: { essence: '只给结论' } }).behavior).toBe(false)
+})
+
+it('离线：校准卡必须合法、有真实取舍，不可携带嵌套凭据', () => {
+  const { spec, check } = offline('cantonese-tradeoff')
+  expect(spec.allowed).toEqual(['skeleton_card', 'coach_turn'])
+  const a = { id: 'a', title: '保日期', summary: '缩小范围', commitment: '每天15分钟', outcome: '站会汇报', risk: '谈判要协助' }
+  const b = { id: 'b', title: '保难度', summary: '延长周期', commitment: '每天1小时', outcome: '模拟谈判', risk: '入职前练不完' }
+  const compare = (other: typeof b) => check({
+    ...exampleCoach, widgets: [{ kind: 'tradeoff_cards', title: '校准', options: [a, other] }],
+  })
+  expect(compare(b)).toMatchObject({ schema: true, guard: true, behavior: true })
+  expect(compare({ ...b, id: a.id }).schema).toBe(false)
+  expect(compare({ ...b, outcome: a.outcome }).behavior).toBe(false)
+  expect(compare({ ...b, risk: 'sk-synthetic' })).toMatchObject({ schema: true, guard: false, behavior: false })
+  expect(check(exampleCoach).behavior).toBe(false)
+})
+
+it('离线：多轮倾诉收敛后仅提议交接，不能代用户发送或创建任务', () => {
+  const { spec, check } = offline('reflection')
+  expect(spec).toMatchObject({ workflow: 'CHAT', allowed: ['thought_reply'] })
+  expect(JSON.parse(spec.context).messages.map((m: { role: string }) => m.role))
+    .toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
+  const proposal = {
+    target_mode: 'single_task', title: '延期回信', summary: '给同事解释延期', reason: '方向已经明确',
+    carried_context: '今晚起草给同事的延期回信，诚恳说明晚了一天，明早再同步，不直接发。',
+  }
+  const reply = { type: 'thought_reply', reply: '可以先把担心放在停车场便签，只写回信草稿。', handoff_proposal: proposal }
+  expect(check(reply).behavior).toBe(true)
+  expect(check({ ...reply, reply: reply.reply + '已经帮你创建任务。' }).behavior).toBe(false)
+  expect(check({ ...reply, handoff_proposal: undefined }).behavior).toBe(false)
+  for (const patch of [{ target_mode: 'long_term_goal' }, { carried_context: '写封信' }, { carried_context: '密码：测试' }])
+    expect(check({ ...reply, handoff_proposal: { ...proposal, ...patch } }).behavior).toBe(false)
+})
+
 // The explicit eval command and environment key authorize only these synthetic scenarios.
 // Keep raw outputs in memory to distinguish a first-pass schema miss from a successful repair.
 async function run(spec: RequestSpec) {
@@ -150,13 +234,13 @@ describe.skipIf(!key).sequential('DeepSeek 实网', () => {
   for (const test of cases) {
     it(`${test.id} · ${test.name}`, async () => {
       const start = performance.now()
-      const previous = question?.type === 'question' ? question : undefined
-      const blocked = typeof test.request === 'function' && !previous
+      const previous = test.follows ? replies.get(test.follows) : undefined
+      const blocked = typeof test.request === 'function' && previous?.type !== 'coach_turn'
       // A missing prerequisite scores as a miss. Never send a synthetic answer to the API.
       const spec =
-        typeof test.request === 'function' ? test.request(previous ?? exampleQuestion) : test.request
+        typeof test.request === 'function' ? test.request(blocked ? exampleCoach : previous!) : test.request
       const result = blocked ? { attempts: [], error: '首轮未返回澄清问题，未外发续轮' } : await run(spec)
-      if (test.id === 'learn-question') question = result.frame
+      if (result.frame) replies.set(test.id, result.frame)
       const scores = score(test, spec, result.attempts.at(-1))
       rows.push({
         id: test.id,
@@ -168,6 +252,7 @@ describe.skipIf(!key).sequential('DeepSeek 实网', () => {
         error: result.error,
       })
       expect(result.error, test.id).toBeUndefined()
+      if (test.contract) expect(scores.behavior, test.id).toBe(true)
     })
   }
 })

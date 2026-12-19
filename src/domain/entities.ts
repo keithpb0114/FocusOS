@@ -1,3 +1,5 @@
+import type { HandoffProposal, InteractiveWidget } from './widgets'
+
 export type GoalStatus = 'active' | 'completed' | 'paused'
 export type StageStatus = 'unexpanded' | 'active' | 'completed'
 export type TaskStatus = 'pending_split' | 'active' | 'completed'
@@ -8,6 +10,8 @@ export interface Goal {
   id: string
   title: string
   background_summary: string
+  horizon?: string | null
+  feasibility_note?: string | null
   status: GoalStatus
   created_at: number
 }
@@ -18,6 +22,9 @@ export interface Stage {
   goal_id: string
   title: string
   sort_order: number
+  timeframe?: string | null
+  milestone?: string | null
+  rhythm?: string | null
   status: StageStatus
 }
 
@@ -92,7 +99,7 @@ export interface AppSettings extends GuardSettings {
 export interface DebugLogEntry {
   id: string
   created_at: number
-  workflow: 'W1' | 'W2'
+  workflow: 'W1' | 'W2' | 'CHAT'
   attempt: number
   result: string
   local_ms: number
@@ -118,7 +125,26 @@ export interface ExecutionPreferences {
   resistance: Record<string, number>
   habits: string[]
 }
+export interface ThoughtMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  widgets?: InteractiveWidget[]
+  handoff_proposal?: HandoffProposal | null
+  created_at: number
+}
+
+export interface ThoughtThread {
+  id: string
+  title: string
+  messages: ThoughtMessage[]
+  handed_off_to?: 'single_task' | 'long_term_goal' | null
+  created_at: number
+  updated_at: number
+}
+
 export interface DataState {
+  thought_threads: ThoughtThread[]
   goals: Goal[]
   stages: Stage[]
   tasks: Task[]
@@ -136,6 +162,7 @@ export type Entities = Pick<
   'goals' | 'stages' | 'tasks' | 'micro_steps' | 'schedule_blocks' | 'step_sessions'
 >
 export interface Backup extends Entities {
+  thought_threads: ThoughtThread[]
   ai_memories: AiMemoryEntry[]
   settings: GuardSettings & { disclosure_accepted: false }
   execution_preferences: ExecutionPreferences
@@ -149,11 +176,11 @@ export interface StagePlan {
   stage_id: string
   tasks: Plan[]
 }
-export interface GoalPlan extends StagePlan {
+export interface GoalPlan extends StagePlan, Pick<Goal, 'horizon' | 'feasibility_note'> {
   title: string
   background_summary: string
   created_at: number
-  stages: { id: string; title: string }[]
+  stages: Pick<Stage, 'id' | 'title' | 'timeframe' | 'milestone' | 'rhythm'>[]
 }
 export interface Settlement {
   idle_sec?: number

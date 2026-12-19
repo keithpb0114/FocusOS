@@ -1,4 +1,5 @@
 import type { DebugLogEntry } from '../domain/entities'
+import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import { validateFrame } from './frameValidator'
 import type { Frame, RequestSpec } from './schemas'
 
@@ -33,6 +34,7 @@ export class DeepSeekClient {
         if (!(await this.options.isDisclosureAccepted())) throw new Error('请先在设置中心同意联网披露')
         if (!key) throw new Error('请先在设置中心保存 DeepSeek API Key')
         if (cancelled()) throw new Error('已取消')
+        if (hasSensitiveCredential(messages)) throw new Error('请移除敏感凭据后再发送')
         dispatched = true
         sent = performance.now()
         const response = (await this.options.http.post(key, body, signal)) as {
@@ -44,7 +46,7 @@ export class DeepSeekClient {
         try {
           const frame = validateFrame(JSON.parse(content), spec.mode, spec)
           if (!spec.allowed.includes(frame.type)) throw new Error('本轮只允许 ' + spec.allowed.join(' 或 '))
-          trace = JSON.stringify({
+          const diagnostic = {
             node: frame.type,
             mode: spec.mode,
             task_type: spec.taskType ?? frame.meta?.task_type,
@@ -52,10 +54,14 @@ export class DeepSeekClient {
             budget: spec.explicitBudgetMin ?? frame.meta?.time_budget_min,
             hits: spec.hits ?? 0,
             fp_lens: frame.meta?.fp_lens,
-          })
+            analysis: 'analysis' in frame ? frame.analysis : undefined,
+          }
+          const serialized = JSON.stringify(diagnostic)
+          if (!hasSensitiveCredential(diagnostic) && !serialized.includes(key)) trace = serialized
           return frame
         } catch (error) {
           result = error instanceof SyntaxError ? 'JSON 解析失败，请输出完整 JSON' : String(error)
+          if (hasSensitiveCredential(result)) result = '响应包含敏感凭据'
           if (attempt === 2) throw new Error('草案未通过检查：' + result)
           messages.push(
             { role: 'assistant', content },

@@ -42,12 +42,12 @@ describe('确定性帧契约', () => {
     for (const verb of '推进 研究 处理 完善 准备 思考 优化 搞定 了解 学习 随意'.split(' '))
       expect(() => validateFrame(card(5, 'action_card', verb + '报告'))).toThrow(/物理动词/)
   })
-  it('过滤虚词，限制倾倒和单任务问数，携带上下文', () => {
+  it('v1 兼容：过滤虚词，限制倾倒和单任务问数，携带上下文', () => {
     expect(validateFrame({ type: 'brain_dump_pick', items: ['随便', '没有了。', '寄信'] })).toEqual({
       type: 'brain_dump_pick',
       items: ['寄信'],
     })
-    const dump = answerW1(beginW1('brain_dump', '信和书'), '还有吗', '没有了')
+    const dump = answerW1(beginW1('brain_dump', '信和书', 'standard', 'v1'), '还有吗', '没有了')
     expect(requestW1(dump).allowed).toEqual(['brain_dump_pick'])
     const task = pickW1(dump, '寄信')
     expect(requestW1(task).context).toContain('信和书')
@@ -98,6 +98,24 @@ it('未同意零外发；首次失败后撤回不再外发', async () => {
   guard.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
   await expect(run()).rejects.toThrow(/披露/)
   expect(post).toHaveBeenCalledTimes(1)
+})
+it('外发逐轮解包嵌套 JSON：首轮凭据零外发，模型返回凭据不再纠偏外发', async () => {
+  const secret = JSON.stringify({ password: 'example-only' })
+  const encodedKey = '{"pass\\u0077ord":"example-only"}'
+  for (const text of [secret, encodedKey, JSON.stringify([secret]), JSON.stringify({ payload: JSON.stringify([encodedKey]) })]) {
+    const post = vi.fn()
+    const client = new DeepSeekClient({ http: { post }, isDisclosureAccepted: async () => true, log: vi.fn() })
+    const request = requestW1(beginW1('single_task', text))
+    await expect(client.run(request, 'key')).rejects.toThrow(/敏感凭据/)
+    await expect(client.run({ ...spec, prompt: JSON.stringify([text]) }, 'key')).rejects.toThrow(/敏感凭据/)
+    expect(post).not.toHaveBeenCalled()
+  }
+  const { post, guard, log, run } = setup()
+  post.mockResolvedValueOnce(response(JSON.stringify({ type: 'invalid', nested: [encodedKey] })))
+  await expect(run()).rejects.toThrow(/敏感凭据/)
+  expect(guard).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledOnce()
+  expect(JSON.stringify(log.mock.calls)).not.toContain('example-only')
 })
 it('携带具体质检错误修复一次并分开记录开销', async () => {
   const { post, log, run } = setup()

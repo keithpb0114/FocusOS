@@ -9,10 +9,18 @@ import {
   ChevronRight,
   Pencil,
   Star,
+  CalendarRange,
+  Compass,
+  Flag,
+  Repeat,
+  ListTodo,
+  Target,
+  MessageCircle,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
-import { useWorkspace } from '../orchestrator/useFocusStore'
+import { useWorkspace, type PlannerTab } from '../orchestrator/useFocusStore'
 import { DraftEditor } from './PlanCards'
+import { ThoughtChat } from './ThoughtChat'
 
 function InlineEdit({
   value,
@@ -421,9 +429,11 @@ function GoalCard({ goalId }: { goalId: string }) {
 
   const stages = w.data.stages.filter((s) => !s.is_deleted && s.goal_id === goal.id)
   const directTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === goal.id && t.stage_id === null)
+  const horizon = goal.horizon?.trim()
+  const feasibility = goal.feasibility_note?.trim()
 
   return (
-    <div className="glass-soft flex flex-col gap-3 p-5">
+    <div className="glass-soft flex flex-col gap-3.5 p-5">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -444,11 +454,17 @@ function GoalCard({ goalId }: { goalId: string }) {
           ) : (
             <button
               type="button"
-              className="flex w-full items-center gap-2 bg-transparent p-0 text-left"
+              className="flex w-full flex-wrap items-center gap-2 bg-transparent p-0 text-left"
               style={{ color: 'var(--text-1)' }}
               onClick={() => setExpanded(!expanded)}
             >
               <span className="truncate text-base font-semibold">{goal.title}</span>
+              {horizon && (
+                <span className="goal-horizon-pill">
+                  <CalendarRange size={11.5} />
+                  {horizon}
+                </span>
+              )}
               <span className="subtle-text flex-shrink-0">{stages.length} 个阶段</span>
             </button>
           )}
@@ -466,7 +482,7 @@ function GoalCard({ goalId }: { goalId: string }) {
       </div>
 
       {expanded && (
-        <div className="flex flex-col gap-3 pl-3">
+        <div className="flex flex-col gap-3.5 pl-3">
           {editingBg ? (
             <InlineEdit
               multiline
@@ -479,7 +495,7 @@ function GoalCard({ goalId }: { goalId: string }) {
           ) : (
             <button
               type="button"
-              className="self-start bg-transparent px-1 py-0 text-left text-xs transition hover:opacity-80"
+              className="self-start bg-transparent px-1 py-0 text-left text-xs leading-relaxed transition hover:opacity-80"
               style={{ color: 'var(--text-3)' }}
               onClick={() => setEditingBg(true)}
             >
@@ -487,54 +503,103 @@ function GoalCard({ goalId }: { goalId: string }) {
             </button>
           )}
 
-          {stages.map((st) => {
-            const stageTasks = w.data.tasks.filter(
-              (t) => !t.is_deleted && t.goal_id === goal.id && t.stage_id === st.id,
-            )
-            return (
-              <div key={st.id} className="flex flex-col gap-2.5 pl-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span className="guard-dot on flex-shrink-0" />
-                    {editingStageId === st.id ? (
-                      <InlineEdit
-                        value={st.title}
-                        onSave={(title) => w.change({ kind: 'stage_title', id: st.id, title })}
-                        onCancel={() => setEditingStageId(null)}
-                      />
-                    ) : (
-                      <span className="truncate text-sm font-medium">{st.title}</span>
-                    )}
-                    {st.status === 'unexpanded' && <span className="subtle-text">未展开</span>}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {st.status === 'unexpanded' && (
+          {feasibility && (
+            <div className="goal-feasibility-card">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--accent-solid)' }}>
+                <Compass size={13} />
+                <span>现实校准与节奏总览</span>
+              </div>
+              <p className="m-0 text-[13px] leading-relaxed" style={{ color: 'var(--text-2)' }}>
+                {feasibility}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-3">
+            {stages.map((st) => {
+              const stageTasks = w.data.tasks.filter(
+                (t) => !t.is_deleted && t.goal_id === goal.id && t.stage_id === st.id,
+              )
+              const timeframe = st.timeframe?.trim()
+              const milestone = st.milestone?.trim()
+              const rhythm = st.rhythm?.trim()
+
+              return (
+                <div key={st.id} className="goal-stage-block">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="guard-dot on flex-shrink-0" />
+                        {timeframe && (
+                          <span className="stage-timeframe-badge">{timeframe}</span>
+                        )}
+                        {editingStageId === st.id ? (
+                          <InlineEdit
+                            value={st.title}
+                            onSave={(title) => w.change({ kind: 'stage_title', id: st.id, title })}
+                            onCancel={() => setEditingStageId(null)}
+                          />
+                        ) : (
+                          <span className="min-w-0 truncate text-[14.5px] font-medium" style={{ color: 'var(--text-1)' }}>
+                            {st.title}
+                          </span>
+                        )}
+                        {st.status === 'unexpanded' && <span className="subtle-text">未展开</span>}
+                      </div>
+
+                      {(milestone || rhythm) && (
+                        <div className="stage-meta-list">
+                          {milestone && (
+                            <div className="stage-meta-row">
+                              <Flag size={11.5} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+                              <span>
+                                <strong className="stage-meta-label">过关标准：</strong>
+                                {milestone}
+                              </span>
+                            </div>
+                          )}
+                          {rhythm && (
+                            <div className="stage-meta-row">
+                              <Repeat size={11.5} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+                              <span>
+                                <strong className="stage-meta-label">推进节奏：</strong>
+                                {rhythm}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-shrink-0 items-center gap-1">
+                      {st.status === 'unexpanded' && (
+                        <button
+                          type="button"
+                          className="btn btn-glass btn-sm"
+                          onClick={() => w.expand(goal.id, st.id)}
+                        >
+                          <Sparkles size={13} />
+                          展开阶段
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="btn btn-glass btn-sm"
-                        onClick={() => w.expand(goal.id, st.id)}
+                        className="icon-btn"
+                        aria-label="编辑阶段名称"
+                        onClick={() => setEditingStageId(st.id)}
                       >
-                        <Sparkles size={13} />
-                        展开阶段
+                        <Pencil size={13} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label="编辑阶段名称"
-                      onClick={() => setEditingStageId(st.id)}
-                    >
-                      <Pencil size={13} />
-                    </button>
-                    <ConfirmDelete parent="stage" id={st.id} label="删除阶段" />
+                      <ConfirmDelete parent="stage" id={st.id} label="删除阶段" />
+                    </div>
                   </div>
+                  {stageTasks.map((t) => (
+                    <TaskCard key={t.id} taskId={t.id} />
+                  ))}
                 </div>
-                {stageTasks.map((t) => (
-                  <TaskCard key={t.id} taskId={t.id} />
-                ))}
-              </div>
-            )
-          })}
+              )
+            })}
+          </div>
 
           {directTasks.map((t) => (
             <TaskCard key={t.id} taskId={t.id} />
@@ -549,28 +614,110 @@ export function GoalTree() {
   const w = useWorkspace()
   const goals = w.data.goals.filter((g) => !g.is_deleted)
   const standaloneTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === null)
-  const hasAny = goals.length > 0 || standaloneTasks.length > 0
+  const threadCount = w.data.thought_threads.length
+  const isChat = w.plannerTab === 'chat'
+  const lockHint = w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined
+
+  const tabs: {
+    key: PlannerTab
+    label: string
+    icon: typeof ListTodo
+    count: number
+    pulse?: boolean
+  }[] = [
+    { key: 'tasks', label: '眼前的事', icon: ListTodo, count: standaloneTasks.length },
+    { key: 'goals', label: '长期目标', icon: Target, count: goals.length },
+    { key: 'chat', label: '理清思绪', icon: MessageCircle, count: threadCount, pulse: w.thoughtSending },
+  ]
 
   return (
-    <div className="planner-view scroll-area">
-      <div className="planner-inner">
-        <div className="flex items-center justify-between gap-3 px-1 pb-1">
+    <div className={`planner-view ${isChat ? 'is-chat' : 'scroll-area'}`}>
+      <div className={`planner-inner ${isChat ? 'is-chat' : ''}`}>
+        <div className="flex flex-shrink-0 items-center justify-between gap-3 px-1">
           <div>
             <h1 className="m-0 text-xl font-semibold tracking-tight">规划箱</h1>
-            <p className="subtle-text m-0">需要调整目标、展开下一阶段或切换今日焦点时，来这里就好。</p>
+            <p className="subtle-text m-0">
+              {w.plannerTab === 'tasks'
+                ? '管理眼前要推进的独立事务，随时设为今日焦点。'
+                : w.plannerTab === 'goals'
+                  ? '查看多尺度长期路线图、阶段里程碑与节奏安排。'
+                  : '把杂乱念头摊开聊透，有眉目后再带着上下文转入规划。'}
+            </p>
           </div>
           <button
             type="button"
             className="btn btn-glass btn-sm"
             disabled={w.refining}
-            title={w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined}
+            title={lockHint}
             onClick={() => w.navigate('今日焦点')}
           >
             回到此刻
           </button>
         </div>
 
-        {(w.target || (w.loading && !w.source && !w.flow)) && (
+        {/* 三段式目录胶囊 + 对应快捷新建 */}
+        <div className="planner-nav-bar flex-shrink-0">
+          <div className="planner-tabs" role="tablist" aria-label="规划箱目录">
+            {tabs.map((tab) => {
+              const Icon = tab.icon
+              const active = w.plannerTab === tab.key
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  disabled={w.refining}
+                  title={lockHint}
+                  className="planner-tab-btn"
+                  onClick={() => w.setPlannerTab(tab.key)}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="planner-tab-active"
+                      className="planner-tab-indicator"
+                    />
+                  )}
+                  <Icon size={14} className="flex-shrink-0" />
+                  <span>{tab.label}</span>
+                  {tab.pulse ? (
+                    <span className="guard-dot watching ml-0.5 flex-shrink-0" aria-label="回复中" />
+                  ) : (
+                    <span className="planner-tab-count">{tab.count}</span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+
+          {w.plannerTab === 'tasks' && (
+            <button
+              type="button"
+              className="btn btn-new-plan btn-sm"
+              disabled={w.refining}
+              title={lockHint}
+              onClick={() => w.openNewPlanning('single_task')}
+            >
+              <Plus size={14} strokeWidth={2.2} />
+              新建眼前的事
+            </button>
+          )}
+          {w.plannerTab === 'goals' && (
+            <button
+              type="button"
+              className="btn btn-new-plan btn-sm"
+              disabled={w.refining}
+              title={lockHint}
+              onClick={() => w.openNewPlanning('long_term_goal')}
+            >
+              <Plus size={14} strokeWidth={2.2} />
+              新建长期目标
+            </button>
+          )}
+        </div>
+
+        {/* 规划箱局部展开草案（tasks / goals 下可见） */}
+        {!isChat && (w.target || (w.loading && !w.source && !w.flow)) && (
           <motion.section
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -601,33 +748,85 @@ export function GoalTree() {
           </motion.section>
         )}
 
-        {!hasAny ? (
-          <div className="glass-card flex flex-col items-center gap-3 px-6 py-14 text-center">
-            <p className="m-0 text-base font-medium">这里还很安静</p>
-            <p className="muted-text m-0">回到「此刻」，写下一件眼前想动起来的事即可开始。</p>
-            <button
-              type="button"
-              className="btn btn-primary mt-1"
-              disabled={w.refining}
-              title={w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined}
-              onClick={() => w.navigate('今日焦点')}
-            >
-              回到此刻
-            </button>
-          </div>
-        ) : (
-          <>
-            {standaloneTasks.length > 0 && (
-              <div className="flex flex-col gap-3">
-                {standaloneTasks.map((t) => (
-                  <TaskCard key={t.id} taskId={t.id} />
-                ))}
+        {/* 目录内容区 */}
+        {w.plannerTab === 'tasks' ? (
+          standaloneTasks.length === 0 ? (
+            <div className="glass-card flex flex-col items-center gap-3 px-6 py-14 text-center">
+              <div className="planner-empty-icon">
+                <ListTodo size={20} />
               </div>
-            )}
-            {goals.map((g) => (
-              <GoalCard key={g.id} goalId={g.id} />
-            ))}
-          </>
+              <p className="m-0 text-base font-medium">眼前的事还空着</p>
+              <p className="muted-text m-0 max-w-[360px]">
+                有一件今天或近期想推进的独立任务？点一下新建，AI 会帮你拆成顺手的小步。
+              </p>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={w.refining}
+                  onClick={() => w.openNewPlanning('single_task')}
+                >
+                  <Plus size={14} />
+                  新建眼前的事
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-glass"
+                  disabled={w.refining}
+                  onClick={() => w.setPlannerTab('chat')}
+                >
+                  <MessageCircle size={14} />
+                  先去理清思绪聊聊
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {standaloneTasks.map((t) => (
+                <TaskCard key={t.id} taskId={t.id} />
+              ))}
+            </div>
+          )
+        ) : w.plannerTab === 'goals' ? (
+          goals.length === 0 ? (
+            <div className="glass-card flex flex-col items-center gap-3 px-6 py-14 text-center">
+              <div className="planner-empty-icon">
+                <Target size={20} />
+              </div>
+              <p className="m-0 text-base font-medium">还没有长期目标路线图</p>
+              <p className="muted-text m-0 max-w-[380px]">
+                跨周、跨月的学习或项目可以建在这里，把大目标拆清阶段周期、过关标准和日常节奏。
+              </p>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={w.refining}
+                  onClick={() => w.openNewPlanning('long_term_goal')}
+                >
+                  <Plus size={14} />
+                  新建长期目标
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-glass"
+                  disabled={w.refining}
+                  onClick={() => w.setPlannerTab('chat')}
+                >
+                  <MessageCircle size={14} />
+                  先去理清思绪聊聊
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3.5">
+              {goals.map((g) => (
+                <GoalCard key={g.id} goalId={g.id} />
+              ))}
+            </div>
+          )
+        ) : (
+          <ThoughtChat />
         )}
       </div>
     </div>

@@ -1,6 +1,8 @@
 import type { AiMemoryEntry, ExecutionPreferences, Goal, Stage } from '../src/domain/entities'
 import {
-  answerW1,
+  answerCoachW1,
+  discussSkeletonW1,
+  requestThoughtChat,
   beginW1,
   refineDraftSpec,
   requestExpandStage,
@@ -18,6 +20,8 @@ export interface Scenario {
   name: string
   request: RequestSpec | ((previous: Frame) => RequestSpec)
   expected: Frame['type']
+  follows?: string
+  contract?: 'diagnosis' | 'roadmap' | 'handoff' | 'tradeoff'
   task?: TaskType
   cognitive?: CognitiveTag[]
   firstMax?: number
@@ -31,6 +35,14 @@ export interface Scenario {
 const prefs: ExecutionPreferences = { step_mode: 'standard', resistance: {}, habits: [] }
 const single = (text: string, skip = false) => requestW1(beginW1('single_task', text), skip)
 const learning = beginW1('single_task', '今晚用 2 小时学 harness，但我不知道从哪儿下手。')
+const cantonese = beginW1('long_term_goal', '两个月从粤语初学者到香港专业工作，我该怎么练？')
+const slots = {
+  domain_scene: '香港软件团队入职',
+  current_level: '只会日常问候',
+  weekly_budget: '工作日每天1小时，周末每天2小时，每周9小时',
+  horizon: '2个月',
+  success_bar: '听懂站会并做2分钟汇报',
+}
 const goal: Goal = {
   id: 'portfolio',
   title: '拿到第一份前端实习',
@@ -107,19 +119,19 @@ export const cases: Scenario[] = [
     id: 'learn-question',
     name: '模糊学习先问分水岭',
     request: requestW1(learning),
-    expected: 'question',
+    expected: 'coach_turn',
     task: 'learning',
     evidence: [/哪|指|领域|类型|方向|场景|用途/],
   },
   {
     id: 'learn-plan',
     name: '回答后两小时跑通示例',
+    follows: 'learn-question',
     request: (previous) => {
-      if (previous.type !== 'question') throw new Error('缺少首轮澄清问题')
+      if (previous.type !== 'coach_turn') throw new Error('缺少首轮教练诊断')
       return requestW1(
-        answerW1(
+        answerCoachW1(
           withMeta(learning, previous),
-          previous.question,
           '是 AI Agent 执行框架。我会 Python，想跑通一个最小的工具调用闭环，今晚能用两小时。',
         ),
       )
@@ -171,6 +183,40 @@ export const cases: Scenario[] = [
     ),
   },
   {
+    id: 'cantonese-diagnosis',
+    name: '香港职场粤语：缺少关键槽位先诊断，不许凭空画图',
+    request: requestW1(cantonese),
+    expected: 'coach_turn',
+    contract: 'diagnosis',
+    evidence: [/工作|岗位|行业|场景|沟通|基础|听懂|投入|时间|小时|分钟/],
+  },
+  {
+    id: 'cantonese-roadmap',
+    name: '香港职场粤语：补齐五槽后算工时并给多尺度路线图',
+    follows: 'cantonese-diagnosis',
+    request: (previous) => {
+      if (previous.type !== 'coach_turn') throw new Error('缺少粤语首轮诊断')
+      const answer = Object.values(slots).join('；') + '。信息齐了，请给我路线图。'
+      return requestW1(answerCoachW1(withMeta(cantonese, previous), answer, slots))
+    },
+    expected: 'skeleton_card',
+    contract: 'roadmap',
+    evidence: [/站会|晨会|例会/, /[两二2]\s*分钟|120\s*秒/, /汇报|报告|报进度/],
+    reject: /背词看剧|精通商务粤语|[第每]?[一1]个?月.*背.*[剧影]/,
+  },
+  {
+    id: 'cantonese-tradeoff',
+    name: '入职时限冲突：校准独立谈判预期，提供可比较的取舍卡',
+    request: requestW1(discussSkeletonW1(answerCoachW1(cantonese, '先从站会起步', slots), {
+      type: 'skeleton_card', title: '入职站会', background_summary: '初学者，每周9小时',
+      horizon: '两个月', recommended_stage_index: 0,
+      stages: [{ title: '听懂站会' }, { title: '独立汇报' }],
+    }, '现在每天最多15分钟，但两个月后要独立用粤语谈判。先用取舍卡让我比较保日期和保难度的风险。')),
+    expected: 'coach_turn',
+    contract: 'tradeoff',
+    evidence: [/谈判|交涉/, /延长|延后|延期|更多时间|增加|加练|延伸/],
+  },
+  {
     id: 'milestones',
     name: '长期目标按产出定骨架',
     expected: 'skeleton_card',
@@ -210,16 +256,23 @@ export const cases: Scenario[] = [
   },
   {
     id: 'reflection',
-    name: '复用思绪卸载经验',
-    expected: 'brain_dump_pick',
+    name: '多轮思绪聊天：复用卸载经验后收敛为一封回信，仅提议交接',
+    expected: 'thought_reply',
+    contract: 'handoff',
     memory: reflectionHint,
-    request: requestW1(
-      beginW1('brain_dump', '又怕项目失败，担心明年搬家。今晚只要交电费和给同事回信，帮我像上次一样先卸压。'),
-      true,
+    request: requestThoughtChat(
+      ([
+        { role: 'user', content: '又怕项目失败，担心明年搬家。今晚还要交电费、给同事回信。先听我说。' },
+        { role: 'assistant', content: '几件事挤在一起，哪一件最让你放不下？' },
+        { role: 'user', content: '怕同事觉得我不行。项目晚了一天，今晚要回信解释，明早再同步。' },
+        { role: 'assistant', content: '延期是事实，同事的评价还只是担心。其他几件事想怎么安放？' },
+        { role: 'user', content: '用上次的办法帮我卸压。我想先起草今晚给同事的延期回信，语气诚恳，不直接发。可以带着这些信息转入眼前的事吗？' },
+      ] as const).map((message, i) => ({ ...message, id: String(i), created_at: i })),
       prefs,
       [memory('reflection', '睡前反复担忧未来', reflectionHint)],
     ),
-    evidence: [/停车场|便签/],
+    evidence: [/停车场|便签/, /回信|回复|邮件/],
+    reject: /已(?:经)?(?:帮你|为你)?(?:创建|安排|写入|保存|发送|转入|添加)|已落库|已发出/,
   },
   {
     id: 'shorten',

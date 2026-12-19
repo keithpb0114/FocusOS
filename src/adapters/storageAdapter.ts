@@ -1,8 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
-import { hasMemoryCredential } from '../domain/memoryPrivacy'
+import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import type {
   ActiveTimerState,
   AiMemoryEntry,
+  ThoughtThread,
   MemoryScope,
   Backup,
   AppSettings,
@@ -28,6 +29,9 @@ export type Change =
   | { kind: 'delete'; id: string }
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
+  | ['upsert_thought_thread', ThoughtThread]
+  | ['delete_thought_thread', { id: string }]
+  | ['clear_thought_threads']
   | ['upsert_ai_memory', AiMemoryEntry]
   | ['delete_ai_memory', { id: string }]
   | ['clear_ai_memories', { scope?: MemoryScope }]
@@ -51,9 +55,9 @@ export type Mutation =
 
 function checkMemoryWrite([command, payload]: Mutation) {
   if (
-    (command === 'upsert_ai_memory' && hasMemoryCredential(payload)) ||
-    (command === 'import_data' && payload.ai_memories?.some(hasMemoryCredential))
-  ) throw new Error('AI 记忆不能包含密钥、密码等敏感凭据')
+    ((command === 'upsert_ai_memory' || command === 'upsert_thought_thread') && hasSensitiveCredential(payload)) ||
+    (command === 'import_data' && hasSensitiveCredential([payload.ai_memories, payload.thought_threads]))
+  ) throw new Error('AI 记忆或聊天不能包含密钥、密码等敏感凭据')
 }
 
 export interface StorageAdapter {
@@ -69,6 +73,9 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const [command, payload] = mutation
     if (
       command === 'upsert_ai_memory' ||
+      command === 'upsert_thought_thread' ||
+      command === 'delete_thought_thread' ||
+      command === 'clear_thought_threads' ||
       command === 'delete_ai_memory' ||
       command === 'clear_ai_memories' ||
       command === 'boost_ai_memory_by_split_group' ||
@@ -104,6 +111,7 @@ export function emptyData(): DataState {
     execution_preferences: { step_mode: 'standard', resistance: {}, habits: [] },
     debug_logs: [],
     ai_memories: [],
+    thought_threads: [],
   }
 }
 function check(ok: unknown): asserts ok {
@@ -119,6 +127,10 @@ function checkTheme(theme: unknown) {
 }
 function topMemories(entries: AiMemoryEntry[]) {
   return entries.sort((a, b) => b.use_count - a.use_count || b.updated_at - a.updated_at).slice(0, 50)
+}
+function recentThreads(threads: ThoughtThread[]) {
+  return threads.slice().sort((a, b) => b.updated_at - a.updated_at).slice(0, 20)
+    .map((thread) => ({ ...thread, messages: thread.messages.slice(-40) }))
 }
 function normalizeTopic(topic: string) {
   return topic.replace(/\s/g, '').toLowerCase()
@@ -214,6 +226,15 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     })
   }
   switch (command) {
+    case 'upsert_thought_thread':
+      d.thought_threads = recentThreads([p, ...d.thought_threads.filter((t) => t.id !== p.id)])
+      break
+    case 'delete_thought_thread':
+      d.thought_threads = d.thought_threads.filter((t) => t.id !== p.id)
+      break
+    case 'clear_thought_threads':
+      d.thought_threads = []
+      break
     case 'upsert_ai_memory': {
       check(
         p.topic.trim() &&
@@ -279,12 +300,14 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           id: goal_id,
           title: p.title,
           background_summary: p.background_summary,
+          horizon: p.horizon ?? null,
+          feasibility_note: p.feasibility_note ?? null,
           created_at: p.created_at,
           status: 'active',
         })
-        p.stages.forEach(({ id, title }, sort_order) => {
+        p.stages.forEach(({ id, title, timeframe = null, milestone = null, rhythm = null }, sort_order) => {
           check(title.trim() && !d.stages.some((s) => s.id === id))
-          d.stages.push({ id, title, goal_id, sort_order, status: 'unexpanded' })
+          d.stages.push({ id, title, timeframe, milestone, rhythm, goal_id, sort_order, status: 'unexpanded' })
         })
       }
       const target = stage(stage_id)
@@ -443,11 +466,14 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     case 'settle_timer_sessions':
       settle(p)
       break
-    case 'import_data':
+    case 'import_data': {
+      const threads = p.thought_threads ?? []
+      check(new Set(threads.map((thread) => thread.id)).size === threads.length)
       if ('theme' in p.settings) checkTheme(p.settings.theme)
       if ('idle_pause_min' in p.settings) checkIdlePause(p.settings.idle_pause_min)
       return {
         ...p,
+        thought_threads: recentThreads(threads),
         ai_memories: topMemories(
           (p.ai_memories ?? []).filter((m) => m.scope !== 'goal' || p.goals.some((g) => g.id === m.goal_id)),
         ),
@@ -461,6 +487,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         active_timer_state: null,
         debug_logs: d.debug_logs,
       }
+    }
     case 'clear_plaintext_api_key':
       d.settings.api_key = null
       break
@@ -496,6 +523,7 @@ export class BrowserStorageAdapter implements StorageAdapter {
     const value = this.storage.getItem(this.key)
     const data: DataState = value ? JSON.parse(value) : emptyData()
     data.ai_memories ??= []
+    data.thought_threads ??= []
     data.settings = { ...emptyData().settings, ...data.settings }
     if (data.settings.theme !== 'dark') data.settings.theme = 'light'
     return data

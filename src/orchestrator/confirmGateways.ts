@@ -111,12 +111,14 @@ export async function confirmDraft(
       if (draft.target) await db.write('commit_expand_stage', { ...draft.target, tasks })
       else {
         const skeleton = draft.skeleton!
-        const stages = skeleton.stages.map((s) => ({ id: crypto.randomUUID(), title: s.title.trim() }))
+        const stages = skeleton.stages.map((s) => ({ ...s, id: crypto.randomUUID(), title: s.title.trim() }))
         goalId = crypto.randomUUID()
         await db.write('commit_w1_long_term_goal', {
           goal_id: goalId,
           title: skeleton.title.trim(),
           background_summary: skeleton.background_summary,
+          horizon: skeleton.horizon ?? null,
+          feasibility_note: skeleton.feasibility_note ?? null,
           stages,
           stage_id: stages[skeleton.recommended_stage_index].id,
           tasks,

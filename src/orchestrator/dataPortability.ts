@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { hasMemoryCredential } from '../domain/memoryPrivacy'
+import { handoffProposalSchema, interactiveWidgetSchema } from '../workflows/widgets'
+import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import type { Backup, DataState } from '../domain/entities'
 import { splitSessionAcrossMidnight } from '../domain/time'
 
@@ -9,6 +10,21 @@ const id = z.string().min(1),
   flag = z.boolean()
 const date = z.iso.date()
 const schema = z.object({
+  thought_threads: z.array(z.object({
+    id,
+    title,
+    messages: z.array(z.object({
+      id,
+      role: z.enum(['user', 'assistant']),
+      content: z.string(),
+      widgets: z.array(interactiveWidgetSchema).optional(),
+      handoff_proposal: handoffProposalSchema.nullish(),
+      created_at: count,
+    })).transform((messages) => messages.slice(-40)),
+    handed_off_to: z.enum(['single_task', 'long_term_goal']).nullish(),
+    created_at: count,
+    updated_at: count,
+  })).default([]),
   ai_memories: z
     .array(
       z.object({
@@ -32,6 +48,8 @@ const schema = z.object({
       id,
       title,
       background_summary: z.string().max(300),
+      horizon: z.string().nullish(),
+      feasibility_note: z.string().nullish(),
       status: z.enum(['active', 'completed', 'paused']),
       created_at: count,
     }),
@@ -42,6 +60,9 @@ const schema = z.object({
       id,
       title,
       goal_id: id,
+      timeframe: z.string().nullish(),
+      milestone: z.string().nullish(),
+      rhythm: z.string().nullish(),
       sort_order: count,
       status: z.enum(['unexpanded', 'active', 'completed']),
     }),
@@ -103,7 +124,6 @@ const schema = z.object({
 })
 function normalize(value: unknown): Backup {
   const d = schema.parse(value)
-  d.ai_memories = d.ai_memories.filter((m) => !hasMemoryCredential(m))
   const groups = [
     d.goals,
     d.stages,
@@ -112,6 +132,7 @@ function normalize(value: unknown): Backup {
     d.schedule_blocks,
     d.step_sessions,
     d.ai_memories,
+    d.thought_threads,
   ]
   const [goals, , tasks, steps] = groups.map((rows) => new Set(rows.map((r) => r.id)))
   d.ai_memories = d.ai_memories.filter((m) =>
@@ -130,6 +151,7 @@ function normalize(value: unknown): Backup {
     d.step_sessions.some((s) => !steps.has(s.micro_step_id) || s.ended_at < s.started_at)
   )
     throw new Error('备份存在重复 ID 或无效关联')
+  d.thought_threads = d.thought_threads.sort((a, b) => b.updated_at - a.updated_at).slice(0, 20)
   const deletedGoals = new Set(d.goals.filter((g) => g.is_deleted).map((g) => g.id))
   for (const s of d.stages) if (deletedGoals.has(s.goal_id)) s.is_deleted = true
   const deletedStages = new Set(d.stages.filter((s) => s.is_deleted).map((s) => s.id))
@@ -143,16 +165,30 @@ function normalize(value: unknown): Backup {
   return { ...d, settings: { ...d.settings, disclosure_accepted: false } }
 }
 export function exportData(data: DataState, seconds = data.active_timer_state?.accumulated_sec ?? 0) {
-  const d = normalize(data),
-    t = data.active_timer_state
+  // Drop entire sensitive memory/chat records, never silently remove linked planning entities.
+  const d = normalize({
+    ...data,
+    ai_memories: data.ai_memories?.filter((entry) => !hasSensitiveCredential(entry)),
+    thought_threads: data.thought_threads?.filter((thread) => !hasSensitiveCredential(thread)),
+  })
+  const t = data.active_timer_state
   if (t && seconds)
     d.step_sessions.push(...splitSessionAcrossMidnight(t.micro_step_id, t.started_at_wall, seconds))
+  if (hasSensitiveCredential(d)) throw new Error('业务数据包含敏感凭据，请移除后再导出')
   return JSON.stringify(d, null, 2)
 }
 export function parseBackup(text: string) {
   try {
-    return normalize(JSON.parse(text))
+    const raw = JSON.parse(text)
+    // Check before Zod strips unknown fields or trims message history. Legacy settings.api_key
+    // is never imported; the normalized settings and all their retained fields are checked too.
+    const { settings, ...records } = raw
+    if (!hasSensitiveCredential(records) && !hasSensitiveCredential(settings?.api_key)) {
+      const backup = normalize(raw)
+      if (!hasSensitiveCredential(backup.settings)) return backup
+    }
   } catch {
     throw new Error('备份格式或关联无效，未导入')
   }
+  throw new Error('备份包含敏感凭据，未导入')
 }

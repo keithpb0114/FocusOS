@@ -342,7 +342,6 @@ function SplitPanel(
 function FocusStage() {
   const w = useWorkspace()
   const { data: d } = w
-  const [composeOpen, setComposeOpen] = useState(false)
   const [switchOpen, setSwitchOpen] = useState(false)
 
   const active = d.active_timer_state?.micro_step_id
@@ -358,16 +357,8 @@ function FocusStage() {
   const totalTodaySteps = done + steps.filter((s) => focusTasks.some((t) => t.id === s.task_id)).length
   const pct = totalTodaySteps > 0 ? Math.min(100, Math.round((done / totalTodaySteps) * 100)) : 0
 
-  const previousDraft = useRef(w.draft)
-  useEffect(() => {
-    if (previousDraft.current?.committed && !previousDraft.current.source) {
-      setComposeOpen(false)
-    }
-    previousDraft.current = w.draft
-  }, [w.draft])
-
   const isRunning = !!(active && !w.waiting && currentStep?.id === active)
-  const inW1Flow = !w.source && !w.target && (composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
+  const inW1Flow = !w.source && !w.target && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
 
   return (
     <div className="stage-container">
@@ -398,7 +389,7 @@ function FocusStage() {
           ) : inW1Flow ? (
             <Icebreaker
               key="icebreaker"
-              onClose={currentStep ? () => setComposeOpen(false) : undefined}
+              onClose={currentStep ? w.closeNewPlanning : undefined}
             />
           ) : (
             currentStep && (
@@ -412,7 +403,7 @@ function FocusStage() {
                 className="glass-card stage-card scroll-area flex flex-col items-center gap-6"
               >
                 <div className="flex w-full flex-shrink-0 items-center justify-between gap-3">
-                  <span className="focus-meta-pill max-w-[75%]">
+                  <span className="focus-meta-pill max-w-[70%]">
                     <span className="truncate">{currentTask?.title ?? '此刻聚焦'}</span>
                     <span style={{ opacity: 0.45 }}>·</span>
                     <span className="flex-shrink-0">约 {currentStep.est_minutes} 分钟</span>
@@ -420,12 +411,12 @@ function FocusStage() {
 
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm"
+                    className="btn btn-new-plan btn-sm"
                     disabled={w.waiting || !!w.target}
-                    onClick={() => setComposeOpen(true)}
+                    onClick={() => w.openNewPlanning()}
                   >
-                    <Plus size={14} />
-                    起一件新事
+                    <Plus size={14} strokeWidth={2.2} />
+                    新建规划
                   </button>
                 </div>
 
@@ -562,7 +553,7 @@ function FocusStage() {
                           onClick={() => {
                             if (next) {
                               setSwitchOpen(false)
-                              setComposeOpen(false)
+                              w.closeNewPlanning()
                               void w.start(next.id)
                             }
                           }}
@@ -808,7 +799,7 @@ function SettingsDrawer() {
                         {confirmClear ? (
                           <div className="flex flex-col gap-2 rounded-2xl p-3" style={{ background: 'var(--danger-bg)' }}>
                             <span className="text-xs" style={{ color: 'var(--danger-text)' }}>
-                              将停止计时并永久删除所有目标、任务、步骤和计时记录（保留设置与偏好）。确定继续？
+                              将停止计时并永久删除所有目标、任务、步骤、计时记录及理清思绪聊天记录（保留设置、偏好与跨目标 AI 记忆）。确定继续？
                             </span>
                             <div className="flex items-center gap-2">
                               <button

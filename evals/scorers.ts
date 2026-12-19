@@ -1,3 +1,4 @@
+import { hasSensitiveCredential } from '../src/domain/memoryPrivacy'
 import { frameSchema, type Frame, type RequestSpec } from '../src/workflows'
 import { validateFrame } from '../src/workflows/frameValidator'
 import type { Scenario } from './cases'
@@ -10,12 +11,64 @@ function visible(frame: Frame) {
   switch (frame.type) {
     case 'question':
       return [frame.question, ...frame.options]
+    case 'coach_turn':
+    case 'thought_reply': {
+      const lines = [frame.reply]
+      for (const widget of frame.widgets ?? []) {
+        lines.push(widget.title)
+        if (widget.kind === 'chip_matrix')
+          for (const group of widget.groups) lines.push(group.label, ...group.options)
+        if (widget.kind === 'slider_group')
+          for (const slider of widget.sliders) lines.push(slider.label, slider.unit)
+        if (widget.kind === 'tradeoff_cards')
+          for (const card of widget.options)
+            lines.push(card.title, card.summary, card.commitment, card.outcome, card.risk ?? '')
+      }
+      if (frame.type === 'thought_reply' && frame.handoff_proposal) {
+        const { title, summary, reason } = frame.handoff_proposal
+        lines.push(title, summary, reason)
+      }
+      return lines
+    }
     case 'skeleton_card':
-      return frame.stages.map((s) => s.title)
+      return [
+        frame.title, frame.background_summary, frame.horizon ?? '', frame.feasibility_note ?? '',
+        ...frame.stages.flatMap((s) => [s.title, s.timeframe ?? '', s.milestone ?? '', s.rhythm ?? '']),
+        ...(frame.weekly_rhythm?.days.map((d) => d.focus) ?? []),
+      ]
     case 'brain_dump_pick':
       return [frame.empathy_line ?? '', ...frame.items, ...(frame.deferred ?? [])]
     default:
       return stepsOf(frame).map((s) => s.title)
+  }
+}
+
+function meetsContract(contract: Scenario['contract'], frame: Frame): boolean {
+  switch (contract) {
+    case 'diagnosis':
+      return frame.type === 'coach_turn' && !!frame.analysis && !!frame.widgets?.length
+    case 'roadmap':
+      return frame.type === 'skeleton_card' && !!frame.horizon && !!frame.feasibility_note &&
+        !!frame.weekly_rhythm && frame.stages.every((s) => s.timeframe && s.milestone && s.rhythm) &&
+        !!frame.analysis?.time_math && /\d/.test(frame.analysis.time_math) && /小时|工时|h\b/i.test(frame.analysis.time_math)
+    case 'tradeoff': {
+      if (frame.type !== 'coach_turn') return false
+      const cards = frame.widgets?.find((w) => w.kind === 'tradeoff_cards')?.options
+      return !!cards && cards.every((card) => !!card.risk) &&
+        new Set(cards.map((c) => c.outcome)).size >= 2 &&
+        new Set(cards.map((c) => c.commitment)).size >= 2
+    }
+    case 'handoff': {
+      if (frame.type !== 'thought_reply') return false
+      const proposal = frame.handoff_proposal
+      return proposal?.target_mode === 'single_task' &&
+        /担心|害怕|压力|诚恳|理解|放心|可以|愿意|不急|先把|草稿/.test(frame.reply) &&
+        /延期|延误|晚了|迟了|推迟/.test(proposal.carried_context) &&
+        /同事/.test(proposal.carried_context) && /今晚|今天/.test(proposal.carried_context) &&
+        /不发|不直接发|不发送|先不发|草稿|起草/.test(proposal.carried_context)
+    }
+    default:
+      return true
   }
 }
 
@@ -26,7 +79,7 @@ export function score(test: Scenario, spec: RequestSpec, raw: unknown) {
   let guard = false
   try {
     frame = validateFrame(raw, spec.mode, spec)
-    guard = spec.allowed.includes(frame.type)
+    guard = spec.allowed.includes(frame.type) && !hasSensitiveCredential(raw)
   } catch {
     // A schema-valid frame can still violate duration, tone or other business rules.
   }
@@ -37,7 +90,9 @@ export function score(test: Scenario, spec: RequestSpec, raw: unknown) {
   const minutes = steps.reduce((total, step) => total + step.est_minutes, 0)
   const lines = frame ? visible(frame) : []
   const text = lines.join('\n')
-  const lens = frame?.meta?.fp_lens
+  const lens = frame && 'analysis' in frame && frame.analysis?.stripped_assumption
+    ? frame.analysis
+    : frame?.meta?.fp_lens
   const template = lines.some((line) =>
     /^(?:学习)?基础(?:学习|入门)?$|^(?:深入)?进阶$|^精通$|^深入提升$|^总结完善$|[三3]条概念/.test(
       line.trim(),
@@ -52,6 +107,7 @@ export function score(test: Scenario, spec: RequestSpec, raw: unknown) {
     guard &&
     expected &&
     dump &&
+    !!frame && meetsContract(test.contract, frame) &&
     (!test.memory || spec.prompt.includes(test.memory)) &&
     (test.evidence ?? []).every((pattern) => pattern.test(text)) &&
     !test.reject?.test(text) &&

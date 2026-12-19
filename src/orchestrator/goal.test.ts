@@ -21,6 +21,14 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
   const detail = { type: 'goal_detail_card', memory_note, tasks: [{ title: '初稿', steps }, { title: '修订' }] }
   const frames = [
     {
+      type: 'coach_turn',
+      reply: '论文要在哪个场合用？',
+      analysis: { essence: '完成论文', filled_slots: { current_level: '已选题' } },
+      widgets: [{ kind: 'chip_matrix', title: '场景', groups: [
+        { id: 'domain_scene', label: '用途', options: ['毕业答辩', '投稿'] },
+      ] }],
+    },
+    {
       type: 'skeleton_card',
       title: '论文',
       background_summary: '目标背景',
@@ -48,6 +56,13 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     await w.savePreferences({ step_mode: 'ultra_light', habits: ['复制标题'] })
     await w.begin('long_term_goal', '论文')
     expect(state().flow?.pace).toBe('ultra_light')
+    expect(state().flow?.protocol).toBe('v2')
+    expect(state().frame?.type).toBe('coach_turn')
+    expect(data().goals).toHaveLength(0)
+    await w.submitWidgetResponse('八周后答辩，每周六小时，提交完整初稿', {
+      domain_scene: '毕业答辩', weekly_budget: '六小时', horizon: '八周', success_bar: '完整初稿',
+    })
+    expect(Object.keys(state().flow!.knownSlots)).toHaveLength(5)
     const skeleton = state().frame!
     if (skeleton.type !== 'skeleton_card') throw Error('缺少骨架')
     await w.refine({ ...skeleton, title: '新标题', recommended_stage_index: 1 })

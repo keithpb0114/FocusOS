@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { validateFrame } from './frameValidator'
 import {
+  answerCoachW1,
   answerW1,
   beginW1,
   pickW1,
@@ -20,8 +21,23 @@ const skeleton: Skeleton = {
   recommended_stage_index: 1,
 }
 const prefs = { step_mode: 'ultra_light' as const, resistance: { 普通卡住: 4 }, habits: ['先写标题'] }
-it('倾倒选定长期目标，三问上限与骨架确认后的单问上限独立，可直接出卡', () => {
+it('默认 v2：倾倒选定长期目标，缺槽必须诊断，第五轮收敛，明确确认后才能细化', () => {
   let flow = pickW1(beginW1('brain_dump', '论文和寄信', 'ultra_light'), '论文', 'long_term_goal')
+  expect(flow.protocol).toBe('v2')
+  expect(requestW1(flow, true).allowed).toEqual(['skeleton_card'])
+  for (let i = 0; i < 5; i++) {
+    expect(requestW1(flow).allowed).toEqual(['coach_turn'])
+    flow = answerCoachW1(flow, '已有材料', { current_level: '已有材料' })
+  }
+  expect(requestW1(flow).allowed).toEqual(['skeleton_card'])
+  flow = refineW1(flow, skeleton)
+  expect(requestW1(flow).allowed).toEqual(['goal_detail_card', 'coach_turn'])
+  const spec = requestW1(answerCoachW1(flow, '三页'), true)
+  expect(spec.allowed).toEqual(['goal_detail_card'])
+  for (const word of ['论文和寄信', '已有材料', '初稿', '三页']) expect(spec.context).toContain(word)
+})
+it('显式 v1：倾倒选定长期目标，三问上限与骨架确认后的单问上限独立，可直接出卡', () => {
+  let flow = pickW1(beginW1('brain_dump', '论文和寄信', 'ultra_light', 'v1'), '论文', 'long_term_goal')
   expect(requestW1(flow, true).allowed).toEqual(['skeleton_card'])
   for (let i = 0; i < 3; i++) {
     expect(requestW1(flow).allowed).toContain('question')

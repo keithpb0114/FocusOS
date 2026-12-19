@@ -1,7 +1,10 @@
 import { create } from 'zustand'
-import { hasMemoryCredential } from '../domain/memoryPrivacy'
+import type { HandoffProposal } from '../domain/widgets'
+import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import type { DesktopBridge } from '../adapters/desktopBridge'
-import type { AiMemoryEntry, MemoryScope, ExecutionPreferences, GuardSettings } from '../domain/entities'
+import type {
+  AiMemoryEntry, MemoryScope, ExecutionPreferences, GuardSettings, ThoughtMessage, ThoughtThread,
+} from '../domain/entities'
 import {
   DistractionGuardController,
   type CardIntent,
@@ -31,6 +34,10 @@ import { splitSessionAcrossMidnight, toLocalDateString } from '../domain/time'
 import {
   DeepSeekClient,
   answerW1,
+  answerCoachW1,
+  discussSkeletonW1,
+  requestThoughtChat,
+  type W1Protocol,
   beginW1,
   pickW1,
   refineW1,
@@ -127,12 +134,19 @@ export const useFocusStore = createFocusStore(bridge, runtime)
 
 export { reasons }
 export type { Draft, W1, Skeleton }
+export type PlannerTab = 'tasks' | 'goals' | 'chat'
 type Page = '今日焦点' | '目标清单' | '设置中心'
 function locationFor(page: Page) {
   return { page, tab: page === '目标清单' ? 'plan' : 'focus' } as const
 }
 const initial = {
   data: emptyData(),
+  composeOpen: false,
+  composeMode: 'single_task' as W1['mode'],
+  plannerTab: 'tasks' as PlannerTab,
+  activeThreadId: null as string | null,
+  thoughtSending: false,
+  thoughtError: '',
   guardState: 'off' as GuardState,
   card: null as CardView | null,
   pill: null as PillView | null,
@@ -161,6 +175,12 @@ const initial = {
   target: undefined as Draft['target'],
 }
 
+export function isMainPlanningBusy(
+  s: Pick<typeof initial, 'loading' | 'refining' | 'flow' | 'frame' | 'draft' | 'source' | 'target'>,
+) {
+  return s.loading || s.refining || !!s.flow || !!s.frame || !!s.draft || !!s.source || !!s.target
+}
+
 function workspace(set: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
   let db: StorageAdapter, secrets: SecretStoreAdapter, timer: TimerService, client: DeepSeekClient
   let guard: DistractionGuardController
@@ -181,12 +201,19 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   let serial = Promise.resolve()
   let mainAbort: AbortController | null = null
+  let thoughtAbort: AbortController | null = null
+  let thoughtGen = 0
+  let sendingThreadId: string | null = null
   let cardRequest: { view: CardState; controller: AbortController } | null = null
   let generation = 0,
     revoked = false
+  function enqueueResult<T>(action: () => Promise<T>) {
+    const result = serial.then(action)
+    serial = result.then(() => {}, () => {})
+    return result
+  }
   function enqueue(action: () => Promise<void>) {
-    serial = serial.then(action).catch((error) => set({ error: String(error) }))
-    return serial
+    return enqueueResult(action).catch((error) => set({ error: String(error) }))
   }
   let pillNotice: { id: string; message: string } | undefined
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
@@ -256,11 +283,25 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   function cancelRefine() {
     if (!get().refining) return
     stopMain()
-    set({ refining: false, loading: false })
+    const pending = get().flow?.pendingSkeleton
+    set({ refining: false, loading: false, ...(pending && { frame: pending }) })
+  }
+  function returnToPendingSkeleton() {
+    const { flow } = get()
+    if (flow?.stage !== 'discussing_skeleton' || !flow.pendingSkeleton) return
+    stopMain()
+    set({
+      frame: flow.pendingSkeleton,
+      flow: { ...flow, stage: 'diagnosing', pendingSkeleton: undefined },
+      loading: false,
+      refining: false,
+      error: '',
+    })
   }
   function cancel() {
     stopMain()
     set({
+      composeOpen: false,
       loading: false,
       refining: false,
       previousDraft: null,
@@ -294,9 +335,12 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     const controller = new AbortController()
     mainAbort = controller
     const previousFlow = revision ? structuredClone(flow) : null
+    const pending = flow?.stage === 'discussing_skeleton' ? flow.pendingSkeleton : undefined
     set({
       loading: true,
-      refining: !!revision,
+      refining: !!revision || !!pending,
+      // Commit the discussion text only on success; a cancelled edit must not steer the next request.
+      ...(pending && { flow: { ...get().flow!, stage: 'discussing_skeleton', pendingSkeleton: pending }, frame: pending }),
       error: '',
       source,
       target,
@@ -325,7 +369,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           : null
       set({ frame, draft, flow, previousDraft: revision?.snapshot ?? null, previousFlow })
     } catch (error) {
-      if (token === generation) set({ error: String(error) })
+      if (token === generation) set({ error: String(error), ...(pending && { frame: pending }) })
     } finally {
       if (token === generation) {
         mainAbort = null
@@ -386,6 +430,17 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   function advance(flow: W1, skip = false) {
     return ask(requestW1(flow, skip, prefs(), get().data.ai_memories), flow)
   }
+  function submitWidgetResponse(summaryText: string, structuredPayload?: Record<string, unknown>, forcePlan = false) {
+    const { flow, frame, loading } = get()
+    if (!flow || loading) return
+    if (frame?.type === 'question') return advance(answerW1(flow, frame.question, summaryText), forcePlan)
+    if (frame?.type === 'coach_turn') return advance(answerCoachW1(flow, summaryText, structuredPayload), forcePlan)
+  }
+  function discussSkeleton(editedSkeleton: Skeleton, message: string) {
+    const { flow, frame, loading } = get()
+    if (loading || flow?.protocol !== 'v2' || frame?.type !== 'skeleton_card' || !message.trim()) return
+    return advance(discussSkeletonW1(flow, editedSkeleton, message.trim()))
+  }
   async function savePreferences(next: ExecutionPreferences) {
     if (
       next.habits.length > 3 ||
@@ -399,6 +454,169 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   async function count(key: string) {
     const p = prefs()
     await savePreferences({ ...p, resistance: { ...p.resistance, [key]: (p.resistance[key] ?? 0) + 1 } })
+  }
+  function cancelThoughtSend() {
+    thoughtGen++
+    thoughtAbort?.abort()
+    thoughtAbort = null
+    const { activeThreadId, data } = get()
+    const unsaved = activeThreadId === sendingThreadId && !data.thought_threads.some((t) => t.id === activeThreadId)
+    sendingThreadId = null
+    set({ thoughtSending: false, ...(unsaved && { activeThreadId: null }) })
+  }
+  function resetThoughts() {
+    cancelThoughtSend()
+    set({ activeThreadId: null, thoughtError: '', composeOpen: false })
+  }
+  function newThoughtThread() {
+    // Allocate on the first message so opening a blank chat cannot evict an old thread.
+    set({ activeThreadId: null, thoughtError: '' })
+  }
+  async function deleteThoughtThread(id: string) {
+    if (sendingThreadId === id) cancelThoughtSend()
+    if (get().activeThreadId === id) newThoughtThread()
+    try {
+      await enqueueResult(async () => {
+        await db.write('delete_thought_thread', { id })
+        await refresh()
+      })
+    } catch (error) {
+      set({ thoughtError: String(error) })
+    }
+  }
+  function appendMessage(thread: ThoughtThread, message: ThoughtMessage): ThoughtThread {
+    return { ...thread, updated_at: message.created_at, messages: [...thread.messages, message].slice(-40) }
+  }
+  async function sendThoughtMessage(text: string, widgetSummary?: string) {
+    if (get().thoughtSending) return
+    const content = [text.trim(), widgetSummary?.trim()].filter(Boolean).join('\n')
+    if (!content) return
+    if (hasSensitiveCredential(content)) return set({ thoughtError: '聊天不能包含密钥、密码等敏感凭据' })
+
+    const selected = get().activeThreadId
+    const id = selected ?? crypto.randomUUID()
+    const token = ++thoughtGen
+    const controller = new AbortController()
+    thoughtAbort = controller
+    sendingThreadId = id
+    set({ thoughtSending: true, thoughtError: '', activeThreadId: id })
+    try {
+      const thread = await enqueueResult(async () => {
+        const data = await db.load()
+        if (token !== thoughtGen) return
+        const now = Date.now()
+        const current = selected
+          ? data.thought_threads.find((t) => t.id === id)
+          : { id, title: content.slice(0, 24), messages: [], created_at: now, updated_at: now }
+        if (!current) throw new Error('聊天会话已删除')
+        const next = appendMessage(current, { id: crypto.randomUUID(), role: 'user', content, created_at: now })
+        await db.write('upsert_thought_thread', next)
+        await refresh()
+        return next
+      })
+      if (!thread || token !== thoughtGen) return
+      const spec = requestThoughtChat(thread.messages, prefs(), get().data.ai_memories)
+      // DeepSeekClient awaits its own queued log write. Never hold the queue across this call.
+      const key = await secrets.get()
+      if (token !== thoughtGen) return
+      const frame = await client.run(spec, key ?? '', controller.signal)
+      if (token !== thoughtGen || frame.type !== 'thought_reply') return
+      await enqueueResult(async () => {
+        const current = (await db.load()).thought_threads.find((t) => t.id === id)
+        if (token !== thoughtGen || !current) return
+        const next = appendMessage(current, {
+          id: crypto.randomUUID(), role: 'assistant', content: frame.reply,
+          widgets: frame.widgets, handoff_proposal: frame.handoff_proposal, created_at: Date.now(),
+        })
+        await db.write('upsert_thought_thread', next)
+        const note = frame.memory_note
+        if (note && note.scope !== 'goal') {
+          const exists = (await db.load()).thought_threads.some((t) => t.id === id)
+          if (token === thoughtGen && exists) await remember(db, note).catch(() => {})
+        }
+        await refresh()
+      })
+    } catch (error) {
+      if (token === thoughtGen && get().activeThreadId === id) {
+        const missing = !get().data.thought_threads.some((t) => t.id === id)
+        set({ thoughtError: String(error), ...(missing && { activeThreadId: null }) })
+      }
+    } finally {
+      if (token === thoughtGen) {
+        thoughtAbort = null
+        sendingThreadId = null
+        set({ thoughtSending: false })
+      }
+    }
+  }
+  async function startThoughtFromHome(initialText: string) {
+    if (get().thoughtSending || get().refining || !initialText.trim()) return
+    set({
+      ...locationFor('目标清单'), plannerTab: 'chat', activeThreadId: null, composeOpen: false,
+      composeMode: 'brain_dump', settingsOpen: false,
+    })
+    await sendThoughtMessage(initialText)
+  }
+  async function switchToThoughtChat(extraText = '') {
+    const { flow, thoughtSending, draft, source, target } = get()
+    if (draft || source || target || (flow && flow.stage !== 'diagnosing')) return
+    if (thoughtSending) return set({ error: '请先等待聊天回复或取消发送' })
+    const history = (flow?.history ?? []).map((entry) => {
+      if (!entry.startsWith('{')) return entry
+      try {
+        const parsed = JSON.parse(entry)
+        if (parsed.structuredPayload && typeof parsed.summaryText === 'string' && parsed.summaryText.trim())
+          return parsed.summaryText
+      } catch {
+        // Free-form user text can also start with a brace.
+      }
+      return entry
+    })
+    const lines = [...history, extraText].map((line) => line.trim()).filter(Boolean)
+    if (hasSensitiveCredential(lines)) return set({ error: '请移除敏感凭据后再转入聊天' })
+    const summary = lines.join('\n')
+    cancel()
+    if (summary) return startThoughtFromHome(summary)
+    newThoughtThread()
+    set({ ...locationFor('目标清单'), plannerTab: 'chat', composeMode: 'brain_dump', settingsOpen: false })
+  }
+  async function acceptHandoff(threadId: string, proposal: HandoffProposal, protocol: W1Protocol = 'v2') {
+    const busy = () => isMainPlanningBusy(get()) || guard.locked || get().waiting
+    const blocked = '请先完成或取消当前规划草案，再转入新规划'
+    if (busy()) {
+      set({ thoughtError: blocked })
+      return false
+    }
+    if (hasSensitiveCredential(proposal)) {
+      set({ thoughtError: '交接内容不能包含敏感凭据' })
+      return false
+    }
+    const { target_mode, carried_context } = proposal
+    const token = generation
+    try {
+      await enqueueResult(async () => {
+        const thread = (await db.load()).thought_threads.find((t) => t.id === threadId)
+        if (!thread) throw new Error('聊天会话已删除')
+        if (token !== generation || busy()) throw new Error(blocked)
+        // Reserve the main lane before the asynchronous SQLite write.
+        set({ loading: true })
+        await db.write('upsert_thought_thread', { ...thread, handed_off_to: target_mode, updated_at: Date.now() })
+        await refresh()
+      })
+    } catch (error) {
+      set({
+        thoughtError: error instanceof Error ? error.message : String(error),
+        ...(token === generation && { loading: false }),
+      })
+      return false
+    }
+    if (token !== generation) return false
+    set({
+      ...locationFor('今日焦点'), settingsOpen: false, loading: false, composeOpen: true,
+      composeMode: target_mode, thoughtError: '',
+    })
+    await advance(beginW1(target_mode, carried_context, prefs().step_mode, protocol, carried_context))
+    return true
   }
   function splitSpec(id: string, reason: string) {
     const { data } = get()
@@ -513,11 +731,44 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   return {
     ...initial,
     configure,
+    submitWidgetResponse,
+    discussSkeleton,
+    returnToPendingSkeleton,
+    switchToThoughtChat,
+    startThoughtFromHome,
+    sendThoughtMessage,
+    cancelThoughtSend,
+    newThoughtThread,
+    selectThoughtThread(id: string) {
+      if (get().data.thought_threads.some((thread) => thread.id === id))
+        set({ activeThreadId: id, thoughtError: '' })
+    },
+    deleteThoughtThread,
+    acceptHandoff,
+    openNewPlanning(mode?: W1['mode']) {
+      const s = get()
+      if (isMainPlanningBusy(s) || guard.locked || s.waiting) {
+        set({ error: '请先完成或取消当前规划，再开启新规划' })
+        return false
+      }
+      set({
+        ...locationFor('今日焦点'), settingsOpen: false,
+        composeOpen: true, composeMode: mode ?? s.composeMode, error: '',
+      })
+      return true
+    },
+    closeNewPlanning: () => set({ composeOpen: false }),
+    setPlannerTab(plannerTab: PlannerTab) {
+      if (!get().refining) set({ plannerTab })
+    },
+    openPlanner(plannerTab: PlannerTab) {
+      if (!get().refining) set({ ...locationFor('目标清单'), plannerTab, settingsOpen: false })
+    },
     refineDraft,
     cancelRefine,
     undoRefine,
     async upsertMemory(entry: AiMemoryEntry) {
-      if (hasMemoryCredential(entry)) {
+      if (hasSensitiveCredential(entry)) {
         const error = 'AI 记忆不能包含密钥、密码等敏感凭据'
         set({ error })
         throw new Error(error)
@@ -532,9 +783,10 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     listProcesses: () => enqueue(async () => set({ processes: await bridge.processes() })),
     completeOnboarding,
     openTour() {
-      const { loading, flow, frame, draft, source, target, waiting, data, card, guardState } = get()
+      const s = get()
+      const { waiting, data, card, guardState } = s
       if (
-        loading || flow || frame || draft || source || target ||
+        isMainPlanningBusy(s) || s.composeOpen || s.thoughtSending ||
         waiting || data.active_timer_state || card || guardState === 'idle_paused'
       ) {
         set({ error: '请先完成或暂停当前操作，再查看使用引导' })
@@ -557,8 +809,9 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
       }),
-    restore: (text: string) =>
-      mutate(async () => {
+    restore(text: string) {
+      resetThoughts()
+      return mutate(async () => {
         const backup = parseBackup(text)
         try {
           await secrets.clear()
@@ -572,7 +825,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         await db.write('import_data', backup)
         await timer.recover()
         set({ selected: '', error: '已导入。请重新配置 API Key 并确认联网披露。' })
-      }),
+      })
+    },
     init() {
       const session = windowSession
       return enqueue(async () => {
@@ -635,15 +889,16 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     toggleMaximizeWindow: () => bridge.toggleMaximizeWindow(),
     hideMainWindow: () => bridge.hideMainWindow(),
     setSettingsOpen: (settingsOpen: boolean) => set({ settingsOpen }),
-    navigate: (page: Page) => set({ ...locationFor(page), settingsOpen: page === '设置中心' }),
+    navigate(page: Page) {
+      if (!get().refining) set({ ...locationFor(page), settingsOpen: page === '设置中心' })
+    },
     dismiss: () => set({ error: '' }),
 
     quickStart: (title: string) =>
       mutate(async () => {
-        const { loading, flow, frame, draft, source, target } = get()
         if (!title.trim()) throw new Error('请输入任务标题')
         if (timer.current) throw new Error('请先暂停当前计时')
-        if (loading || flow || frame || draft || source || target) throw new Error('请先完成或取消当前草案')
+        if (isMainPlanningBusy(get())) throw new Error('请先完成或取消当前草案')
         const stepId = crypto.randomUUID()
         await db.write('quick_start', {
           task_id: crypto.randomUUID(),
@@ -652,7 +907,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           est_minutes: 3,
         })
         await timer.start(stepId)
-        set({ ...locationFor('今日焦点'), selected: stepId })
+        set({ ...locationFor('今日焦点'), selected: stepId, composeOpen: false })
       }),
     start: (id: string) =>
       mutate(async () => {
@@ -709,31 +964,30 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       }, true)
     },
     clearLogs: () => mutate(() => db.write('clear_debug_logs')),
-    clear: () =>
-      mutate(async () => {
+    clear() {
+      resetThoughts()
+      return mutate(async () => {
         cancel()
         await guard.reset()
         await timer.clear()
         set({ selected: '' })
-      }),
+      })
+    },
     cancel,
-    begin: (mode: W1['mode'], input: string, pace: W1['pace'] = prefs().step_mode) => {
-      return advance(beginW1(mode, input, pace))
+    begin(mode: W1['mode'], input: string, pace: W1['pace'] = prefs().step_mode, protocol: W1Protocol = 'v2') {
+      if (get().loading) return Promise.resolve()
+      set({ composeMode: mode })
+      return advance(beginW1(mode, input, pace, protocol))
     },
-    answer: (answer: string, skip = false) => {
-      const { flow, frame } = get()
-      if (!flow || frame?.type !== 'question') return
-      const next = answerW1(flow, frame.question, answer)
-      return advance(next, skip)
-    },
+    answer: (answer: string, skip = false) => submitWidgetResponse(answer, undefined, skip),
     refine: (skeleton: Skeleton) => {
       const { flow, frame } = get()
       if (flow && frame?.type === 'skeleton_card') return advance(refineW1(flow, skeleton))
     },
     switchFlow: (answer: string, mode: W1['mode']) => {
       const { flow, frame } = get()
-      if (!flow || frame?.type !== 'question') return
-      const next = answerW1(flow, frame.question, answer)
+      if (!flow || (frame?.type !== 'question' && frame?.type !== 'coach_turn')) return
+      const next = frame.type === 'question' ? answerW1(flow, frame.question, answer) : answerCoachW1(flow, answer)
       return advance(switchFlow(next, mode))
     },
     pick: async (item: string, mode: 'single_task' | 'long_term_goal') => {
@@ -748,8 +1002,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       await advance(pickW1(flow, item, mode))
     },
     expand: (goal_id: string, stage_id: string, task_id?: string) => {
-      const { data, loading, frame, source } = get()
-      if (loading || frame || source) return set({ error: '请先完成或取消当前草案' })
+      const { data } = get()
+      if (isMainPlanningBusy(get())) return set({ error: '请先完成或取消当前草案' })
       const goal = data.goals.find((g) => g.id === goal_id)!
       const stage = data.stages.find((s) => s.id === stage_id)
       const spec = task_id
@@ -793,6 +1047,9 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           if (id)
             set({
               ...locationFor(exit === 'later' ? '目标清单' : '今日焦点'),
+              ...(exit === 'later' && {
+                plannerTab: draft.card.type === 'goal_detail_card' || draft.target ? 'goals' : 'tasks',
+              }),
               selected: exit === 'later' ? '' : id,
             })
         } finally {
