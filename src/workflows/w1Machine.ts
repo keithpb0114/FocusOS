@@ -157,7 +157,7 @@ function coachFrames(s: W1, skip: boolean): Parameters<typeof assembleCoach>[1] 
     case 'discussing_skeleton':
       return skip || s.questions > 0 ? ['skeleton_card'] : ['skeleton_card', 'coach_turn']
     case 'detailing':
-      return skip ? ['goal_detail_card'] : ['goal_detail_card', 'coach_turn']
+      return skip || s.questions >= 2 ? ['goal_detail_card'] : ['goal_detail_card', 'coach_turn']
   }
 }
 

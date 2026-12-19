@@ -6,9 +6,23 @@ const filler = /^(没有了?|没了|无|随便|就这些|都行|不知道|算了
 const localStep = /第\s*[\d一二三四五六七八九十几X]+\s*步|最后一?步|首步|这一步|每一步|每步|单步|某一步/i
 const material = /演讲稿|发言稿|汇报|报告|视频|课程|网课|会议|播客|录音|音频|电影|讲座/
 const investment = /(?:用|花费?|投入|安排|专注|抽出?|留出|预留)(?:了|约|大约)?$/
-const duration = /(\d+(?:\.\d+)?|一|两|二|三|四|半)\s*个?\s*(小时|分钟)(?:\s*(\d+)\s*分钟)?/g
+const duration = /(\d+(?:\.\d+)?|一|两|二|三|四|半)\s*个?\s*(半小时|小时半|小时|分钟)(?:\s*(\d+)\s*分(?:钟)?)?/g
 const total = /总(?:体|共|计|长|时长|时间|预算|耗时|用时)|整体|全程|整个(?:任务|计划)|一共|预算|合计|只有|只剩|可用时间/
 const adjustment = /(?:改成|调成|设为|改为|调整为|延长|缩短|压缩|压)(?:到|至|为)?[：:]?$/
+
+const encryption = /加密(?:保存|存储|保管)|安全加密/
+const engineeringObject = /(?:加密(?:保存|存储|保管)|安全加密)(?:模块|方案|功能|接口|机制|技术|算法|系统|需求|设计)/
+const assurance = /会|已|将|用(?!户|例|量)|保护|隐私|放心|安心|保存|保管|保证|承诺|为你|帮你/
+const lecturing = /你应该|你必须|你怎么又|别再拖|不要拖延|不许偷懒|你[^，。！？]{0,4}不努力|别偷懒|你得赶紧|你太懒|你得自律/
+
+function violatesTone(value: unknown): boolean {
+  if (typeof value === 'string') {
+    const text = value.replace(/\s/g, '')
+    return lecturing.test(text) || /(?:会|将|已|保证|承诺|为你|帮你)(?:安全)?加密/.test(text) ||
+      (encryption.test(text) && (!engineeringObject.test(text) || assurance.test(text)))
+  }
+  return !!value && typeof value === 'object' && Object.values(value).some(violatesTone)
+}
 
 // Only literal user durations are evidence. A revision needs an explicit whole-plan cue.
 export function explicitBudget(input: string, totalOnly = false) {
@@ -40,7 +54,7 @@ export function explicitBudget(input: string, totalOnly = false) {
         continue
       const n =
         ({ 一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 半: 0.5 } as Record<string, number>)[match[1]] ?? Number(match[1])
-      const minutes = Math.round(match[2] === '小时' ? n * 60 + Number(match[3] ?? 0) : n)
+      const minutes = Math.round(match[2] === '分钟' ? n : n * 60 + (match[2].includes('半') ? 30 : Number(match[3] ?? 0)))
       if (invested || whole) return minutes
       fallback ??= minutes
     }
@@ -62,11 +76,7 @@ export function validateFrame(
         .slice(0, 300),
     )
   const f = parsed.data
-  if (
-    /加密(?:保存|存储|保管)|安全加密|你应该|你必须|你怎么又|别再拖|不要拖延|不许偷懒|不努力|别偷懒|你得赶紧|你太懒|你得自律/.test(
-      JSON.stringify(f).replace(/\s/g, ''),
-    )
-  )
+  if (violatesTone(f))
     throw new Error('禁止说教或承诺加密')
   if (f.type === 'question') {
     if (

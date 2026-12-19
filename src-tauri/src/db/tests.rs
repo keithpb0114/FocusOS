@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn credential_assignments_and_encoded_json() {
+    for text in [
+        "API Key 管理页面",
+        "password reset 报错",
+        "GitHub secret 配置",
+        "密码 12345",
+        "token refresh",
+    ] {
+        assert!(!sensitive_text(text));
+    }
+    for text in [
+        r#"{"password":"example-only"}"#,
+        "api_key: abc",
+        "API Key 是 1234567890abcdef",
+        "账号 alice 密码 12345678",
+        "API Key 1234567890abcdef",
+        "password是P@ssw0rd",
+        "secret为P@ssw0rd",
+        "token：1234567890abcdef",
+        "密钥=1234567890abcdef",
+        "密码是P@ssw0rd",
+        "密码：测试",
+        "Bearer token",
+        "sk-example",
+    ] {
+        assert!(sensitive_text(text));
+        assert!(sensitive_text(
+            &json!([{"context": json!(text).to_string()}]).to_string()
+        ));
+    }
+    for name in [
+        "API Key", "api_key", "api-key", "password", "secret", "token", "密码", "密钥",
+    ] {
+        assert!(sensitive_text(&format!("{name} P@ssw0rd")));
+        for separator in [":", "=", "：", "是", "为"] {
+            assert!(sensitive_text(&format!("{name} {separator} P@ssw0rd")));
+        }
+    }
+    assert!(sensitive_text(r#"{"\u0070assword":"example-only"}"#));
+}
+
+#[test]
+fn explicit_plaintext_key_updates_and_clears() {
+    let db = setup();
+    for key in [json!("legacy"), Value::Null] {
+        db.write(|c| save_settings(c, &json!({"api_key":key})))
+            .unwrap();
+        db.write(|c| save_settings(c, &json!({"theme":"dark"})))
+            .unwrap();
+        assert_eq!(snapshot(&db)["settings"]["api_key"], key);
+    }
+}
+
 fn setup() -> Db {
     let db = init(Connection::open_in_memory().unwrap()).unwrap();
     db.write(|c| {

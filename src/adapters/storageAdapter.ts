@@ -516,15 +516,61 @@ function apply(d: DataState, ...[command, p]: Mutation) {
   return d
 }
 
+function hasTimerParents(data: DataState, stepId: string) {
+  const step = data.micro_steps.find((s) => s.id === stepId && !s.is_deleted)
+  if (!step?.task_id || step.status === 'completed' || step.completed_at != null) return false
+  const task = data.tasks.find((t) => t.id === step.task_id)
+  if (!task || task.is_deleted) return false
+  if (task.goal_id && !data.goals.some((g) => g.id === task.goal_id && !g.is_deleted)) return false
+  return !task.stage_id || (!!task.goal_id && data.stages.some((s) =>
+    s.id === task.stage_id && !s.is_deleted && s.goal_id === task.goal_id))
+}
+
 export class BrowserStorageAdapter implements StorageAdapter {
   private key = 'focusos.m1'
   constructor(private storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage) {}
   private read(): DataState {
+    const data = emptyData()
     const value = this.storage.getItem(this.key)
-    const data: DataState = value ? JSON.parse(value) : emptyData()
-    data.ai_memories ??= []
-    data.thought_threads ??= []
-    data.settings = { ...emptyData().settings, ...data.settings }
+    if (!value) return data
+    const isRecord = (item: unknown): item is Record<string, unknown> =>
+      !!item && typeof item === 'object' && !Array.isArray(item)
+    let cached: unknown
+    try {
+      cached = JSON.parse(value)
+    } catch {
+      return data
+    }
+    if (!isRecord(cached)) return data
+    for (const [key, baseline] of Object.entries(data)) {
+      const saved = cached[key]
+      if (Array.isArray(baseline) && Array.isArray(saved)) Object.assign(data, { [key]: saved.filter(isRecord) })
+    }
+    for (const key of ['settings', 'execution_preferences'] as const) {
+      const fields = cached[key]
+      if (!isRecord(fields)) continue
+      for (const [field, baseline] of Object.entries(data[key])) {
+        const saved = fields[field]
+        if (Array.isArray(baseline)) {
+          if (Array.isArray(saved)) Object.assign(data[key], { [field]: saved.filter((v) => typeof v === 'string') })
+        } else if (baseline === null ? typeof saved === 'string'
+          : typeof baseline === 'object' ? isRecord(saved) : typeof saved === typeof baseline) {
+          Object.assign(data[key], { [field]: saved })
+        }
+      }
+    }
+    const active = cached.active_timer_state
+    if (
+      isRecord(active) && active.id === 'current' && typeof active.guard_enabled === 'boolean' &&
+      typeof active.micro_step_id === 'string' && active.micro_step_id &&
+      hasTimerParents(data, active.micro_step_id) &&
+      Number.isSafeInteger(active.started_at_mono) && Number.isSafeInteger(active.started_at_wall) &&
+      Number.isSafeInteger(active.last_checkpoint_wall) && typeof active.accumulated_sec === 'number' &&
+      Number.isSafeInteger(active.accumulated_sec) && active.accumulated_sec >= 0
+    ) Object.assign(data, { active_timer_state: active })
+    for (const step of data.micro_steps) {
+      if (step.status === 'running' && step.id !== data.active_timer_state?.micro_step_id) step.status = 'paused'
+    }
     if (data.settings.theme !== 'dark') data.settings.theme = 'light'
     return data
   }

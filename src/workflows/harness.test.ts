@@ -129,6 +129,10 @@ it('素材和单步的时长不触发总预算护栏，微调只认明确的整�
   expect(revised('我现在总共只有30分钟')).toBe(30)
   expect(explicitBudget('看完30分钟的课程，另用1小时30分钟写总结')).toBe(90)
   expect(explicitBudget('用60分钟整理会议录音')).toBe(60)
+  for (const duration of ['一个半小时', '1个半小时', '一小时半', '1小时30分', '1小时30分钟'])
+    expect(explicitBudget('用' + duration + '写稿'), duration).toBe(90)
+  for (const duration of ['两个半小时', '两小时半'])
+    expect(explicitBudget(duration)).toBe(150)
 })
 
 it('记忆按场景和效果精选，不把其他目标或关联 ID 注入提示', () => {

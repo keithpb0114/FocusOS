@@ -91,7 +91,9 @@ it('路线图讨论只允许一次取舍，用户答复必回骨架；显式确�
   expect(s.pendingSkeleton).toBeUndefined()
   expect(allowed(s)).toEqual(['goal_detail_card', 'coach_turn'])
   expect(allowed(s, true)).toEqual(['goal_detail_card'])
-  expect(allowed(answerCoachW1(s, '口语优先'))).not.toContain('skeleton_card')
+  s = answerCoachW1(s, '口语优先')
+  expect(allowed(s)).toEqual(['goal_detail_card', 'coach_turn'])
+  expect(allowed(answerCoachW1(s, '先练站会'))).toEqual(['goal_detail_card'])
 })
 
 it('单任务最多三次诊断，显式跳过优先，旧式问题也进入对话', () => {

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useState, useRef } from 'react'
+import { Component, useEffect, useState, useRef, type ReactNode } from 'react'
 import { ExecutionPrefs } from './ExecutionPrefs'
 import { GoalTree } from './GoalTree'
 import { DraftEditor, Icebreaker, type EditorActions } from './PlanCards'
@@ -32,6 +32,8 @@ import {
   Maximize2,
   AlertCircle,
   Compass,
+  ArrowRight,
+  RotateCcw,
 } from 'lucide-react'
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
 import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
@@ -358,6 +360,8 @@ function FocusStage() {
   const pct = totalTodaySteps > 0 ? Math.min(100, Math.round((done / totalTodaySteps) * 100)) : 0
 
   const isRunning = !!(active && !w.waiting && currentStep?.id === active)
+  const splitStep = w.source ? d.micro_steps.find((s) => s.id === w.source) : undefined
+  const hasPendingTarget = !w.source && !!w.target
   const inW1Flow = !w.source && !w.target && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
 
   return (
@@ -377,15 +381,95 @@ function FocusStage() {
         </motion.div>
       )}
 
+      {/* 顶部轻量横幅：有今日焦点且规划箱有待确认展开草案 */}
+      {hasPendingTarget && currentStep && (
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="floating-banner flex-wrap"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Compass size={15} className="flex-shrink-0" />
+            <span>规划箱有待确认的展开草案</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              className="btn btn-glass btn-sm"
+              disabled={w.refining}
+              onClick={() => w.openPlanner('goals')}
+            >
+              去查看
+            </button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={w.cancel}>
+              取消
+            </button>
+          </div>
+        </motion.div>
+      )}
+
       {/* 中央绝对主角：同一时刻只呈现一件事 */}
       <div className="stage-center">
         <AnimatePresence mode="wait">
           {w.source ? (
-            <SplitPanel
-              key={'split-' + w.source}
-              {...w}
-              step={d.micro_steps.find((s) => s.id === w.source)!}
-            />
+            splitStep ? (
+              <SplitPanel key={'split-' + w.source} {...w} step={splitStep} />
+            ) : (
+              <motion.section
+                key="split-missing"
+                initial={{ opacity: 0, y: 12, scale: 0.985 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                className="glass-card stage-card-compact flex flex-col items-center gap-4 text-center"
+              >
+                <div className="stage-notice-orb">
+                  <AlertCircle size={20} />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <h2 className="m-0 text-lg font-semibold">找不到要拆解的步骤</h2>
+                  <p className="muted-text m-0 max-w-[360px]">
+                    这个步骤可能已被更新或移除，点一下返回即可恢复当前视图。
+                  </p>
+                </div>
+                <button type="button" className="btn btn-primary" onClick={w.cancel}>
+                  返回
+                </button>
+              </motion.section>
+            )
+          ) : hasPendingTarget && !currentStep ? (
+            <motion.section
+              key="pending-target"
+              initial={{ opacity: 0, y: 12, scale: 0.985 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.98 }}
+              className="glass-card stage-card-compact flex flex-col items-center gap-5 text-center"
+            >
+              <div className="stage-notice-orb">
+                <Compass size={22} />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <h2 className="m-0 text-xl font-semibold tracking-tight">
+                  规划箱里有一份待确认的展开计划
+                </h2>
+                <p className="muted-text m-0 max-w-[390px]">
+                  去规划箱确认后即可开始专注，或者先取消这份展开，回到这里重新开启规划。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={w.refining}
+                  onClick={() => w.openPlanner('goals')}
+                >
+                  去规划箱查看
+                  <ArrowRight size={14} />
+                </button>
+                <button type="button" className="btn btn-ghost" onClick={w.cancel}>
+                  取消这份展开
+                </button>
+              </div>
+            </motion.section>
           ) : inW1Flow ? (
             <Icebreaker
               key="icebreaker"
@@ -1032,6 +1116,50 @@ function Dashboard() {
   )
 }
 
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children
+    const summary = this.state.error.message?.trim() || String(this.state.error)
+    const fullBleed = !desktop
+    return (
+      <div className={`window-frame ${fullBleed ? 'maximized' : ''}`}>
+        <div className={`app-shell ${fullBleed ? 'maximized' : ''} error-boundary-shell`}>
+          <div className="ambient-layer" aria-hidden="true">
+            <div className="ambient-orb ambient-orb-a" />
+            <div className="ambient-orb ambient-orb-b" />
+          </div>
+          <section role="alert" className="glass-card error-boundary-card">
+            <div className="stage-notice-orb error">
+              <AlertCircle size={22} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <h1 className="m-0 text-xl font-semibold tracking-tight">界面遇到一点小异常</h1>
+              <p className="muted-text m-0">
+                本地任务和计时记录均已保留，刷新界面即可恢复使用。
+              </p>
+            </div>
+            {summary && (
+              <div className="error-boundary-summary scroll-area" title={summary}>
+                {summary}
+              </div>
+            )}
+            <button type="button" className="btn btn-primary" onClick={() => location.reload()}>
+              <RotateCcw size={14} />
+              刷新恢复
+            </button>
+          </section>
+        </div>
+      </div>
+    )
+  }
+}
+
 const view = new URLSearchParams(location.search).get('window')
 if (desktop || view === 'pill' || view === 'pullback') {
   document.documentElement.classList.add('window-float')
@@ -1039,6 +1167,14 @@ if (desktop || view === 'pill' || view === 'pullback') {
 
 createRoot(document.getElementById('root')!).render(
   <MotionConfig transition={{ type: 'spring', stiffness: 280, damping: 28 }} reducedMotion="user">
-    {view === 'pill' ? <PillWindow /> : view === 'pullback' ? <CardWindow /> : <Dashboard />}
+    {view === 'pill' ? (
+      <PillWindow />
+    ) : view === 'pullback' ? (
+      <CardWindow />
+    ) : (
+      <ErrorBoundary>
+        <Dashboard />
+      </ErrorBoundary>
+    )}
   </MotionConfig>,
 )

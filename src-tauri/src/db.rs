@@ -607,33 +607,44 @@ fn delete_parent(c: &Connection, parent: &str, id: &str) -> Result<()> {
 }
 // The TS adapters check before IPC. Also reject credentials on direct IPC/import.
 fn sensitive_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    if text.trim_start().starts_with(['{', '[', '"']) {
+        if let Ok(decoded) = serde_json::from_str::<Value>(text) {
+            return sensitive(&decoded);
+        }
+    }
+    let lower = text.to_ascii_lowercase().replace("\\\"", "\"");
+    let lower = lower.replace(char::is_whitespace, " ");
     let s = lower.as_str();
     s.match_indices("sk-").any(|(i, _)| {
         !s[..i].ends_with(|ch: char| ch.is_ascii_alphanumeric())
             && s[i + 3..]
                 .starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-    }) || s.replace([' ', '-', '_'], "").contains("apikey")
-        || s.contains("bearer ")
-        || [
-            "密码",
-            "口令",
-            "密钥",
-            "password",
-            "passwd",
-            "access_token",
-            "access-token",
-            "access token",
-            "secret",
-        ]
-        .iter()
-        .any(|label| {
-            s.match_indices(label).any(|(i, _)| {
-                let rest = s[i + label.len()..].trim_start_matches(['"', '\'']);
-                rest.starts_with([':', '：', '=', '是', '为'])
-                    || rest.starts_with(char::is_whitespace)
-            })
+    }) || s.match_indices("bearer").any(|(i, _)| {
+        let rest = &s[i + 6..];
+        rest.starts_with(char::is_whitespace) && !rest.trim().is_empty()
+    }) || [
+        "密码", "口令", "密钥", "password", "passwd", "token", "secret", "api_key", "api-key",
+        "api key", "apikey",
+    ]
+    .iter()
+    .any(|label| {
+        s.match_indices(label).any(|(i, _)| {
+            let suffix = &s[i + label.len()..];
+            if suffix.starts_with(' ') {
+                let token = suffix
+                    .trim_start()
+                    .split(|c: char| !c.is_ascii_graphic())
+                    .next()
+                    .unwrap_or_default();
+                if token.len() >= 6 && token.bytes().any(|b| b.is_ascii_digit()) {
+                    return true;
+                }
+            }
+            let rest = suffix.trim_start_matches(['"', '\'']).trim_start();
+            let value = rest.strip_prefix([':', '：', '=', '＝', '是', '为']);
+            value.is_some_and(|v| !v.trim().trim_matches(['"', '\'']).trim().is_empty())
         })
+    })
 }
 fn sensitive(value: &Value) -> bool {
     match value {
@@ -641,7 +652,7 @@ fn sensitive(value: &Value) -> bool {
         Value::Array(items) => items.iter().any(sensitive),
         Value::Object(fields) => fields
             .iter()
-            .any(|(key, v)| sensitive_text(&format!("{key}:")) || sensitive(v)),
+            .any(|(key, v)| sensitive_text(&format!("{key}:value")) || sensitive(v)),
         _ => false,
     }
 }
@@ -865,6 +876,7 @@ fn save_settings(c: &Connection, p: &Value) -> Result<()> {
     }
     c.execute(
         "UPDATE settings SET
+        api_key=CASE WHEN json_type(?1,'$.api_key') IS NULL THEN api_key ELSE ?1->>'api_key' END,
         theme=coalesce(?1->>'theme',theme),
         disclosure_accepted=coalesce(?1->>'disclosure_accepted',disclosure_accepted),
         guard_enabled_default=coalesce(?1->>'guard_enabled_default',guard_enabled_default),

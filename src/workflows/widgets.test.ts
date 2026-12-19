@@ -49,12 +49,29 @@ it('新帧不走步骤分支，限制积木子集、槽位与所有嵌套文案'
     { ...coach, widgets: [week] }, { ...coach, widgets: [chips, sliders, cards] },
     { ...chat, widgets: [sliders] }, { ...chat, widgets: [week] }, { ...chat, widgets: [chips, cards] },
     { ...skeleton, weekly_rhythm: chips }, { ...skeleton, horizon: '长'.repeat(41) },
-    { ...coach, analysis: { ...analysis, filled_slots: { other: '未知' } } },
     { ...chat, reply: '长'.repeat(401) }, { ...coach, known_facts: Array(7).fill('事实') },
     { ...coach, widgets: [{ ...chips, title: '你必须做' }] },
     { ...chat, handoff_proposal: { ...proposal, reason: '加密存储' } },
     { ...skeleton, analysis: { ...analysis, reality_check: '你怎么又' } },
   ]) expect(() => validateFrame(f)).toThrow()
+})
+
+it('单任务与聊天不要求目标槽位，过滤多余键和空值，展开仍带目标记忆', () => {
+  const filled_slots = { other: '错误', horizon: '八周', current_level: ' ', domain_scene: null, success_bar: undefined }
+  for (const frame of [coach, chat]) {
+    expect(validateFrame({ ...frame, analysis: { ...analysis, filled_slots } })).toMatchObject({
+      analysis: { filled_slots: { horizon: '八周' } },
+    })
+  }
+  const memory = { id: 'm', scope: 'goal' as const, topic: '试讲经验', difficulty: '', effective_strategy: '先写',
+    source_split_group_id: null, goal_id: 'g', cognitive_tag: null, use_count: 1, created_at: 1, updated_at: 1 }
+  const { prompt } = assemble('action_card', false, 'standard', undefined, [memory], 'g')
+  expect(prompt).toContain('眼前的事')
+  expect(prompt).toContain('试讲经验')
+  expect(prompt).toContain('scope:"goal"')
+  for (const text of [prompt, assembleThoughtChat().prompt, assembleCoach('single_task', ['coach_turn'], 'standard').prompt])
+    expect(text).not.toContain('filled_slots')
+  expect(assemble('skeleton_card', false, 'standard').prompt).toContain(ALL_GOAL_SLOTS.join('、'))
 })
 
 it('三模式使用厚实静态前缀，动态偏好和记忆在尾部，旧版不切换协议', () => {

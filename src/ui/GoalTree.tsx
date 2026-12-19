@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Check,
   Plus,
@@ -612,11 +612,21 @@ function GoalCard({ goalId }: { goalId: string }) {
 
 export function GoalTree() {
   const w = useWorkspace()
+  const scrollRef = useRef<HTMLDivElement>(null)
   const goals = w.data.goals.filter((g) => !g.is_deleted)
   const standaloneTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === null)
   const threadCount = w.data.thought_threads.length
   const isChat = w.plannerTab === 'chat'
   const lockHint = w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined
+  const targetKey = w.target
+    ? `${w.target.goal_id}:${w.target.stage_id ?? ''}:${w.target.task_id ?? ''}`
+    : ''
+
+  useEffect(() => {
+    if (targetKey && !isChat) {
+      scrollRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' })
+    }
+  }, [targetKey, isChat])
 
   const tabs: {
     key: PlannerTab
@@ -631,7 +641,7 @@ export function GoalTree() {
   ]
 
   return (
-    <div className={`planner-view ${isChat ? 'is-chat' : 'scroll-area'}`}>
+    <div ref={scrollRef} className={`planner-view ${isChat ? 'is-chat' : 'scroll-area'}`}>
       <div className={`planner-inner ${isChat ? 'is-chat' : ''}`}>
         <div className="flex flex-shrink-0 items-center justify-between gap-3 px-1">
           <div>

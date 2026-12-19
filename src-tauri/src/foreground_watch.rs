@@ -192,6 +192,22 @@ enum Mode {
     Wait(u64, u64),
     Off,
 }
+impl Mode {
+    // Only pause_distraction_watch arms return detection after the timer pauses.
+    fn take_idle(&mut self, idle: impl FnOnce() -> Option<u32>) -> Option<(u64, u64)> {
+        let Self::Watch(c) = self else { return None };
+        if c.idle_pause_sec == 0 {
+            return None;
+        }
+        let seconds = u64::from(idle()?) / 1000;
+        if seconds < c.idle_pause_sec {
+            return None;
+        }
+        let token = c.token;
+        *self = Self::Off;
+        Some((token, seconds))
+    }
+}
 static CONTROL: Mutex<Option<mpsc::Sender<Mode>>> = Mutex::new(None);
 
 fn worker(app: AppHandle, rx: mpsc::Receiver<Mode>) {
@@ -214,6 +230,13 @@ fn worker(app: AppHandle, rx: mpsc::Receiver<Mode>) {
             continue;
         }
         let end = now();
+        if let Some((token, seconds)) = mode.take_idle(os::idle) {
+            let _ = app.emit(
+                "guard:idle_detected",
+                serde_json::json!({"token":token,"end":end,"seconds":seconds}),
+            );
+            continue;
+        }
         match &mode {
             Mode::Off => return,
             Mode::Wait(token, threshold_ms) => {
@@ -224,17 +247,6 @@ fn worker(app: AppHandle, rx: mpsc::Receiver<Mode>) {
             }
             Mode::Watch(c) => {
                 let token = c.token;
-                if c.idle_pause_sec > 0 {
-                    let threshold_ms = c.idle_pause_sec.saturating_mul(1000);
-                    if let Some(ms) = os::idle().filter(|ms| u64::from(*ms) >= threshold_ms) {
-                        let _ = app.emit(
-                            "guard:idle_detected",
-                            serde_json::json!({"token":token,"end":end,"seconds":u64::from(ms) / 1000}),
-                        );
-                        mode = Mode::Wait(token, threshold_ms);
-                        continue;
-                    }
-                }
                 if !c.watch_distraction {
                     continue;
                 }
@@ -283,6 +295,22 @@ pub fn list_running_processes() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_detection_disarms_until_frontend_pause() {
+        let mut mode = Mode::Watch(Config {
+            token: 42,
+            watch_distraction: false,
+            idle_pause_sec: 60,
+            guard_grace_sec: 45,
+            distraction_keywords: vec![],
+            distraction_processes: vec![],
+        });
+        assert_eq!(mode.take_idle(|| Some(59_999)), None);
+        assert_eq!(mode.take_idle(|| Some(60_000)), Some((42, 60)));
+        assert!(matches!(mode, Mode::Off));
+        assert_eq!(mode.take_idle(|| panic!("must wait for pause")), None);
+    }
+
     #[test]
     fn browser_only_and_no_title_in_hit() {
         let c = Config {

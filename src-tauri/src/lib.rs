@@ -25,9 +25,59 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+fn snap_axis(value: i32, origin: i32, extent: u32, length: u32, scale: f64) -> i32 {
+    let far = origin + extent.saturating_sub(length) as i32;
+    let value = value.clamp(origin, far);
+    let threshold = (24.0 * scale).round() as i32;
+    if value - origin < threshold {
+        origin
+    } else if far - value < threshold {
+        far
+    } else {
+        value
+    }
+}
+
+fn fits_axis(value: i32, origin: i32, extent: u32, length: u32) -> bool {
+    value >= origin && value.abs_diff(origin) <= extent.saturating_sub(length) && length <= extent
+}
+
+fn ensure_pill_visible(pill: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let pos = pill.outer_position()?;
+    let size = pill.outer_size()?;
+    if !pill.available_monitors()?.iter().any(|m| {
+        let a = m.work_area();
+        fits_axis(pos.x, a.position.x, a.size.width, size.width)
+            && fits_axis(pos.y, a.position.y, a.size.height, size.height)
+    }) {
+        if let Some(m) = pill.primary_monitor()? {
+            let a = m.work_area();
+            let margin = (16.0 * m.scale_factor()).round() as u32;
+            pill.set_position(tauri::PhysicalPosition::new(
+                a.position.x + a.size.width.saturating_sub(size.width + margin) as i32,
+                a.position.y + margin.min(a.size.height.saturating_sub(size.height)) as i32,
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pill_bounds_and_scaled_snap() {
+    assert!(fits_axis(-300, -1920, 1920, 300));
+    assert!(!fits_axis(-299, -1920, 1920, 300));
+    assert!(!fits_axis(-1, 0, 1920, 300));
+    assert_eq!(snap_axis(4000, -1920, 1920, 300, 1.0), -300);
+    assert_eq!(snap_axis(-4000, 0, 1920, 300, 1.0), 0);
+    assert_eq!(snap_axis(35, 0, 1920, 300, 1.0), 35);
+    assert_eq!(snap_axis(35, 0, 1920, 300, 1.5), 0);
+    assert_eq!(snap_axis(35, 0, 200, 300, 1.5), 0);
+}
+
 #[tauri::command]
 fn show_focus_pill(app: AppHandle) -> Result<(), String> {
     let pill = app.get_webview_window("focus-pill").ok_or("微条不可用")?;
+    ensure_pill_visible(&pill).map_err(|e| e.to_string())?;
     win32_poc::show_no_activate(&pill).map_err(|e| e.to_string())
 }
 
@@ -45,22 +95,13 @@ fn open_main(app: AppHandle) {
 #[tauri::command]
 fn snap_pill(window: tauri::WebviewWindow) -> tauri::Result<()> {
     if window.label() == "focus-pill" {
-        if let Some(m) = window.current_monitor()? {
+        if let Some(m) = window.current_monitor()?.or(window.primary_monitor()?) {
             let mut pos = window.outer_position()?;
             let area = m.work_area();
             let size = window.outer_size()?;
-            let snap = |value: i32, origin: i32, extent: u32, length: u32| {
-                let far = origin + extent as i32 - length as i32;
-                if (value - origin).abs() < 24 {
-                    origin
-                } else if (value - far).abs() < 24 {
-                    far
-                } else {
-                    value
-                }
-            };
-            let x = snap(pos.x, area.position.x, area.size.width, size.width);
-            let y = snap(pos.y, area.position.y, area.size.height, size.height);
+            let scale = m.scale_factor();
+            let x = snap_axis(pos.x, area.position.x, area.size.width, size.width, scale);
+            let y = snap_axis(pos.y, area.position.y, area.size.height, size.height, scale);
             if x != pos.x || y != pos.y {
                 pos.x = x;
                 pos.y = y;

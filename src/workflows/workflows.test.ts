@@ -19,12 +19,21 @@ const question = { type: 'question', question: '手上有材料吗？', options:
 describe('确定性帧契约', () => {
   it('限制单问长度、选项、语气和隐私承诺', () => {
     expect(validateFrame(question)).toEqual(question)
+    for (const reply of ['实现本地数据加密存储模块', '评估安全加密方案', '怕别人说我不努力'])
+      expect(validateFrame({ type: 'thought_reply', reply })).toMatchObject({ reply })
     for (const q of [
       '字'.repeat(81),
       '有材料吗？时间呢？',
       '想写什么，计划多久？',
       '你必须努力',
       '会加密存储',
+      '你不努力',
+      '你根本不努力，怪不得总是失败',
+      '你太不努力',
+      '我会用加密存储技术保护你的隐私',
+      '请放心，安全加密方案保护你的隐私',
+      '你的数据已采用加密存储技术',
+      '我会为你安全加密保存',
     ])
       expect(() => validateFrame({ ...question, question: q })).toThrow()
     for (const options of [['有'], ['有', '无', '三', '四', '五'], ['字'.repeat(21), '无']])

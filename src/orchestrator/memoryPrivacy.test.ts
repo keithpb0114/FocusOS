@@ -3,10 +3,29 @@ import { expect, it, vi } from 'vitest'
 import { BrowserStorageAdapter, emptyData, SqliteStorageAdapter } from '../adapters/storageAdapter'
 import type { AiMemoryEntry } from '../domain/entities'
 import { beginW1, requestW1 } from '../workflows'
+import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import { remember } from './confirmGateways'
 import { exportData, parseBackup } from './dataPortability'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+
+it('技术任务词可用，赋值、嵌套对象与二次编码凭据仍拦截', () => {
+  for (const text of ['API Key 管理页面', 'password reset 报错', 'GitHub secret 配置'])
+    expect(hasSensitiveCredential(text)).toBe(false)
+  for (const name of ['API Key', 'api_key', 'api-key', 'password', 'secret', 'token', '密码', '密钥'])
+    for (const sep of [':', '=', '：', '是', '为'])
+      expect(hasSensitiveCredential(name + ' ' + sep + ' P@ssw0rd')).toBe(true)
+  for (const text of ['API Key 是 1234567890abcdef', 'password是P@ssw0rd', 'sk-example', 'Bearer abc', 'api_key: abc', '{"password":"example-only"}', '密码：测试', 'secret=abc'])
+    expect(hasSensitiveCredential(JSON.stringify({ context: JSON.stringify(text) })), text).toBe(true)
+})
+
+it('空格分隔只拦截含数字且至少六位的凭据，不误杀技术描述', () => {
+  for (const text of ['账号 alice 密码 12345678', 'API Key 1234567890abcdef', 'password P@ssw0rd',
+    'secret 123456', 'token abc123', '密钥 12@abc', 'api-key 123abc', 'api_key 123abc'])
+    expect(hasSensitiveCredential(text), text).toBe(true)
+  for (const text of ['API Key 管理页面', 'password reset 报错', 'GitHub secret 配置', '密码 12345', 'token refresh'])
+    expect(hasSensitiveCredential(text), text).toBe(false)
+})
 
 const safe: AiMemoryEntry = {
   id: 'safe', scope: 'coping', goal_id: null, source_split_group_id: null,

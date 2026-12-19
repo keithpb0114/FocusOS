@@ -153,6 +153,15 @@ pub fn set_window_focusable(window: &WebviewWindow, focusable: bool) -> tauri::R
                 style | flag
             },
         );
+        SetWindowPos(
+            h,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
     }
     Ok(())
 }

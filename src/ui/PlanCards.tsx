@@ -1001,7 +1001,15 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
   const [mode, setMode] = useState<W1['mode']>(w.composeMode)
   const [text, setText] = useState('')
   const [answer, setAnswer] = useState('')
+  const mountedRef = useRef(true)
   const f = w.frame
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     setMode(w.composeMode)
@@ -1014,13 +1022,17 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
     if (useWorkspace.getState().frame !== f) setAnswer('')
   }
 
-  function handleAiSubmit() {
+  async function handleAiSubmit() {
     const trimmed = text.trim()
     if (!trimmed) return
     if (mode === 'brain_dump') {
       if (w.thoughtSending) return
-      setText('')
-      void w.startThoughtFromHome(trimmed)
+      const ok = await w.startThoughtFromHome(trimmed)
+      if (!ok) {
+        if (!aiReady) w.setSettingsOpen(true)
+        return
+      }
+      if (mountedRef.current) setText('')
       return
     }
     void w.begin(mode, trimmed)
@@ -1194,7 +1206,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.trim()) {
                     e.preventDefault()
-                    if (mode === 'brain_dump' || aiReady) handleAiSubmit()
+                    if (mode === 'brain_dump' || aiReady) void handleAiSubmit()
                     else void handleQuickStart()
                   }
                 }}
@@ -1249,7 +1261,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                     type="button"
                     className={aiReady ? 'btn btn-primary' : 'btn btn-glass'}
                     disabled={!text.trim() || (mode === 'brain_dump' && w.thoughtSending)}
-                    onClick={handleAiSubmit}
+                    onClick={() => void handleAiSubmit()}
                   >
                     {mode === 'brain_dump' ? (
                       <>
@@ -1271,15 +1283,30 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
       )}
 
       {w.loading && !w.refining && (
-        <div role="status" className="flex items-center gap-2.5 pt-1">
-          <span className="guard-dot watching" />
-          <span className="muted-text">
-            {f?.type === 'skeleton_card'
-              ? '正在把主攻阶段细化为可执行的步骤…'
-              : f?.type === 'coach_turn' || w.flow?.stage === 'diagnosing'
-                ? '教练正在思考并为你整理思路…'
-                : '正在帮你拆解步骤…'}
-          </span>
+        <div role="status" className="refine-status-bar">
+          <div className="flex items-center gap-2.5">
+            <span className="guard-dot watching flex-shrink-0" />
+            <span className="muted-text">
+              {f?.type === 'skeleton_card'
+                ? '正在把主攻阶段细化为可执行的步骤…'
+                : f?.type === 'coach_turn' || w.flow?.stage === 'diagnosing'
+                  ? '教练正在思考并为你整理思路…'
+                  : '正在帮你拆解步骤…'}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              if (w.flow?.stage === 'discussing_skeleton' && w.flow?.pendingSkeleton) {
+                w.returnToPendingSkeleton()
+              } else {
+                w.cancel()
+              }
+            }}
+          >
+            取消
+          </button>
         </div>
       )}
     </motion.section>

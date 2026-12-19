@@ -42,7 +42,13 @@ export const planningAnalysisSchema = z.object({
   reality_check: title.max(120).optional(),
   time_math: title.max(80).optional(),
   known_facts,
-  filled_slots: z.partialRecord(z.enum(ALL_GOAL_SLOTS), title).optional(),
+  filled_slots: z.preprocess((value) => {
+    if (value == null) return undefined
+    if (typeof value !== 'object' || Array.isArray(value)) return value
+    return Object.fromEntries(Object.entries(value).filter(([key, slot]) =>
+      ALL_GOAL_SLOTS.some((allowed) => key === allowed) && slot != null && String(slot).trim(),
+    ))
+  }, z.partialRecord(z.enum(ALL_GOAL_SLOTS), title).optional()),
 })
 export type PlanningAnalysis = z.infer<typeof planningAnalysisSchema>
 const analysis = planningAnalysisSchema.optional()

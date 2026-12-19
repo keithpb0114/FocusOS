@@ -133,7 +133,6 @@ function HandoffProposalCard({
 
 export function ThoughtChat() {
   const w = useWorkspace()
-  const [input, setInput] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [dismissedError, setDismissedError] = useState('')
@@ -162,7 +161,7 @@ export function ThoughtChat() {
     if (!el) return
     el.style.height = '0px'
     el.style.height = `${Math.min(Math.max(el.scrollHeight, 40), 144)}px`
-  }, [input])
+  }, [w.thoughtDraft])
 
   useEffect(() => {
     const switched = prevThreadIdRef.current !== w.activeThreadId
@@ -191,20 +190,19 @@ export function ThoughtChat() {
     }
   }, [historyOpen])
 
-  function handleSend(raw?: string) {
-    const text = (raw ?? input).trim()
+  async function handleSend(raw?: string) {
+    const text = (raw ?? w.thoughtDraft).trim()
     if (!text || w.thoughtSending) return
-    setInput('')
     setDismissedError('')
-    void w.sendThoughtMessage(text)
+    await w.sendThoughtMessage(text)
   }
 
   function handleStarterClick(prompt: string) {
     if (w.thoughtSending) return
     if (aiReady) {
-      handleSend(prompt)
+      void handleSend(prompt)
     } else {
-      setInput(prompt)
+      w.setThoughtDraft(prompt)
       textareaRef.current?.focus()
     }
   }
@@ -544,9 +542,9 @@ export function ThoughtChat() {
             className="thought-textarea scroll-area"
             aria-label="写下你的想法"
             placeholder="想到什么就说什么，不用整理格式…"
-            value={input}
+            value={w.thoughtDraft}
             disabled={w.thoughtSending}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => w.setThoughtDraft(e.target.value)}
             onKeyDown={(e) => {
               if (
                 e.key === 'Enter' &&
@@ -555,7 +553,7 @@ export function ThoughtChat() {
                 e.keyCode !== 229
               ) {
                 e.preventDefault()
-                handleSend()
+                void handleSend()
               }
             }}
           />
@@ -574,8 +572,8 @@ export function ThoughtChat() {
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={!input.trim()}
-                onClick={() => handleSend()}
+                disabled={!w.thoughtDraft.trim()}
+                onClick={() => void handleSend()}
               >
                 <SendHorizontal size={13} />
                 发送

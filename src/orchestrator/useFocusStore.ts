@@ -146,6 +146,7 @@ const initial = {
   plannerTab: 'tasks' as PlannerTab,
   activeThreadId: null as string | null,
   thoughtSending: false,
+  thoughtDraft: '',
   thoughtError: '',
   guardState: 'off' as GuardState,
   card: null as CardView | null,
@@ -181,6 +182,8 @@ export function isMainPlanningBusy(
   return s.loading || s.refining || !!s.flow || !!s.frame || !!s.draft || !!s.source || !!s.target
 }
 
+type Handoff = { threadId: string; mode: HandoffProposal['target_mode']; accepted: boolean }
+
 function workspace(set: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
   let db: StorageAdapter, secrets: SecretStoreAdapter, timer: TimerService, client: DeepSeekClient
   let guard: DistractionGuardController
@@ -201,9 +204,16 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   let serial = Promise.resolve()
   let mainAbort: AbortController | null = null
-  let thoughtAbort: AbortController | null = null
-  let thoughtGen = 0
-  let sendingThreadId: string | null = null
+  type ThoughtSend = {
+    id: string
+    text: string
+    controller: AbortController
+    isNew: boolean
+    committed?: boolean
+    rollback?: () => Promise<void>
+    reverting?: Promise<void>
+  }
+  let sending: ThoughtSend | null = null
   let cardRequest: { view: CardState; controller: AbortController } | null = null
   let generation = 0,
     revoked = false
@@ -282,9 +292,9 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   function cancelRefine() {
     if (!get().refining) return
+    if (get().frame?.type === 'skeleton_card' && get().flow?.pendingSkeleton) return returnToPendingSkeleton()
     stopMain()
-    const pending = get().flow?.pendingSkeleton
-    set({ refining: false, loading: false, ...(pending && { frame: pending }) })
+    set({ refining: false, loading: false })
   }
   function returnToPendingSkeleton() {
     const { flow } = get()
@@ -322,10 +332,12 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       source = '',
       target,
       revision,
+      handoff,
       reason,
     }: {
       source?: string
       target?: Draft['target']
+      handoff?: Handoff
       revision?: { snapshot: Draft; feedback: string }
       reason?: string
     } = {},
@@ -336,18 +348,21 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     mainAbort = controller
     const previousFlow = revision ? structuredClone(flow) : null
     const pending = flow?.stage === 'discussing_skeleton' ? flow.pendingSkeleton : undefined
+    const discussing = pending && get().frame?.type === 'skeleton_card'
     set({
       loading: true,
       refining: !!revision || !!pending,
       // Commit the discussion text only on success; a cancelled edit must not steer the next request.
-      ...(pending && { flow: { ...get().flow!, stage: 'discussing_skeleton', pendingSkeleton: pending }, frame: pending }),
+      ...(discussing && { flow: { ...get().flow!, stage: 'discussing_skeleton', pendingSkeleton: pending }, frame: pending }),
       error: '',
       source,
       target,
       ...(revision ? { draft: revision.snapshot } : { previousDraft: null, previousFlow: null }),
     })
     try {
-      const key = await secrets.get()
+      const key = handoff
+        ? await enqueueResult(async () => chatKey((await db.load()).settings.disclosure_accepted))
+        : await secrets.get()
       if (token !== generation) return
       const frame = await client.run(spec, key ?? '', controller.signal)
       if (token !== generation) return
@@ -367,9 +382,37 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
               target,
             }
           : null
-      set({ frame, draft, flow, previousDraft: revision?.snapshot ?? null, previousFlow })
+      const result = { frame, draft, flow, previousDraft: revision?.snapshot ?? null, previousFlow }
+      if (!handoff) return set(result)
+      if (token !== generation) return
+      await enqueueResult(async () => {
+        const thread = (await db.load()).thought_threads.find((t) => t.id === handoff.threadId)
+        if (token !== generation) return
+        if (!thread) throw new Error('聊天会话已删除')
+        if (guard.locked || get().waiting) throw new Error('请先处理当前计时')
+        const updated = { ...thread, handed_off_to: handoff.mode, updated_at: Date.now() }
+        if (token !== generation) return
+        await db.write('upsert_thought_thread', updated)
+        // A dispatched SQLite write cannot be aborted. Undo it before releasing the queue.
+        if (token !== generation) {
+          await db.write('upsert_thought_thread', thread)
+          return
+        }
+        const data = get().data
+        const threads = [updated, ...data.thought_threads.filter((t) => t.id !== updated.id)]
+        handoff.accepted = true
+        set({
+          ...result, data: { ...data, thought_threads: threads },
+          ...locationFor('今日焦点'), settingsOpen: false, composeOpen: true, composeMode: handoff.mode, thoughtError: '',
+        })
+      })
     } catch (error) {
-      if (token === generation) set({ error: String(error), ...(pending && { frame: pending }) })
+      if (token !== generation) return
+      if (discussing) returnToPendingSkeleton()
+      set({
+        ...(handoff ? { thoughtError: String(error) } : { error: String(error) }),
+        ...(!revision && !get().draft && { target: undefined }),
+      })
     } finally {
       if (token === generation) {
         mainAbort = null
@@ -427,8 +470,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         .catch(() => {})
   }
   const prefs = () => get().data.execution_preferences
-  function advance(flow: W1, skip = false) {
-    return ask(requestW1(flow, skip, prefs(), get().data.ai_memories), flow)
+  function advance(flow: W1, skip = false, handoff?: Handoff) {
+    return ask(requestW1(flow, skip, prefs(), get().data.ai_memories), flow, { handoff })
   }
   function submitWidgetResponse(summaryText: string, structuredPayload?: Record<string, unknown>, forcePlan = false) {
     const { flow, frame, loading } = get()
@@ -455,25 +498,32 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     const p = prefs()
     await savePreferences({ ...p, resistance: { ...p.resistance, [key]: (p.resistance[key] ?? 0) + 1 } })
   }
+  function stopThought(discard: boolean) {
+    const pending = sending
+    if (!pending || (!discard && pending.committed)) return
+    sending = null
+    pending.controller.abort()
+    if (!discard && pending.rollback) pending.reverting = enqueue(pending.rollback)
+    const active = get().activeThreadId === pending.id
+    set({
+      thoughtSending: false,
+      ...(active && pending.isNew && { activeThreadId: null }),
+      ...(!discard && active && { thoughtDraft: pending.text }),
+    })
+  }
   function cancelThoughtSend() {
-    thoughtGen++
-    thoughtAbort?.abort()
-    thoughtAbort = null
-    const { activeThreadId, data } = get()
-    const unsaved = activeThreadId === sendingThreadId && !data.thought_threads.some((t) => t.id === activeThreadId)
-    sendingThreadId = null
-    set({ thoughtSending: false, ...(unsaved && { activeThreadId: null }) })
+    stopThought(false)
   }
   function resetThoughts() {
-    cancelThoughtSend()
-    set({ activeThreadId: null, thoughtError: '', composeOpen: false })
+    stopThought(true)
+    set({ activeThreadId: null, thoughtError: '', thoughtDraft: '', composeOpen: false })
   }
   function newThoughtThread() {
     // Allocate on the first message so opening a blank chat cannot evict an old thread.
-    set({ activeThreadId: null, thoughtError: '' })
+    set({ activeThreadId: null, thoughtError: '', thoughtDraft: '' })
   }
   async function deleteThoughtThread(id: string) {
-    if (sendingThreadId === id) cancelThoughtSend()
+    if (sending?.id === id) stopThought(true)
     if (get().activeThreadId === id) newThoughtThread()
     try {
       await enqueueResult(async () => {
@@ -487,79 +537,126 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   function appendMessage(thread: ThoughtThread, message: ThoughtMessage): ThoughtThread {
     return { ...thread, updated_at: message.created_at, messages: [...thread.messages, message].slice(-40) }
   }
-  async function sendThoughtMessage(text: string, widgetSummary?: string) {
-    if (get().thoughtSending) return
+  async function chatKey(accepted: boolean) {
+    if (!accepted || revoked) throw new Error('请先在设置中心同意联网披露')
+    const key = await secrets.get()
+    if (!key?.trim()) throw new Error('请先在设置中心保存 DeepSeek API Key')
+    return key
+  }
+  async function sendThought(text: string, widgetSummary?: string, origin: 'chat' | 'home' | 'planning' = 'chat'): Promise<boolean> {
+    if (sending) return false
+    const fromHome = origin !== 'chat'
+    const planningToken = generation
     const content = [text.trim(), widgetSummary?.trim()].filter(Boolean).join('\n')
-    if (!content) return
-    if (hasSensitiveCredential(content)) return set({ thoughtError: '聊天不能包含密钥、密码等敏感凭据' })
-
-    const selected = get().activeThreadId
+    if (!content) return false
+    const sensitive = '聊天不能包含密钥、密码等敏感凭据'
+    if (hasSensitiveCredential(content)) {
+      set(fromHome ? { error: sensitive } : { thoughtError: sensitive })
+      return false
+    }
+    const selected = fromHome ? null : get().activeThreadId
     const id = selected ?? crypto.randomUUID()
-    const token = ++thoughtGen
-    const controller = new AbortController()
-    thoughtAbort = controller
-    sendingThreadId = id
-    set({ thoughtSending: true, thoughtError: '', activeThreadId: id })
+    const pending: ThoughtSend = { id, text, controller: new AbortController(), isNew: !selected }
+    sending = pending
+    set({ thoughtSending: true, thoughtError: '' })
+    let opened = !fromHome
     try {
-      const thread = await enqueueResult(async () => {
+      const prepared = await enqueueResult(async () => {
         const data = await db.load()
-        if (token !== thoughtGen) return
+        const key = await chatKey(data.settings.disclosure_accepted)
+        if (sending !== pending) return
+        if (revoked) throw new Error('请先在设置中心同意联网披露')
         const now = Date.now()
         const current = selected
           ? data.thought_threads.find((t) => t.id === id)
           : { id, title: content.slice(0, 24), messages: [], created_at: now, updated_at: now }
         if (!current) throw new Error('聊天会话已删除')
-        const next = appendMessage(current, { id: crypto.randomUUID(), role: 'user', content, created_at: now })
-        await db.write('upsert_thought_thread', next)
+        if (origin === 'planning') {
+          if (generation !== planningToken) return
+          cancel()
+        }
+        opened = true
+        set({
+          activeThreadId: id, thoughtDraft: text,
+          ...(fromHome && {
+            ...locationFor('目标清单'), plannerTab: 'chat', composeOpen: false,
+            composeMode: 'brain_dump', settingsOpen: false, error: '',
+          }),
+        })
+        if (sending !== pending) return
+        const userId = crypto.randomUUID()
+        const assistantId = crypto.randomUUID()
+        const thread = appendMessage(current, { id: userId, role: 'user', content, created_at: now })
+        const evicted = !selected && data.thought_threads.length === 20 ? data.thought_threads.at(-1) : undefined
+        pending.rollback = async () => {
+          const saved = (await db.load()).thought_threads.find((t) => t.id === id)
+          const lastId = saved?.messages.at(-1)?.id
+          if (lastId === userId || lastId === assistantId) {
+            if (selected) await db.write('upsert_thought_thread', current)
+            else {
+              await db.write('delete_thought_thread', { id })
+              if (evicted) await db.write('upsert_thought_thread', evicted)
+            }
+          }
+          await refresh()
+        }
+        await db.write('upsert_thought_thread', thread)
         await refresh()
-        return next
+        return { thread, key, userId, assistantId }
       })
-      if (!thread || token !== thoughtGen) return
-      const spec = requestThoughtChat(thread.messages, prefs(), get().data.ai_memories)
+      if (!prepared || sending !== pending) return false
+      const spec = requestThoughtChat(prepared.thread.messages, prefs(), get().data.ai_memories)
       // DeepSeekClient awaits its own queued log write. Never hold the queue across this call.
-      const key = await secrets.get()
-      if (token !== thoughtGen) return
-      const frame = await client.run(spec, key ?? '', controller.signal)
-      if (token !== thoughtGen || frame.type !== 'thought_reply') return
-      await enqueueResult(async () => {
+      const frame = await client.run(spec, prepared.key, pending.controller.signal)
+      if (sending !== pending || frame.type !== 'thought_reply') return false
+      return await enqueueResult(async () => {
         const current = (await db.load()).thought_threads.find((t) => t.id === id)
-        if (token !== thoughtGen || !current) return
+        if (sending !== pending || !current || current.messages.at(-1)?.id !== prepared.userId) return false
         const next = appendMessage(current, {
-          id: crypto.randomUUID(), role: 'assistant', content: frame.reply,
+          id: prepared.assistantId, role: 'assistant', content: frame.reply,
           widgets: frame.widgets, handoff_proposal: frame.handoff_proposal, created_at: Date.now(),
         })
         await db.write('upsert_thought_thread', next)
+        if (sending !== pending) return false
+        pending.committed = true
+        pending.rollback = undefined
+        if (get().thoughtDraft === text) set({ thoughtDraft: '' })
         const note = frame.memory_note
         if (note && note.scope !== 'goal') {
           const exists = (await db.load()).thought_threads.some((t) => t.id === id)
-          if (token === thoughtGen && exists) await remember(db, note).catch(() => {})
+          if (sending === pending && exists) await remember(db, note).catch(() => {})
         }
         await refresh()
+        return sending === pending
       })
     } catch (error) {
-      if (token === thoughtGen && get().activeThreadId === id) {
-        const missing = !get().data.thought_threads.some((t) => t.id === id)
-        set({ thoughtError: String(error), ...(missing && { activeThreadId: null }) })
+      if (sending === pending) {
+        if (!opened) set({ error: String(error) })
+        else if (get().activeThreadId === id || !selected) set({ thoughtError: String(error) })
       }
+      return false
     } finally {
-      if (token === thoughtGen) {
-        thoughtAbort = null
-        sendingThreadId = null
-        set({ thoughtSending: false })
+      if (sending === pending) {
+        if (pending.rollback) stopThought(false)
+        else {
+          sending = null
+          set({ thoughtSending: false })
+        }
       }
+      await pending.reverting
     }
   }
-  async function startThoughtFromHome(initialText: string) {
-    if (get().thoughtSending || get().refining || !initialText.trim()) return
-    set({
-      ...locationFor('目标清单'), plannerTab: 'chat', activeThreadId: null, composeOpen: false,
-      composeMode: 'brain_dump', settingsOpen: false,
-    })
-    await sendThoughtMessage(initialText)
+  function sendThoughtMessage(text: string, widgetSummary?: string): Promise<boolean> {
+    return sendThought(text, widgetSummary)
+  }
+  async function startThoughtFromHome(initialText: string): Promise<boolean> {
+    if (get().refining) return false
+    return sendThought(initialText, undefined, 'home')
   }
   async function switchToThoughtChat(extraText = '') {
-    const { flow, thoughtSending, draft, source, target } = get()
-    if (draft || source || target || (flow && flow.stage !== 'diagnosing')) return
+    const { flow, frame, thoughtSending, draft, source, target } = get()
+    if (draft || source || target) return
+    if (flow && (flow.stage === 'discussing_skeleton' || (frame?.type !== 'coach_turn' && frame?.type !== 'question'))) return
     if (thoughtSending) return set({ error: '请先等待聊天回复或取消发送' })
     const history = (flow?.history ?? []).map((entry) => {
       if (!entry.startsWith('{')) return entry
@@ -575,13 +672,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     const lines = [...history, extraText].map((line) => line.trim()).filter(Boolean)
     if (hasSensitiveCredential(lines)) return set({ error: '请移除敏感凭据后再转入聊天' })
     const summary = lines.join('\n')
+    if (summary) return sendThought(summary, undefined, 'planning')
     cancel()
-    if (summary) return startThoughtFromHome(summary)
     newThoughtThread()
     set({ ...locationFor('目标清单'), plannerTab: 'chat', composeMode: 'brain_dump', settingsOpen: false })
   }
   async function acceptHandoff(threadId: string, proposal: HandoffProposal, protocol: W1Protocol = 'v2') {
-    const busy = () => isMainPlanningBusy(get()) || guard.locked || get().waiting
+    const busy = () => isMainPlanningBusy(get()) || guard.locked || get().waiting || get().thoughtSending
     const blocked = '请先完成或取消当前规划草案，再转入新规划'
     if (busy()) {
       set({ thoughtError: blocked })
@@ -592,31 +689,14 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       return false
     }
     const { target_mode, carried_context } = proposal
-    const token = generation
-    try {
-      await enqueueResult(async () => {
-        const thread = (await db.load()).thought_threads.find((t) => t.id === threadId)
-        if (!thread) throw new Error('聊天会话已删除')
-        if (token !== generation || busy()) throw new Error(blocked)
-        // Reserve the main lane before the asynchronous SQLite write.
-        set({ loading: true })
-        await db.write('upsert_thought_thread', { ...thread, handed_off_to: target_mode, updated_at: Date.now() })
-        await refresh()
-      })
-    } catch (error) {
-      set({
-        thoughtError: error instanceof Error ? error.message : String(error),
-        ...(token === generation && { loading: false }),
-      })
+    if (!get().data.thought_threads.some((t) => t.id === threadId)) {
+      set({ thoughtError: '聊天会话已删除' })
       return false
     }
-    if (token !== generation) return false
-    set({
-      ...locationFor('今日焦点'), settingsOpen: false, loading: false, composeOpen: true,
-      composeMode: target_mode, thoughtError: '',
-    })
-    await advance(beginW1(target_mode, carried_context, prefs().step_mode, protocol, carried_context))
-    return true
+    const flow = beginW1(target_mode, carried_context, prefs().step_mode, protocol, carried_context)
+    const handoff = { threadId, mode: target_mode, accepted: false }
+    await advance(flow, false, handoff)
+    return handoff.accepted
   }
   function splitSpec(id: string, reason: string) {
     const { data } = get()
@@ -737,6 +817,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     switchToThoughtChat,
     startThoughtFromHome,
     sendThoughtMessage,
+    setThoughtDraft: (thoughtDraft: string) => set({ thoughtDraft }),
     cancelThoughtSend,
     newThoughtThread,
     selectThoughtThread(id: string) {
@@ -810,7 +891,6 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
       }),
     restore(text: string) {
-      resetThoughts()
       return mutate(async () => {
         const backup = parseBackup(text)
         try {
@@ -819,10 +899,11 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           throw new Error('无法清除旧 API Key，已中止导入，原数据未覆盖。请检查凭据存储后重试。')
         }
         set({ hasKey: false })
-        revoked = true
+        resetThoughts()
         cancel()
         await guard.reset()
         await db.write('import_data', backup)
+        revoked = true
         await timer.recover()
         set({ selected: '', error: '已导入。请重新配置 API Key 并确认联网披露。' })
       })
@@ -890,7 +971,11 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     hideMainWindow: () => bridge.hideMainWindow(),
     setSettingsOpen: (settingsOpen: boolean) => set({ settingsOpen }),
     navigate(page: Page) {
-      if (!get().refining) set({ ...locationFor(page), settingsOpen: page === '设置中心' })
+      const s = get()
+      if (!s.refining) set({
+        ...locationFor(page), settingsOpen: page === '设置中心',
+        ...(page !== '今日焦点' && s.composeOpen && !isMainPlanningBusy(s) && { composeOpen: false }),
+      })
     },
     dismiss: () => set({ error: '' }),
 
@@ -911,8 +996,9 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       }),
     start: (id: string) =>
       mutate(async () => {
+        if (isMainPlanningBusy(get())) throw new Error('请先完成或取消当前规划，再开始计时')
         await timer.start(id)
-        set({ ...locationFor('今日焦点'), selected: id })
+        set({ ...locationFor('今日焦点'), selected: id, composeOpen: false })
       }),
     pause: () => mutate(() => timer.pause()),
     complete: (id: string) =>
@@ -939,7 +1025,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
             await timer.pause()
             await guard.reset()
           }
-          if (inside(source) || target) cancel()
+          if (inside(source) || target?.[`${p.parent}_id`] === p.id) cancel()
           if (inside(get().selected)) set({ selected: '' })
         }
         await db.write('change', p)
@@ -965,8 +1051,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     },
     clearLogs: () => mutate(() => db.write('clear_debug_logs')),
     clear() {
-      resetThoughts()
       return mutate(async () => {
+        resetThoughts()
         cancel()
         await guard.reset()
         await timer.clear()
@@ -1003,6 +1089,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     },
     expand: (goal_id: string, stage_id: string, task_id?: string) => {
       const { data } = get()
+      if (guard.locked || get().waiting) return set({ error: '请先处理当前计时' })
       if (isMainPlanningBusy(get())) return set({ error: '请先完成或取消当前草案' })
       const goal = data.goals.find((g) => g.id === goal_id)!
       const stage = data.stages.find((s) => s.id === stage_id)

@@ -1,3 +1,4 @@
+import { ALL_GOAL_SLOTS } from '../domain/widgets'
 import type { AiMemoryEntry, ExecutionPreferences, MemoryScope } from '../domain/entities'
 import { hasMemoryCredential } from '../domain/memoryPrivacy'
 import type { Frame, Mode, TaskType } from './schemas'
@@ -30,7 +31,7 @@ const guides = {
   brain_dump: brainDump,
   split: '只拆原步骤。还原真正要交付的结果，剥离必须一次做好的假设，锚定手边可用材料，围绕卡点换一种做法，让第一步立刻留下反馈。',
 }
-const analysisGuide = `【结构化判断】规划帧附 analysis 对象，记录可核对的结论，不要长篇独白。essence 必填≤100字；可选 stripped_assumption≤100字、reality_check≤120字、time_math≤80字、known_facts 最多6条每条≤30字、filled_slots 为本轮确认的槽位键值对象。事实胶囊写用户能认领的原意，不把建议当作事实。`
+const analysisGuide = `【结构化判断】规划帧附 analysis 对象，记录可核对的结论，不要长篇独白。essence 必填≤100字；可选 stripped_assumption≤100字、reality_check≤120字、time_math≤80字、known_facts 最多6条每条≤30字。事实胶囊写用户能认领的原意，不把建议当作事实。`
 const choices = `【声明式积木】只给数据，不写 HTML、脚本、样式或事件。每个积木有 kind、title（≤40字）；同一列表内 id 必须唯一，诊断维度尽量直接用槽位名。能用一句话说清就不加控件。
 chip_matrix 用于低成本辨别情境。groups 为1–3组 {id,label,multi?,options,allow_custom?}，默认单选，选项为2–6个各≤24字的字符串；存在其他可能就允许补充。不要把推荐答案放成唯一体面选项。
 tradeoff_cards 用于真正的两难。options 为2–3张 {id,title,badge?,summary,commitment,outcome,risk?}，概括和结果各≤80字，风险≤60字。写明投入、能达到的边界和机会成本；只改文案不改代价不算两条路线。`
@@ -80,6 +81,7 @@ function compose(
     '按阻力选用，不展示学术名词：' + JSON.stringify(strategies),
     rubric[scene],
     split || (dump && !v2) ? '' : analysisGuide,
+    scene === 'long_term_goal' ? 'analysis.filled_slots 仅填写本轮已确认的非空槽位，键限：' + ALL_GOAL_SLOTS.join('、') : '',
     v2 ? (dump ? thought : coach) : '',
     scene === 'long_term_goal' ? roadmap : '',
     '可附meta：task_type、time_budget_min(仅明确单次分钟，非截止或跨天)、cognitive_signal(策略键)、readiness_note(≤100字)、fp_lens:{essence, stripped_assumption?}(各≤80字)。',
@@ -122,7 +124,7 @@ export function assemble(
 ) {
   const split = target === 'split_card'
   const dump = target === 'brain_dump_pick'
-  const goal = !!goalId || target === 'skeleton_card' || target === 'goal_detail_card'
+  const goal = target === 'skeleton_card' || target === 'goal_detail_card'
   const scene = split ? 'split' : dump ? 'brain_dump' : goal ? 'long_term_goal' : 'single_task'
   return compose(scene, ask ? [target, 'question'] : [target], mode, prefs, memories, goalId, taskType)
 }
