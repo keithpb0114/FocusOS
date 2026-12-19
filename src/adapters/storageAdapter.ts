@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
 import { hasSensitiveCredential } from '../domain/memoryPrivacy'
+import { emptyProfile } from '../domain/entities'
+import type { LibraryEdit } from '../domain/context'
+import { goalFacts, goalSnapshot, taskFacts, taskSnapshot } from '../domain/planHealth'
+import { browserMaterial, syncBrowserLibrary } from './contextBridge'
 import type {
+  UserProfile,
+  GoalReplanSnapshot,
+  TaskReplanSnapshot,
   ActiveTimerState,
   AiMemoryEntry,
   ThoughtThread,
@@ -29,6 +36,30 @@ export type Change =
   | { kind: 'delete'; id: string }
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
+  | ['save_user_profile', UserProfile]
+  | ['upsert_library_material', LibraryEdit]
+  | ['delete_library_material', { id: string }]
+  | ['commit_replan_task', { id: string; now: number; base_snapshot: TaskReplanSnapshot; steps: StepInput[] }]
+  | [
+      'commit_replan_goal',
+      {
+        id: string
+        now: number
+        reviewed_at?: number
+        base_snapshot: GoalReplanSnapshot
+        stages: GoalPlan['stages']
+      } & Pick<GoalPlan, 'weekly_budget_min' | 'horizon' | 'feasibility_note'>,
+    ]
+  | [
+      'acknowledge_plan_review',
+      {
+        entity: 'goal' | 'task'
+        id: string
+        expected_baseline_at: number | null
+        now: number
+        revised_weekly_budget_min?: number
+      },
+    ]
   | ['upsert_thought_thread', ThoughtThread]
   | ['delete_thought_thread', { id: string }]
   | ['clear_thought_threads']
@@ -55,9 +86,11 @@ export type Mutation =
 
 function checkMemoryWrite([command, payload]: Mutation) {
   if (
-    ((command === 'upsert_ai_memory' || command === 'upsert_thought_thread') && hasSensitiveCredential(payload)) ||
+    ((command === 'upsert_ai_memory' || command === 'upsert_thought_thread') &&
+      hasSensitiveCredential(payload)) ||
     (command === 'import_data' && hasSensitiveCredential([payload.ai_memories, payload.thought_threads]))
-  ) throw new Error('AI 记忆或聊天不能包含密钥、密码等敏感凭据')
+  )
+    throw new Error('AI 记忆或聊天不能包含密钥、密码等敏感凭据')
 }
 
 export interface StorageAdapter {
@@ -72,6 +105,10 @@ export class SqliteStorageAdapter implements StorageAdapter {
     checkMemoryWrite(mutation)
     const [command, payload] = mutation
     if (
+      command === 'save_user_profile' ||
+      command.endsWith('_library_material') ||
+      command.startsWith('commit_replan_') ||
+      command === 'acknowledge_plan_review' ||
       command === 'upsert_ai_memory' ||
       command === 'upsert_thought_thread' ||
       command === 'delete_thought_thread' ||
@@ -89,6 +126,8 @@ export class SqliteStorageAdapter implements StorageAdapter {
 }
 export function emptyData(): DataState {
   return {
+    user_profile: emptyProfile(),
+    material_library: [],
     goals: [],
     stages: [],
     tasks: [],
@@ -129,12 +168,41 @@ function topMemories(entries: AiMemoryEntry[]) {
   return entries.sort((a, b) => b.use_count - a.use_count || b.updated_at - a.updated_at).slice(0, 50)
 }
 function recentThreads(threads: ThoughtThread[]) {
-  return threads.slice().sort((a, b) => b.updated_at - a.updated_at).slice(0, 20)
+  return threads
+    .slice()
+    .sort((a, b) => b.updated_at - a.updated_at)
+    .slice(0, 20)
     .map((thread) => ({ ...thread, messages: thread.messages.slice(-40) }))
 }
 function normalizeTopic(topic: string) {
   return topic.replace(/\s/g, '').toLowerCase()
 }
+function budget(n?: number | null) {
+  check(n == null || (Number.isInteger(n) && n >= 1 && n <= 10080))
+  return n ?? null
+}
+function compareSnapshot(actual: unknown, expected: unknown) {
+  const stable = (v: unknown) =>
+    JSON.stringify(v, (_, item) =>
+      item && typeof item === 'object' && !Array.isArray(item)
+        ? Object.fromEntries(
+            Object.keys(item)
+              .sort()
+              .map((k) => [k, item[k]]),
+          )
+        : item,
+    )
+  if (stable(actual) !== stable(expected))
+    throw new Error('刚才你的目标或进度已有新变化，为免覆盖请按最新状态重新评估')
+}
+const initialReview = { replan_count: 0, stalled_replan_streak: 0, replan_baseline_at: null }
+const initialTask = {
+  ...initialReview,
+  split_event_count: 0,
+  replan_baseline_splits: 0,
+  expected_total_min: null,
+}
+
 function apply(d: DataState, ...[command, p]: Mutation) {
   function goal(id: string) {
     const g = d.goals.find((g) => g.id === id && !g.is_deleted)
@@ -197,6 +265,23 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     s.status = 'running'
     d.active_timer_state = t
   }
+  function timed(id: string) {
+    return d.micro_steps.some((s) => s.task_id === id && s.id === d.active_timer_state?.micro_step_id)
+  }
+  function reviewTask(id: string) {
+    const t = task(id)
+    check(t.status === 'active' && !timed(id))
+    return t
+  }
+  function progress(id: string, completed: boolean, now: number) {
+    const t = task(id)
+    if (completed) t.stalled_replan_streak = 0
+    if (!t.goal_id) return
+    const g = goal(t.goal_id)
+    if (!g.stalled_replan_streak) return
+    const f = goalFacts(d, g, now)
+    if (completed || (f.observed && !f.isInputLow)) g.stalled_replan_streak = 0
+  }
   function settle(seg: Settlement) {
     const s = step(seg.micro_step_id)
     check(
@@ -216,16 +301,122 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     s.status = seg.completed_at == null ? 'paused' : 'completed'
     if (seg.false_positive) d.settings.false_positive_count++
     s.completed_at = seg.completed_at ?? null
+    progress(s.task_id, seg.completed_at != null, Date.now())
     d.active_timer_state = null
   }
   function expand(plan: Plan) {
     check(plan.steps.length >= 2 && plan.steps.length <= 6)
+    const t = task(plan.id)
+    t.expected_total_min = plan.steps.reduce((n, s) => n + s.est_minutes, 0)
+    t.replan_baseline_at = Date.now()
+    t.replan_baseline_splits = 0
     plan.steps.forEach((s, i) => {
       check(s.est_minutes >= 2 && s.est_minutes <= 60)
       add(plan.id, s, i)
     })
   }
   switch (command) {
+    case 'save_user_profile':
+      check(
+        p.role_stage.length <= 40 &&
+          p.current_focus_note.length <= 160 &&
+          p.common_blockers.length <= 5 &&
+          p.peak_periods.length <= 5 &&
+          ['warm', 'direct', 'ultra_gentle'].includes(p.coach_tone) &&
+          !hasSensitiveCredential(p),
+      )
+      d.user_profile = p
+      break
+    case 'upsert_library_material': {
+      const old = d.material_library.find((m) => m.id === p.id)
+      const row = browserMaterial(p, old)
+      d.material_library = [row, ...d.material_library.filter((m) => m.id !== p.id)]
+      break
+    }
+    case 'delete_library_material':
+      d.material_library = d.material_library.filter((m) => m.id !== p.id)
+      break
+    case 'acknowledge_plan_review': {
+      if (p.entity === 'task') {
+        const t = reviewTask(p.id)
+        check((t.replan_baseline_at ?? null) === p.expected_baseline_at)
+        const f = taskFacts(d, t)
+        if (f.isOverrun)
+          t.expected_total_min =
+            Math.ceil(f.total / 60) +
+            taskSnapshot(d, t).remaining_steps.reduce((n, s) => n + s.est_minutes, 0)
+        t.replan_baseline_splits = t.split_event_count ?? 0
+        t.replan_baseline_at = p.now
+      } else {
+        const g = goal(p.id)
+        check(g.status === 'active' && (g.replan_baseline_at ?? null) === p.expected_baseline_at)
+        if (p.revised_weekly_budget_min != null) g.weekly_budget_min = budget(p.revised_weekly_budget_min)
+        g.replan_baseline_at = p.now
+      }
+      break
+    }
+    case 'commit_replan_task': {
+      const t = reviewTask(p.id)
+      const base = taskSnapshot(d, t)
+      compareSnapshot(base, p.base_snapshot)
+      check(base.remaining_steps.length && p.steps.length >= 2 && p.steps.length <= 6)
+      if (taskFacts(d, t).hasTaskNewStallEvidence)
+        t.stalled_replan_streak = (t.stalled_replan_streak ?? 0) + 1
+      let order = 0
+      for (const s of d.micro_steps)
+        if (s.task_id === t.id && !s.is_deleted) {
+          if (s.status === 'completed') order = Math.max(order, s.sort_order + 1)
+          else s.is_deleted = true
+        }
+      for (const s of p.steps) {
+        check(s.est_minutes >= 2 && s.est_minutes <= 60)
+        add(t.id, s, order++)
+      }
+      t.expected_total_min =
+        Math.ceil(base.effective_total_sec / 60) + p.steps.reduce((n, s) => n + s.est_minutes, 0)
+      t.replan_count = (t.replan_count ?? 0) + 1
+      t.replan_baseline_at = p.now
+      t.replan_baseline_splits = base.split_event_count
+      break
+    }
+    case 'commit_replan_goal': {
+      const g = goal(p.id)
+      const base = goalSnapshot(d, g)
+      compareSnapshot(base, p.base_snapshot)
+      check(
+        g.status === 'active' &&
+          base.unexpanded_stages.length &&
+          p.stages.length >= 1 &&
+          p.stages.length <= 5,
+      )
+      check(!d.tasks.some((t) => t.goal_id === g.id && timed(t.id)))
+      if (goalFacts(d, g, p.reviewed_at ?? p.now).hasGoalNewStallEvidence)
+        g.stalled_replan_streak = (g.stalled_replan_streak ?? 0) + 1
+      for (const s of base.unexpanded_stages) stage(s.id).is_deleted = true
+      let order = d.stages.reduce(
+        (n, s) => (s.goal_id === g.id && !s.is_deleted ? Math.max(n, s.sort_order + 1) : n),
+        0,
+      )
+      for (const { id, title, timeframe = null, milestone = null, rhythm = null } of p.stages) {
+        check(title.trim() && !d.stages.some((s) => s.id === id))
+        d.stages.push({
+          id,
+          title,
+          timeframe,
+          milestone,
+          rhythm,
+          goal_id: g.id,
+          sort_order: order++,
+          status: 'unexpanded',
+        })
+      }
+      if (p.horizon !== undefined) g.horizon = p.horizon
+      if (p.feasibility_note !== undefined) g.feasibility_note = p.feasibility_note
+      if (p.weekly_budget_min !== undefined) g.weekly_budget_min = budget(p.weekly_budget_min)
+      g.replan_baseline_at = p.now
+      g.replan_count = (g.replan_count ?? 0) + 1
+      break
+    }
     case 'upsert_thought_thread':
       d.thought_threads = recentThreads([p, ...d.thought_threads.filter((t) => t.id !== p.id)])
       break
@@ -297,6 +488,9 @@ function apply(d: DataState, ...[command, p]: Mutation) {
             p.stages.some((s) => s.id === stage_id),
         )
         d.goals.push({
+          ...initialReview,
+          weekly_budget_min: budget(p.weekly_budget_min),
+          replan_baseline_at: p.created_at,
           id: goal_id,
           title: p.title,
           background_summary: p.background_summary,
@@ -307,7 +501,16 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         })
         p.stages.forEach(({ id, title, timeframe = null, milestone = null, rhythm = null }, sort_order) => {
           check(title.trim() && !d.stages.some((s) => s.id === id))
-          d.stages.push({ id, title, timeframe, milestone, rhythm, goal_id, sort_order, status: 'unexpanded' })
+          d.stages.push({
+            id,
+            title,
+            timeframe,
+            milestone,
+            rhythm,
+            goal_id,
+            sort_order,
+            status: 'unexpanded',
+          })
         })
       }
       const target = stage(stage_id)
@@ -316,7 +519,13 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       check(tasks.length >= 2 && tasks.length <= 5 && tasks.filter((t) => t.steps.length).length === 1)
       for (const { steps, ...t } of tasks) {
         check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && (steps.length || !t.is_today_focus))
-        d.tasks.push({ ...t, goal_id, stage_id, status: steps.length ? 'active' : 'pending_split' })
+        d.tasks.push({
+          ...t,
+          ...initialTask,
+          goal_id,
+          stage_id,
+          status: steps.length ? 'active' : 'pending_split',
+        })
         if (steps.length) expand({ ...t, steps })
       }
       break
@@ -337,8 +546,17 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       const title = p.title.trim()
       check(title && p.est_minutes <= 15 && !d.tasks.some((t) => t.id === p.task_id))
       d.tasks.push({
-        id: p.task_id, title, background_summary: '', status: 'active',
-        is_today_focus: true, goal_id: null, stage_id: null, is_deleted: false,
+        ...initialTask,
+        expected_total_min: p.est_minutes,
+        replan_baseline_at: Date.now(),
+        id: p.task_id,
+        title,
+        background_summary: '',
+        status: 'active',
+        is_today_focus: true,
+        goal_id: null,
+        stage_id: null,
+        is_deleted: false,
       })
       add(p.task_id, { id: p.step_id, title, est_minutes: p.est_minutes }, 0)
       break
@@ -346,8 +564,15 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     case 'commit_w1_single_task': {
       const { steps, ...t } = p
       check(t.title.trim() && !d.tasks.some((x) => x.id === t.id))
-      d.tasks.push({ ...t, status: 'active', goal_id: null, stage_id: null })
-      expand(p)
+      d.tasks.push({
+        ...t,
+        ...initialTask,
+        status: steps.length ? 'active' : 'pending_split',
+        is_today_focus: !!steps.length && t.is_today_focus,
+        goal_id: null,
+        stage_id: null,
+      })
+      if (steps.length) expand(p)
       break
     }
     case 'commit_w2_split': {
@@ -361,7 +586,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           running === !!p.settlement,
       )
       if (p.settlement) {
-        check(p.settlement.micro_step_id === p.id)
+        check(p.settlement.micro_step_id === p.id && p.settlement.completed_at == null)
         settle(p.settlement)
       }
       d.micro_steps = d.micro_steps.filter((s) => s !== old)
@@ -382,6 +607,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         upsert(p.timer)
       }
       const t = task(old.task_id)
+      t.split_event_count = (t.split_event_count ?? 0) + 1
       if (p.background_patch) t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
       break
     }
@@ -435,6 +661,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           check(s.status === 'todo' || s.status === 'paused')
           s.status = 'completed'
           s.completed_at = p.at
+          progress(s.task_id, true, p.at)
           break
         }
         case 'add':
@@ -473,6 +700,23 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       if ('idle_pause_min' in p.settings) checkIdlePause(p.settings.idle_pause_min)
       return {
         ...p,
+        user_profile: p.user_profile ?? emptyProfile(),
+        material_library: (p.material_library ?? []).map(
+          ({ id, name, kind, summary, user_note, linked_goal_id, note_text, created_at, updated_at }) => ({
+            id,
+            name,
+            kind,
+            summary,
+            user_note,
+            linked_goal_id,
+            created_at,
+            updated_at,
+            persisted: true,
+            ...(kind === 'note'
+              ? { note_text: note_text ?? '', availability: 'ready' as const }
+              : { availability: 'missing' as const }),
+          }),
+        ),
         thought_threads: recentThreads(threads),
         ai_memories: topMemories(
           (p.ai_memories ?? []).filter((m) => m.scope !== 'goal' || p.goals.some((g) => g.id === m.goal_id)),
@@ -522,8 +766,11 @@ function hasTimerParents(data: DataState, stepId: string) {
   const task = data.tasks.find((t) => t.id === step.task_id)
   if (!task || task.is_deleted) return false
   if (task.goal_id && !data.goals.some((g) => g.id === task.goal_id && !g.is_deleted)) return false
-  return !task.stage_id || (!!task.goal_id && data.stages.some((s) =>
-    s.id === task.stage_id && !s.is_deleted && s.goal_id === task.goal_id))
+  return (
+    !task.stage_id ||
+    (!!task.goal_id &&
+      data.stages.some((s) => s.id === task.stage_id && !s.is_deleted && s.goal_id === task.goal_id))
+  )
 }
 
 export class BrowserStorageAdapter implements StorageAdapter {
@@ -544,7 +791,8 @@ export class BrowserStorageAdapter implements StorageAdapter {
     if (!isRecord(cached)) return data
     for (const [key, baseline] of Object.entries(data)) {
       const saved = cached[key]
-      if (Array.isArray(baseline) && Array.isArray(saved)) Object.assign(data, { [key]: saved.filter(isRecord) })
+      if (Array.isArray(baseline) && Array.isArray(saved))
+        Object.assign(data, { [key]: saved.filter(isRecord) })
     }
     for (const key of ['settings', 'execution_preferences'] as const) {
       const fields = cached[key]
@@ -552,35 +800,64 @@ export class BrowserStorageAdapter implements StorageAdapter {
       for (const [field, baseline] of Object.entries(data[key])) {
         const saved = fields[field]
         if (Array.isArray(baseline)) {
-          if (Array.isArray(saved)) Object.assign(data[key], { [field]: saved.filter((v) => typeof v === 'string') })
-        } else if (baseline === null ? typeof saved === 'string'
-          : typeof baseline === 'object' ? isRecord(saved) : typeof saved === typeof baseline) {
+          if (Array.isArray(saved))
+            Object.assign(data[key], { [field]: saved.filter((v) => typeof v === 'string') })
+        } else if (
+          baseline === null
+            ? typeof saved === 'string'
+            : typeof baseline === 'object'
+              ? isRecord(saved)
+              : typeof saved === typeof baseline
+        ) {
           Object.assign(data[key], { [field]: saved })
         }
       }
     }
+    if (isRecord(cached.user_profile)) Object.assign(data.user_profile, cached.user_profile)
+    data.tasks = data.tasks.map((t) => ({ ...initialTask, ...t }))
+    data.goals = data.goals.map((g) => ({ ...initialReview, weekly_budget_min: null, ...g }))
     const active = cached.active_timer_state
     if (
-      isRecord(active) && active.id === 'current' && typeof active.guard_enabled === 'boolean' &&
-      typeof active.micro_step_id === 'string' && active.micro_step_id &&
+      isRecord(active) &&
+      active.id === 'current' &&
+      typeof active.guard_enabled === 'boolean' &&
+      typeof active.micro_step_id === 'string' &&
+      active.micro_step_id &&
       hasTimerParents(data, active.micro_step_id) &&
-      Number.isSafeInteger(active.started_at_mono) && Number.isSafeInteger(active.started_at_wall) &&
-      Number.isSafeInteger(active.last_checkpoint_wall) && typeof active.accumulated_sec === 'number' &&
-      Number.isSafeInteger(active.accumulated_sec) && active.accumulated_sec >= 0
-    ) Object.assign(data, { active_timer_state: active })
+      Number.isSafeInteger(active.started_at_mono) &&
+      Number.isSafeInteger(active.started_at_wall) &&
+      Number.isSafeInteger(active.last_checkpoint_wall) &&
+      typeof active.accumulated_sec === 'number' &&
+      Number.isSafeInteger(active.accumulated_sec) &&
+      active.accumulated_sec >= 0
+    )
+      Object.assign(data, { active_timer_state: active })
     for (const step of data.micro_steps) {
-      if (step.status === 'running' && step.id !== data.active_timer_state?.micro_step_id) step.status = 'paused'
+      if (step.status === 'running' && step.id !== data.active_timer_state?.micro_step_id)
+        step.status = 'paused'
     }
     if (data.settings.theme !== 'dark') data.settings.theme = 'light'
     return data
   }
   async load() {
-    return this.read()
+    const d = this.read()
+    syncBrowserLibrary(d.material_library)
+    return d
   }
   async write(...mutation: Mutation) {
     checkMemoryWrite(mutation)
     // Mutate a private snapshot synchronously; publish only after all checks succeed.
     const next = apply(this.read(), ...mutation)
     this.storage.setItem(this.key, JSON.stringify(next))
+    if (
+      mutation[0] === 'import_data' ||
+      mutation[0] === 'clear_business_data' ||
+      mutation[0].endsWith('_library_material')
+    )
+      syncBrowserLibrary(
+        next.material_library,
+        mutation[0] === 'import_data' || mutation[0] === 'clear_business_data',
+        mutation[0] === 'upsert_library_material' ? mutation[1] : undefined,
+      )
   }
 }

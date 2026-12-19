@@ -31,6 +31,7 @@ export interface DesktopBridge {
   hideMainWindow(): Promise<void>
   showFocusPill(): Promise<void>
   hideFocusPill(): Promise<void>
+  resizePill(height: number): Promise<void>
   captureLastWorkWindow(): Promise<WindowResult>
   restoreWorkWindow(): Promise<WindowResult>
   getMonotonicMs(): Promise<number>
@@ -114,6 +115,9 @@ export class TauriDesktopBridge implements DesktopBridge {
       clearTimeout(timer)
       off()
     }
+  }
+  resizePill(height: number) {
+    return invoke<void>('resize_focus_pill', { height })
   }
   showFocusPill() {
     return invoke<void>('show_focus_pill')
@@ -227,6 +231,10 @@ export class BrowserMockBridge implements DesktopBridge {
   }
   private captured = false
 
+  pillHeight = 64
+  async resizePill(height: number) {
+    this.pillHeight = Math.max(64, Math.min(132, height))
+  }
   async showFocusPill() {
     this.pillVisible = true
   }

@@ -1,7 +1,9 @@
+mod context_reader;
 mod credential_store;
 mod db;
 mod foreground_watch;
 mod monotonic_clock;
+mod privacy;
 mod win32_poc;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,6 +92,35 @@ fn hide_focus_pill(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn open_main(app: AppHandle) {
     show_main(&app)
+}
+
+#[tauri::command]
+fn resize_focus_pill(window: tauri::WebviewWindow, height: f64) -> tauri::Result<()> {
+    if window.label() != "focus-pill" {
+        return Ok(());
+    }
+    let pill = window;
+    let Some(m) = pill.current_monitor()? else {
+        return Ok(());
+    };
+    let a = m.work_area();
+    let mut pos = pill.outer_position()?;
+    let size = tauri::PhysicalSize::new(
+        ((620.0 * m.scale_factor()).round() as u32).min(a.size.width),
+        ((height.clamp(64.0, 132.0) * m.scale_factor()).round() as u32).min(a.size.height),
+    );
+    pos.x = pos.x.clamp(
+        a.position.x,
+        a.position.x + (a.size.width - size.width) as i32,
+    );
+    pos.y = pos.y.clamp(
+        a.position.y,
+        a.position.y + (a.size.height - size.height) as i32,
+    );
+    if pos != pill.outer_position()? {
+        pill.set_position(pos)?;
+    }
+    pill.set_size(size)
 }
 
 #[tauri::command]
@@ -197,6 +228,7 @@ pub fn run() {
             app.manage(db::init(rusqlite::Connection::open(
                 dir.join("focusos.db"),
             )?)?);
+            app.manage(context_reader::ContextRegistry::default());
             let menu = MenuBuilder::new(app)
                 .text("main", "显示主窗")
                 .text("pill", "切换悬浮微条")
@@ -240,6 +272,23 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::DragDrop(drop) = event {
+                    use tauri::DragDropEvent::*;
+                    match drop {
+                        Enter { .. } => {
+                            let _ = window.emit("context:drag_hover", true);
+                        }
+                        Leave | Drop { .. } => {
+                            let _ = window.emit("context:drag_hover", false);
+                        }
+                        _ => {}
+                    }
+                    if let Drop { paths, .. } = drop {
+                        context_reader::dropped(window.app_handle(), paths.clone());
+                    }
+                }
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if !EXITING.load(Ordering::SeqCst) {
                     api.prevent_close();
@@ -258,6 +307,17 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_main,
             snap_pill,
+            resize_focus_pill,
+            context_reader::set_context_drop_target,
+            context_reader::pick_context_files,
+            context_reader::pick_context_folder,
+            context_reader::register_context_paste,
+            context_reader::register_context_image_bytes,
+            context_reader::list_context_entries,
+            context_reader::read_context_excerpt,
+            context_reader::search_context_text,
+            context_reader::revoke_context_sources,
+            context_reader::relink_library_material,
             set_pullback_card,
             update_tray,
             send_fallback_notification,

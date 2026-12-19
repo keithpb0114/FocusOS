@@ -371,7 +371,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         if (revision) flow.refineHistory = [...flow.refineHistory, revision.feedback].slice(-3)
       }
       const draft =
-        'steps' in frame || frame.type === 'goal_detail_card'
+        frame.type === 'action_card' || frame.type === 'split_card' || frame.type === 'goal_detail_card'
           ? {
               id: crypto.randomUUID(),
               card: frame,

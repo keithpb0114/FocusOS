@@ -1,6 +1,8 @@
 import { z } from 'zod'
+import { reactStepSchema } from '../workflows/schemas'
 import { handoffProposalSchema, interactiveWidgetSchema } from '../workflows/widgets'
-import { hasSensitiveCredential } from '../domain/memoryPrivacy'
+import { emptyProfile } from '../domain/entities'
+import { hasSensitiveCredential, redactLocalPaths } from '../domain/memoryPrivacy'
 import type { Backup, DataState } from '../domain/entities'
 import { splitSessionAcrossMidnight } from '../domain/time'
 
@@ -9,22 +11,66 @@ const id = z.string().min(1),
   count = z.number().int().nonnegative(),
   flag = z.boolean()
 const date = z.iso.date()
+const baseline = {
+  replan_count: count.nullish().transform((n) => n ?? 0),
+  replan_baseline_at: count.nullish().transform((n) => n ?? null),
+  stalled_replan_streak: count.nullish().transform((n) => n ?? 0),
+}
 const schema = z.object({
-  thought_threads: z.array(z.object({
-    id,
-    title,
-    messages: z.array(z.object({
-      id,
-      role: z.enum(['user', 'assistant']),
-      content: z.string(),
-      widgets: z.array(interactiveWidgetSchema).optional(),
-      handoff_proposal: handoffProposalSchema.nullish(),
-      created_at: count,
-    })).transform((messages) => messages.slice(-40)),
-    handed_off_to: z.enum(['single_task', 'long_term_goal']).nullish(),
-    created_at: count,
-    updated_at: count,
-  })).default([]),
+  user_profile: z
+    .object({
+      role_stage: z.string().max(40),
+      peak_periods: z.array(z.string()).max(5),
+      common_blockers: z.array(z.string()).max(5),
+      current_focus_note: z.string().max(160),
+      coach_tone: z.enum(['warm', 'direct', 'ultra_gentle']),
+      completed_at: count.nullable(),
+      updated_at: count,
+    })
+    .default(emptyProfile),
+  material_library: z
+    .array(
+      z
+        .object({
+          id,
+          name: title.max(60),
+          kind: z.enum(['note', 'file', 'folder', 'archive', 'image']),
+          user_note: z.string().max(120).optional(),
+          linked_goal_id: id.nullish(),
+          summary: z.string(),
+          note_text: z.string().max(20000).optional(),
+          created_at: count.optional(),
+          updated_at: count.optional(),
+        })
+        .transform(({ note_text, ...row }) =>
+          row.kind === 'note' ? { ...row, note_text: note_text ?? '' } : row,
+        ),
+    )
+    .default([]),
+  thought_threads: z
+    .array(
+      z.object({
+        id,
+        title,
+        messages: z
+          .array(
+            z.object({
+              id,
+              role: z.enum(['user', 'assistant']),
+              content: z.string(),
+              react_step: reactStepSchema.optional(),
+              widgets: z.array(interactiveWidgetSchema).optional(),
+              handoff_proposal: handoffProposalSchema.nullish(),
+              created_at: count,
+            }),
+          )
+          .transform((messages) => messages.slice(-40)),
+        handed_off_to: z.enum(['single_task', 'long_term_goal']).nullish(),
+        created_at: count,
+        updated_at: count,
+      }),
+    )
+    .default([]),
   ai_memories: z
     .array(
       z.object({
@@ -44,6 +90,12 @@ const schema = z.object({
     .default([]),
   goals: z.array(
     z.object({
+      ...baseline,
+      weekly_budget_min: count
+        .positive()
+        .max(10080)
+        .nullish()
+        .transform((n) => n ?? null),
       is_deleted: flag.default(false),
       id,
       title,
@@ -69,6 +121,13 @@ const schema = z.object({
   ),
   tasks: z.array(
     z.object({
+      ...baseline,
+      expected_total_min: count
+        .positive()
+        .nullish()
+        .transform((n) => n ?? null),
+      split_event_count: count.nullish().transform((n) => n ?? 0),
+      replan_baseline_splits: count.nullish().transform((n) => n ?? 0),
       is_deleted: flag.default(false),
       id,
       title,
@@ -133,6 +192,7 @@ function normalize(value: unknown): Backup {
     d.step_sessions,
     d.ai_memories,
     d.thought_threads,
+    d.material_library,
   ]
   const [goals, , tasks, steps] = groups.map((rows) => new Set(rows.map((r) => r.id)))
   d.ai_memories = d.ai_memories.filter((m) =>
@@ -175,7 +235,21 @@ export function exportData(data: DataState, seconds = data.active_timer_state?.a
   if (t && seconds)
     d.step_sessions.push(...splitSessionAcrossMidnight(t.micro_step_id, t.started_at_wall, seconds))
   if (hasSensitiveCredential(d)) throw new Error('业务数据包含敏感凭据，请移除后再导出')
-  return JSON.stringify(d, null, 2)
+  // Resistance labels are user text stored as object keys, not values.
+  d.execution_preferences.resistance = Object.fromEntries(
+    Object.entries(d.execution_preferences.resistance).map(([label, count]) => [
+      redactLocalPaths(label),
+      count,
+    ]),
+  )
+  return JSON.stringify(
+    d,
+    (_, value) =>
+      typeof value === 'string'
+        ? redactLocalPaths(value.replace(/data:image\/[\w.+-]+;base64,[\w+/=]+/gi, '[图片]'))
+        : value,
+    2,
+  )
 }
 export function parseBackup(text: string) {
   try {

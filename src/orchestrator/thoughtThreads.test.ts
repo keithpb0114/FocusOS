@@ -25,6 +25,24 @@ function thread(n: number): ThoughtThread {
   }
 }
 
+it('新积木和建议依据可往返，所有嵌套文本均执行凭据拦截',()=>{
+  const t=thread(100)
+  const m=t.messages[0]
+  m.react_step={observation:'材料',thought:'建议依据',action_label:'先想想'}
+  m.widgets=[{kind:'thought_map',title:'想法',center:'工作',branches:[{kind:'core',label:'交稿'},{kind:'defer',label:'明天'}]}]
+  t.messages.push({...m,id:'b',widgets:[{kind:'resistance_meter',title:'阻力',level:6,blocker_name:'写作',reframe:'先试试',
+    tiny_options:[{title:'打开文档',est_minutes:2},{title:'写一句',est_minutes:1}]}]})
+  const data={...emptyData(),thought_threads:[t]}
+  expect(parseBackup(exportData(data)).thought_threads).toEqual([t])
+  for(const target of [m.react_step,m.widgets[0],t.messages[1].widgets![0]]){
+    const key='thought' in target?'thought':'title'
+    Object.assign(target,{[key]:'sk-unsafe'})
+    expect(()=>parseBackup(JSON.stringify(data))).toThrow(/敏感/)
+    expect(parseBackup(exportData(data)).thought_threads).toEqual([])
+    Object.assign(target,{[key]:'安全内容'})
+  }
+})
+
 it('两端写入与备份均检查嵌套凭据，SQLite 下发三条 db_change', async () => {
   vi.mocked(invoke).mockClear()
   const db = browser()

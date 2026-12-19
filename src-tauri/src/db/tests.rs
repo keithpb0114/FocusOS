@@ -54,6 +54,224 @@ fn explicit_plaintext_key_updates_and_clears() {
     }
 }
 
+#[test]
+fn split_generations_ack_and_replan_preserve_ledger() {
+    let db = setup();
+    db.write(|c| {
+        upsert(c, timer("a", 1))?;
+        settle(c, segment("s"))?;
+        change(
+            c,
+            Change::Complete {
+                id: "b".into(),
+                at: 99,
+            },
+        )
+    })
+    .unwrap();
+    let split_at = |id: &str, x: &str, y: &str| {
+        db.write(|c| {
+            w2(
+                c,
+                Split {
+                    id: id.into(),
+                    steps: vec![step(x), step(y)],
+                    timer: None,
+                    settlement: None,
+                    background_patch: None,
+                },
+            )
+        })
+    };
+    for (id, x, y) in [("a", "B", "C"), ("B", "D", "E")] {
+        assert!(split_at(id, x, x).is_err());
+        split_at(id, x, y).unwrap();
+        assert!(split_at(id, x, y).is_err());
+    }
+    let d = snapshot(&db);
+    assert_eq!(d["tasks"][0]["split_event_count"], 2);
+    assert_eq!(d["tasks"][0]["expected_total_min"], 10);
+    let ack =
+        json!({"id":"task","now":50000,"expected_baseline_at":d["tasks"][0]["replan_baseline_at"]});
+    db.write(|c| review_task(c, ack.clone(), true)).unwrap();
+    assert!(db.write(|c| review_task(c, ack, true)).is_err());
+    let base = task_snapshot(&db.0.lock().unwrap(), "task").unwrap();
+    assert_eq!(base["replan_baseline_splits"], 2);
+    let payload = json!({"id":"task","now":60000,"base_snapshot":base,"steps":[{"id":"r1","title":"笔记","est_minutes":4},{"id":"r2","title":"大纲","est_minutes":6}]});
+    db.write(|c| review_task(c, payload.clone(), false))
+        .unwrap();
+    assert!(db.write(|c| review_task(c, payload, false)).is_err());
+    let done = snapshot(&db);
+    assert_eq!(done["step_sessions"], d["step_sessions"]);
+    assert_eq!(done["tasks"][0]["expected_total_min"], 11);
+    assert_eq!(done["tasks"][0]["replan_count"], 1);
+    assert_eq!(done["tasks"][0]["stalled_replan_streak"], 0);
+    let next = task_snapshot(&db.0.lock().unwrap(), "task").unwrap();
+    assert_eq!(next["completed_step_ids"], json!(["b"]));
+    assert_eq!(next["effective_total_sec"], 8);
+    assert_eq!(next["remaining_steps"][0]["id"], "r1");
+}
+
+fn goal_db() -> Db {
+    let db = setup();
+    db.write(|c|c.execute_batch("INSERT INTO goals(id,title,background_summary,created_at,status,weekly_budget_min,replan_baseline_at) VALUES('g','论文','',1,'active',100,1);
+ INSERT INTO stages(id,goal_id,title,status,sort_order) VALUES('stage','g','准备','active',0),('future','g','写作','unexpanded',1);
+ UPDATE tasks SET goal_id='g',stage_id='stage';")).unwrap();
+    db
+}
+fn goal_draft(db: &Db, now: i64) -> Value {
+    let base = goal_snapshot(&db.0.lock().unwrap(), "g").unwrap();
+    json!({"base_snapshot":base,"id":"g","now":now,"weekly_budget_min":120,"stages":[{"id":format!("new{now}"),"title":"写作"}]})
+}
+fn task_draft(db: &Db) -> Value {
+    let base = task_snapshot(&db.0.lock().unwrap(), "task").unwrap();
+    json!({"base_snapshot":base,"id":"task","now":10000,"steps":[{"id":"r1","title":"笔记","est_minutes":4},{"id":"r2","title":"大纲","est_minutes":6}]})
+}
+#[test]
+fn reject_in_place_edits_and_execution_changes() {
+    let db = goal_db();
+    for change_cmd in [
+        Change::TaskBackground {
+            id: "task".into(),
+            title: "新背景".into(),
+        },
+        Change::StepTitle {
+            id: "a".into(),
+            title: "新标题".into(),
+        },
+    ] {
+        let draft = task_draft(&db);
+        db.write(|c| change(c, change_cmd)).unwrap();
+        let before = snapshot(&db);
+        assert!(db.write(|c| review_task(c, draft, false)).is_err());
+        assert_eq!(snapshot(&db), before);
+    }
+    let old = goal_draft(&db, 1000);
+    db.write(|c| {
+        change(
+            c,
+            Change::StageTitle {
+                id: "future".into(),
+                title: "新阶段名".into(),
+            },
+        )
+    })
+    .unwrap();
+    let before = snapshot(&db);
+    assert!(db.write(|c| review_goal(c, old, false)).is_err());
+    assert_eq!(snapshot(&db), before);
+    let g = goal_draft(&db, 1000);
+    let t = task_draft(&db);
+    db.write(|c| upsert(c, timer("a", 1))).unwrap();
+    for running in [true, false] {
+        if !running {
+            db.write(|c| settle(c, segment("s"))).unwrap();
+        }
+        let before = snapshot(&db);
+        assert!(db.write(|c| review_goal(c, g.clone(), false)).is_err());
+        assert!(db.write(|c| review_task(c, t.clone(), false)).is_err());
+        assert_eq!(snapshot(&db), before);
+    }
+    let t = task_draft(&db);
+    let g = goal_draft(&db, 2000);
+    db.write(|c| {
+        change(
+            c,
+            Change::Complete {
+                id: "b".into(),
+                at: 1000,
+            },
+        )
+    })
+    .unwrap();
+    assert!(db.write(|c| review_task(c, t, false)).is_err());
+    assert!(db.write(|c| review_goal(c, g, false)).is_err());
+}
+#[test]
+fn review_week_observation_and_durable_progress_reset() {
+    let db = goal_db();
+    for now in [WEEK + 1, WEEK + 2] {
+        let draft = goal_draft(&db, now);
+        db.write(|c| review_goal(c, draft, false)).unwrap();
+        let d = snapshot(&db);
+        assert_eq!(d["goals"][0]["stalled_replan_streak"], 0);
+        assert_eq!(d["goals"][0]["replan_baseline_at"], now);
+        assert_eq!(d["goals"][0]["weekly_budget_min"], 120);
+    }
+    let ack = json!({"id":"g","expected_baseline_at":WEEK+2,"now":WEEK+3,"revised_weekly_budget_min":100});
+    db.write(|c| review_goal(c, ack.clone(), true)).unwrap();
+    assert!(db.write(|c| review_goal(c, ack, true)).is_err());
+    assert_eq!(snapshot(&db)["goals"][0]["replan_count"], 2);
+    db.write(|c| {
+        upsert(c, timer("a", 1))?;
+        let mut p = segment("s");
+        p.sessions[0].ended_at = 2 * WEEK;
+        settle(c, p)
+    })
+    .unwrap();
+    let g = goal_draft(&db, 2 * WEEK + 3);
+    db.write(|c| review_goal(c, g, false)).unwrap();
+    assert_eq!(snapshot(&db)["goals"][0]["stalled_replan_streak"], 1);
+    db.write(|c| {
+        upsert(c, timer("a", 2))?;
+        let mut p = segment("s2");
+        p.sessions[0].ended_at = now_ms();
+        p.sessions[0].duration_sec = 3600;
+        settle(c, p)
+    })
+    .unwrap();
+    assert_eq!(snapshot(&db)["goals"][0]["stalled_replan_streak"], 0);
+    for settle_step in [true, false] {
+        db.write(|c|{
+ c.execute_batch("UPDATE goals SET stalled_replan_streak=2;UPDATE tasks SET stalled_replan_streak=2;")?;
+ if settle_step{
+ upsert(c,timer("a",3))?;
+ let mut p=segment("s3");p.completed_at=Some(9999);settle(c,p)
+ }else{change(c,Change::Complete{id:"b".into(),at:9999})}
+ }).unwrap();
+        let d = snapshot(&db);
+        assert_eq!(d["tasks"][0]["stalled_replan_streak"], 0);
+        assert_eq!(d["goals"][0]["stalled_replan_streak"], 0);
+    }
+}
+#[test]
+fn profile_and_material_import_cannot_restore_authority() {
+    let db = setup();
+    let mut d = snapshot(&db);
+    d["user_profile"]["role_stage"] = json!("学生");
+    d["material_library"] = json!([
+    {"id":"ref","name":"文档","kind":"file","summary":"C:\\Users\\Alice\\full","source_path":"C:\\private","managed_rel_path":"bad","image_data_url":"raw","preview_text":"raw","created_at":1},
+    {"id":"note","name":"备忘","kind":"note","note_text":"重点\n-----BEGIN PRIVATE KEY-----\nprivate_chunk\n-----END PRIVATE KEY-----","created_at":2}
+    ]);
+    db.write(|c| import_data(c, &d)).unwrap();
+    let data = snapshot(&db);
+    assert_eq!(data["user_profile"]["role_stage"], "学生");
+    let list = data["material_library"].as_array().unwrap();
+    let file = list.iter().find(|v| v["id"] == "ref").unwrap();
+    assert_eq!(file["availability"], "missing");
+    assert!(file.get("source_path").is_none() && file.get("preview_text").is_none());
+    assert!(!data.to_string().contains("private_chunk") && !data.to_string().contains("Alice"));
+    let row = material(&db.0.lock().unwrap(), "ref").unwrap().unwrap();
+    assert!(row["source_path"].is_null() && row["managed_rel_path"].is_null());
+    d.as_object_mut().unwrap().remove("user_profile");
+    d.as_object_mut().unwrap().remove("material_library");
+    d["tasks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("expected_total_min");
+    d["tasks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("replan_baseline_at");
+    db.write(|c| import_data(c, &d)).unwrap();
+    let data = snapshot(&db);
+    assert!(
+        data["tasks"][0]["replan_baseline_at"].is_null()
+            && data["tasks"][0]["expected_total_min"].is_null()
+    );
+    assert_eq!(data["user_profile"]["coach_tone"], "warm");
+}
+
 fn setup() -> Db {
     let db = init(Connection::open_in_memory().unwrap()).unwrap();
     db.write(|c| {
@@ -304,7 +522,7 @@ fn schema_and_plan() {
             |r| r.get::<_, i64>(0)
         )
         .unwrap(),
-        12
+        14
     );
     assert!(insert_step(&c, "missing", &step("c"), 2, 0, None).is_err());
 }

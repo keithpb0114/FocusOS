@@ -449,6 +449,7 @@ export function DynamicCanvas({
           )
         }
 
+        if (widget.kind !== 'weekly_rhythm') return null
         // weekly_rhythm（纯展示型每周/每日节律表）
         return (
           <motion.div
