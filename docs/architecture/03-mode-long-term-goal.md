@@ -10,37 +10,31 @@
 
 ```mermaid
 flowchart TD
-  Start["用户输入一个长期目标"]
+  Start["输入一个长期目标"]
 
-  subgraph P1["第一阶段：深度诊断与现实校准 (最多聊 5 轮)"]
-    Check5{"5 个关键信息齐了吗? (场景/起点/每周时间/总周期/达标线)"}
-    Coach["AI 教练对话 + 交互积木 (勾选矩阵 / 时间滑块 / 现实取舍对比卡)"]
-    Escape["随时可点「信息够了，直接出方案」"]
+  subgraph P1["一 · 深度诊断与现实校准（最多 5 轮）"]
+    Check5{"5 项前提齐了吗？\n场景·起点·周时间·周期·标准"}
+    Coach["教练对话 + 交互积木\n勾选矩阵 / 滑块 / 取舍卡"]
+    Check5 -- "缺 2 项+" --> Coach --> Check5
   end
 
-  subgraph P2["第二阶段：多尺度路线图 (可反复商量)"]
-    Roadmap["路线图卡片: 总周期 + 现实工时校准 + 2-5 个阶段 (时间跨度/过关标准/节奏) + 首周节律表"]
-    Discuss["觉得节奏太紧或想换打法? 在卡片下直接和 AI 商量调整 (可出取舍卡再刷新路线图)"]
+  subgraph P2["二 · 多尺度路线图（可反复商量）"]
+    Roadmap["路线图卡片\n总周期 · 工时校准 · 2–5 阶段 · 首周节律"]
+    Discuss["卡片下继续商量调整"]
+    Roadmap -- "想改节奏" --> Discuss --> Roadmap
   end
 
-  subgraph P3["第三阶段：只细化当前唯一主攻阶段"]
-    Detail["主攻阶段明细卡: 2-5 个任务，仅首选任务展开 2-6 个具体步骤"]
-    Refine["支持手改与自然语言微调 (可撤回上一版)"]
-    Commit["确认落库 -> 存入「规划箱 · 长期目标」，首选任务可立刻开干"]
-  end
-
-  subgraph Later["后续推进：按需局部展开"]
-    Expand["在规划箱随时点开下一个未展开阶段或待拆任务 -> 自动带上该目标的历史卡点记忆"]
+  subgraph P3["三 · 只细化当前唯一主攻阶段"]
+    Detail["主攻阶段明细卡\n2–5 任务，仅首选展开步骤"]
+    Commit["保存进「规划箱 · 长期目标」\n后续阶段按需局部展开"]
+    Detail -- "手改 / 微调" --> Detail
+    Detail -- "确认落库" --> Commit
   end
 
   Start --> Check5
-  Check5 -- "缺 2 项以上" --> Coach --> Check5
-  Coach -- "想提前看图" --> Escape --> Roadmap
-  Check5 -- "信息已足" --> Roadmap
-  Roadmap -- "商量修改路线" --> Discuss --> Roadmap
-  Roadmap -- "敲定阶段，开始细化" --> Detail
-  Detail -- "微调" --> Refine --> Detail
-  Detail --> Commit --> Later
+  Check5 -- "信息齐了" --> Roadmap
+  Coach -- "直接出方案" --> Roadmap
+  Roadmap -- "敲定阶段" --> Detail
 ```
 
 ---

@@ -10,24 +10,18 @@
 
 ```mermaid
 flowchart TD
-  Entry1["入口 A: 在首页选「理清思绪」输入第一句话 -> 自动带入聊天室并发出"]
-  Entry2["入口 B: 直接打开「规划箱 · 理清思绪」新建或继续历史聊天"]
-  Chat["自由多轮聊天 (常驻聊天室，支持切换/管理多个历史话题)"]
-  Coach["AI 教练回应: 先温柔接住情绪 -> 帮区分「客观可动的事 / 纯担忧 / 今天先放一边」"]
-  Widget["按需附带轻量交互卡 (勾选矩阵 / 取舍对比卡，帮用户少打字理清想法)"]
-  Converge{"用户是否聊透，且自然浮现出 1 个明确落脚点?"}
-  KeepChat["继续自由聊，绝不急着推销排任务"]
-  Proposal["在聊天气泡下自然附带「转入规划提案卡」 (展示提炼摘要与推荐理由)"]
-  Accept["用户点击「转入眼前的事」或「转入长期目标」"]
-  Handoff["带着完整前情摘要无损切回「此刻」工作台，直接开启规划，不用重复解释一遍"]
+  Entry["首页输入首句 或 进入「规划箱 · 理清思绪」"]
+  Chat["自由多轮聊天（多话题常驻）"]
+  Coach["先温柔接住情绪\n区分「可动小事 / 纯担忧 / 先放一边」"]
+  Converge{"是否自然浮现\n明确落脚点？"}
+  Proposal["气泡下附带「转入规划提案卡」\n含提炼摘要与推荐理由"]
+  Handoff["点击转入「眼前的事 / 长期目标」\n带着完整前情无缝开拆"]
 
-  Entry1 --> Chat
-  Entry2 --> Chat
-  Chat --> Coach --> Widget --> Converge
-  Converge -- "还没理顺" --> KeepChat --> Chat
-  Converge -- "时机成熟" --> Proposal
-  Proposal -- "先不转，继续聊" --> Chat
-  Proposal -- "点头采纳" --> Accept --> Handoff
+  Entry --> Chat --> Coach --> Converge
+  Converge -- "继续聊" --> Chat
+  Converge -- "聊透了" --> Proposal
+  Proposal -- "再聊聊" --> Chat
+  Proposal -- "点头采纳" --> Handoff
 ```
 
 ---

@@ -7,37 +7,37 @@
 ## 1. 专注期间的完整状态流转
 
 ```mermaid
-stateDiagram-v2
-  [*] --> Idle : 未在计时
-  Idle --> Focusing : 点击「开始这一步」-> 悬浮微条轻柔出现 (不抢焦点)
+flowchart TD
+  Start["点击「开始这一步」"]
+  Focus["专注中 · 悬浮微条轻陪伴\n（置顶不抢焦点 · 实时计时）"]
+  Done["完成 / 暂停\n专注时间安全入账"]
+  Away["离开电脑无操作超时\n自动扣空白并暂停"]
+  Pullback["分心超时 · 冻结计时\n浮出温和拉回卡"]
 
-  Focusing --> Idle : 点「完成」或「暂停」-> 专注时间安全入账
-  Focusing --> Pullback : 开启护航且逛到分心页面超过宽限秒数 -> 计时自动冻结 + 弹出拉回卡
-  Focusing --> AwayPaused : 离开电脑无操作达到设定分钟数 -> 自动扣除离开时段并温柔暂停
-  Focusing --> Splitting : 在微条或主窗点「卡住了」-> 暂停计时，现场拆小
+  subgraph Choices["拉回卡 4 个选项"]
+    Back["回去继续\n切回原窗口"]
+    Allow["本次放行\n不扣时/不再弹"]
+    Rest["歇 5 分钟\n到点温柔提醒"]
+    Stuck["我卡住了"]
+  end
 
-  state "分心拉回卡 (4 个温柔选项)" as Pullback {
-    [*] --> Choose
-    Choose --> BackToWork : 回去继续 (扣除分心时段，自动切回原工作窗口继续计时)
-    Choose --> AllowOnce : 本次放行 (不扣时间，本步内不再对这个页面弹窗)
-    Choose --> Rest5 : 歇 5 分钟 (扣除分心时段，5 分钟后温柔问“准备好了吗”)
-    Choose --> GoSplit : 我卡住了 (扣除分心时段，直接进入现场拆小)
-  }
+  subgraph Split["现场再拆小（2–3 个 2–5 分钟微动作）"]
+    Ask["按卡因换更轻载体\n（如改口述 / 私密草稿）"]
+    Replace["确认替换继续计时\n原投入时长一秒不丢"]
+    Ask --> Replace
+  end
 
-  BackToWork --> Focusing
-  AllowOnce --> Focusing
-  Rest5 --> Focusing : 5 分钟后点继续
-  GoSplit --> Splitting
-
-  AwayPaused --> Focusing : 回到电脑动鼠标键盘 -> 弹出“欢迎回来，继续刚才那一步吗？”
-
-  state "卡住现场再拆小 (2-3 个 2-5 分钟微动作)" as Splitting {
-    [*] --> AskReason : 若同一步第二次及以上卡住，先选一个卡住原因
-    AskReason --> GenSplit : AI 按卡因换载体降阻 (如写不出改口述、不敢发改写私密草稿)
-    GenSplit --> ConfirmSplit : 用户可微调后确认替换 -> 已专注时间完整保留，立刻继续新第一步
-  }
-
-  Splitting --> Focusing : 确认替换 或 取消拆细回到原步
+  Start --> Focus
+  Focus -- "结束" --> Done
+  Focus -- "离开电脑" --> Away
+  Away -- "回来动鼠标" --> Focus
+  Focus -- "分心超时" --> Pullback --> Choices
+  Back --> Focus
+  Allow --> Focus
+  Rest -- "5 分钟后" --> Focus
+  Focus -- "微条点卡住了" --> Split
+  Stuck --> Split
+  Replace --> Focus
 ```
 
 ---

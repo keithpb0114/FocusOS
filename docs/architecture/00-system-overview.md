@@ -8,27 +8,26 @@ FocusOS 的设计哲学只有八个字：**规划期厚重，执行期极简**�
 ## 1. 用户能看到的全部页面与窗口
 
 ```mermaid
-flowchart LR
-  subgraph Main["主窗口 (日常规划与总控)"]
-    Now["此刻首页: 专注当前一步 / 新建规划入口"]
-    Planner["规划箱: 眼前的事 / 长期目标 / 理清思绪聊天室"]
-    Settings["设置抽屉: 护航规则 / 步幅偏好 / AI记忆管理 / 备份"]
+flowchart TD
+  Tray["系统托盘（隐藏主窗不中断计时）"]
+
+  subgraph Main["主窗口（日常规划与总控）"]
+    Now["此刻首页\n专注当前一步 / 新建规划"]
+    Planner["规划箱三目录\n眼前的事 · 长期目标 · 理清思绪"]
+    Settings["设置抽屉\n护航 · 偏好 · AI记忆 · 备份"]
+    Now <--> |"顶部切换 / 一键转入"| Planner
+    Now --> |"右上角齿轮"| Settings
   end
 
-  subgraph Float["桌面轻陪伴窗口 (执行期出现，不抢焦点)"]
-    Pill["悬浮微条: 当前这一步 + 正计时 + 完成/卡住了/暂停"]
-    Pullback["拉回卡: 分心温和询问 / 离开恢复 / 现场再拆小"]
+  subgraph Float["桌面轻陪伴窗口（执行期，不抢焦点）"]
+    Pill["悬浮微条\n当前一步 + 正计时 + 快捷按钮"]
+    Pullback["拉回卡\n分心询问 / 离开恢复 / 现场拆小"]
+    Pill --> |"分心超时 / 卡住了"| Pullback
+    Pullback --> |"回去继续 / 拆完继续"| Pill
   end
 
-  Tray["右下角系统托盘: 随时唤回主窗 / 开关轻提醒 / 真正退出"]
-
-  Now -- "顶部切换" --> Planner
-  Now -- "右上角齿轮" --> Settings
-  Planner -- "点击开始 / 聊天室一键转入规划" --> Now
-  Now -- "按下开始这一步" --> Pill
-  Pill -- "分心超时 / 点卡住了" --> Pullback
-  Pullback -- "回去继续 / 拆完继续" --> Pill
-  Tray -. "关闭主窗只藏进托盘，不中断计时" .-> Main
+  Tray -. "随时唤回 / 退出" .-> Now
+  Now --> |"按下开始这一步"| Pill
 ```
 
 ### 三种窗口的分工原则

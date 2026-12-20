@@ -8,24 +8,22 @@
 
 ```mermaid
 flowchart TD
-  Start["用户在首页或规划箱新建「眼前的事」"]
-  Judge{"AI 先判断: 这件事信息够不够清楚?"}
-  Direct["信息够清楚 (如报销、寄快递) -> 零追问，直接出行动步骤卡"]
-  Coach["关键前提模糊 或 时间预算较大 -> 温和追问 1-2 轮 (配选项/交互积木)"]
-  Escape["用户随时可点「直接帮我拆」跳过追问"]
-  Card["可编辑确认卡 (2-6 步，顶部显示已了解的事实)"]
-  Refine["不满意? 直接手改文字/分钟数，或点快捷胶囊让 AI 调整 (可一键撤回上一版)"]
-  Exit{"用户点确认后的 3 个出口"}
-  GoNow["立刻开始 -> 切入专注计时 + 悬浮微条"]
-  Today["加入今日焦点 / 此刻 -> 留待今天稍后做"]
-  Later["放进规划箱 -> 自动归入「规划箱 · 眼前的事」"]
+  Start["新建「眼前的事」"]
+  Judge{"信息够清楚吗？"}
+  Direct["清晰杂事\n零追问直接出步骤"]
+  Coach["缺前提 / 大块时间\n轻问 1–2 轮（配积木）"]
+  Card["可编辑确认卡（2–6 步）\n支持手改 · 一句微调 · 撤回"]
+  Exit{"亲手点确认后的出口"}
+  GoNow["立刻开始\n进入专注与微条"]
+  Today["加入今日焦点 / 此刻"]
+  Later["放进规划箱\n眼前的事"]
 
   Start --> Judge
   Judge -- "清晰" --> Direct --> Card
-  Judge -- "有分水岭要对齐" --> Coach
-  Coach -- "回答或点选积木" --> Judge
-  Coach -- "不想答了" --> Escape --> Card
-  Card -- "继续打磨" --> Refine --> Card
+  Judge -- "需对齐" --> Coach
+  Coach -- "回答" --> Judge
+  Coach -- "直接帮我拆" --> Card
+  Card -- "继续打磨" --> Card
   Card --> Exit
   Exit --> GoNow
   Exit --> Today
