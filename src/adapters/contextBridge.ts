@@ -5,28 +5,33 @@ import { redactContext } from '../domain/memoryPrivacy'
 
 const KiB = 1024,
   MiB = KiB * KiB
-const warning = '资料较大或格式无法安全读取，请改为粘贴重点内容'
+const warning = '文件格式损坏或无法安全读取，请检查文件后重试'
+const encrypted = '这份文件已加密保护，无法直接读取，请解密或复制/截图重点内容'
+const binary = '暂不支持直接读取这类二进制文件，可复制文字或截图添加'
+const bomb = '压缩文件展开过大，已停止读取，请解压后添加文件夹'
 const pdfHint = '桌面版支持直接解析 PDF，浏览器预览态可截图或复制关键页粘贴'
 const xmlEntry =
   /^(word\/(document|header\d+|footer\d+)|ppt\/slides\/slide\d+|xl\/(sharedStrings|worksheets\/sheet\d+)|content)\.xml$/i
 const blocked =
   /^(?:\.git|\.svn|\.hg|node_modules|target|dist|build|\.venv|venv|\.ssh|\.aws|\.idea|\.next|__pycache__|\.npmrc|\.netrc|id_rsa|id_ed25519)$|^\.env|secret|credential|token|\.(?:pem|key|pfx|p12)$/i
-const archive = /\.(zip|rar|7z|tar|gz|docx|xlsx|pptx|odt)$/i
+const archive = /\.(zip|rar|7z|tar|gz|bz2|xz|docx|xlsx|pptx|odt)$/i
 function ensure(ok: unknown, msg = warning): asserts ok {
   if (!ok) throw new Error(msg)
 }
 function safe(path: string) {
   const parts = path.split('/')
   return (
-    parts.length <= 4 &&
+    path.length <= 512 && parts.length <= 12 &&
     parts.every(
-      (p) => p && p !== '.' && p !== '..' && !/[\\:\0]/.test(p) && !blocked.test(p) && redactContext(p) === p,
+      (p) => p && !/[ .]$/.test(p) && !/[\\:\0]/.test(p) && !blocked.test(p) && redactContext(p) === p,
     )
   )
 }
 function text(bytes: Uint8Array) {
-  ensure(!bytes.includes(0))
-  return new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: bytes.length === 64 * KiB })
+  ensure(!bytes.includes(0), binary)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: bytes.length === 64 * KiB })
+  } catch { throw new Error(binary) }
 }
 function boundedImage(w: number, h: number) {
   ensure(w > 0 && h > 0 && w * h <= 25_000_000, '图片尺寸过大或无法识别')
@@ -65,7 +70,7 @@ export function imageSize(bytes: Uint8Array) {
   throw new Error(warning)
 }
 async function image(file: File) {
-  ensure(file.size <= 20 * MiB)
+  ensure(file.size <= 20 * MiB, '图片超过 20 MB，请缩小后再添加')
   imageSize(new Uint8Array(await file.slice(0, 64 * KiB).arrayBuffer()))
   const bitmap = await createImageBitmap(file)
   try {
@@ -100,45 +105,58 @@ function directory(bytes: Uint8Array, office: boolean) {
   const u = (i: number) => v.getUint16(i, true),
     n = (i: number) => v.getUint32(i, true)
   let end = bytes.length - 22
-  while (end >= 0 && end >= bytes.length - 65557 && n(end) !== 0x06054b50) end--
-  ensure(end >= 0 && n(end) === 0x06054b50 && u(end + 10) <= 500)
+  while (end >= 0 && end >= bytes.length - 65557) {
+    if (n(end) === 0x06054b50 && end + 22 + u(end + 20) === bytes.length) break
+    end--
+  }
+  ensure(end >= 0 && end >= bytes.length - 65557)
+  let count = u(end + 10), start = n(end + 16)
+  if (end >= 20 && n(end - 20) === 0x07064b50) {
+    const record = n(end - 12)
+    ensure(record + 56 <= end - 20 && n(record) === 0x06064b50)
+    count = n(record + 32)
+    start = n(record + 48)
+  }
+  ensure(start <= end && (!office || count <= 500))
   const entries = new Map<string, Entry>()
-  let truncated = u(end + 10) > 400
-  let i = n(end + 16)
-  for (let k = 0; k < u(end + 10); k++) {
-    ensure(n(i) === 0x02014b50)
-    const name = new TextDecoder().decode(bytes.subarray(i + 46, i + 46 + u(i + 28)))
-    if (name.split('/').length > 4) truncated = true
-    const local = n(i + 42),
-      packed = n(i + 20),
-      size = n(i + 24),
-      method = u(i + 10)
-    ensure(n(local) === 0x04034b50)
-    const offset = local + 30 + u(local + 26) + u(local + 28)
-    ensure(offset + packed <= end)
-    if (
-      !(u(i + 8) & 1) &&
-      safe(name) &&
-      (office ? xmlEntry.test(name) : !archive.test(name)) &&
-      (office || k < 400)
-    ) {
-      ensure(!entries.has(name))
+  let truncated = count > 50_000
+  const decoder = new TextDecoder()
+  let i = start
+  for (let k = 0; k < Math.min(count, 50_000); k++) {
+    ensure(i + 46 <= end && n(i) === 0x02014b50)
+    const next = i + 46 + u(i + 28) + u(i + 30) + u(i + 32)
+    ensure(next <= end)
+    ensure(!(u(i + 8) & 1), encrypted)
+    const name = decoder.decode(bytes.subarray(i + 46, i + 46 + u(i + 28)))
+    if (name.length > 512 || name.replace(/\/$/, '').split('/').length > 12) truncated = true
+    else if (safe(name) && (office ? xmlEntry.test(name) : !archive.test(name)) && (n(i + 38) >>> 28) !== 10) {
+      if (entries.size === 5000) {
+        truncated = true
+        break
+      }
+      const local = n(i + 42), packed = n(i + 20), size = n(i + 24), method = u(i + 10)
+      ensure(local + 30 <= start && n(local) === 0x04034b50)
+      ensure(!(u(local + 6) & 1), encrypted)
+      const offset = local + 30 + u(local + 26) + u(local + 28)
+      ensure(offset + packed <= start && !entries.has(name))
       entries.set(name, { offset, packed, size, method })
     }
-    i += 46 + u(i + 28) + u(i + 30) + u(i + 32)
+    i = next
   }
   return { entries, truncated }
 }
 function unpack(bytes: Uint8Array, e: Entry, limit: number, charge: (n: number) => void, partial = false) {
   const { offset, packed, size, method } = e
-  ensure((method === 0 || method === 8) && size <= packed * 30 && (partial || size <= limit))
+  const cap = packed * (partial ? 100 : 30)
+  ensure(method === 0 || method === 8)
+  ensure(size <= cap && (partial || size <= limit), bomb)
   const out = new Uint8Array(Math.min(size, limit))
   let used = 0
   function consume(chunk: Uint8Array) {
     const take = partial ? Math.min(chunk.length, limit - used) : chunk.length
     // Account for the full callback, including bytes beyond the requested prefix.
     charge(chunk.length)
-    ensure(used + chunk.length <= size && used + chunk.length <= packed * 30 && used + take <= out.length)
+    ensure(used + chunk.length <= size && used + chunk.length <= cap && used + take <= out.length, bomb)
     out.set(chunk.subarray(0, take), used)
     used += take
   }
@@ -147,9 +165,13 @@ function unpack(bytes: Uint8Array, e: Entry, limit: number, charge: (n: number) 
     consume(bytes.subarray(offset, offset + out.length))
   } else {
     const stream = new Inflate(consume)
-    for (let i = 0; i < packed; i += 1024) {
-      stream.push(bytes.subarray(offset + i, offset + Math.min(i + 1024, packed)), i + 1024 >= packed)
-      if (partial && used === limit) break
+    for (let i = 0; i < packed; i += 64) {
+      try {
+        stream.push(bytes.subarray(offset + i, offset + Math.min(i + 64, packed)), i + 64 >= packed)
+      } catch (err) {
+        throw new Error(err instanceof Error && err.message === bomb ? bomb : warning)
+      }
+      if (partial && size > limit && used === limit) break
     }
   }
   ensure(used === out.length)
@@ -179,8 +201,8 @@ function officeText(bytes: Uint8Array) {
 interface Source {
   meta: ContextSourceMeta
   body?: string
-  files?: Map<string, File>
-  zip?: { bytes: Uint8Array; entries: Map<string, Entry>; used: number; cache: Map<string, string> }
+  folder?: Folder
+  zip?: { file: File; entries: Map<string, Entry>; truncated: boolean; used: number; cache: Map<string, string> }
 }
 const sources = new Map<string, Source>()
 function get(id: string) {
@@ -228,73 +250,108 @@ async function registerFile(file: File) {
       meta: { ...m, kind: 'image', mime: 'image/jpeg', summary: '图片', image_data_url: await image(file) },
     })
   }
-  if (/\.pdf$/i.test(file.name)) return register({ meta: { ...m, parse_warning: pdfHint, summary: pdfHint } })
+  if (/\.(rar|7z|tar|gz|bz2|xz)$/i.test(file.name))
+    throw new Error('暂仅支持 .zip 压缩包，其他压缩格式请先解压后直接「添加文件夹」')
+  if (/\.pdf$/i.test(file.name)) {
+    ensure(file.size <= 10 * MiB, 'PDF 超过 10 MB，请拆分后再添加')
+    const pdf = new TextDecoder('latin1').decode(await file.arrayBuffer())
+    ensure(!/\/Encrypt\b/.test(pdf), encrypted)
+    return register({ meta: { ...m, parse_warning: pdfHint, summary: pdfHint } })
+  }
   if (/\.(docx|xlsx|pptx|odt|zip)$/i.test(file.name)) {
     const zip = /\.zip$/i.test(file.name)
-    ensure(file.size <= (zip ? 15 : 10) * MiB)
+    ensure(file.size <= (zip ? 50 : 10) * MiB,
+      zip ? 'ZIP 超过 50 MB，请解压后直接「添加文件夹」' : 'Office 文件超过 10 MB，请拆分后再添加')
     const bytes = new Uint8Array(await file.arrayBuffer())
     if (!zip) return register({ meta: m }, officeText(bytes))
     const { entries, truncated } = directory(bytes, false)
     return register({
       meta: { ...m, kind: 'archive', truncated, summary: entries.size + ' 项资料', entry_count: entries.size },
-      zip: { bytes, entries, used: 0, cache: new Map() },
+      zip: { file, entries, truncated, used: 0, cache: new Map() },
     })
   }
   m.truncated = file.size > 64 * KiB
   return register({ meta: m }, text(new Uint8Array(await file.slice(0, 64 * KiB).arrayBuffer())), 64 * KiB)
 }
-function registerFolder(files: File[]) {
-  const root = files[0]?.webkitRelativePath.split('/')[0]
-  ensure(root && safe(root))
-  const map = new Map<string, File>()
-  let truncated = files.length > 400
-  for (const f of files.slice(0, 400)) {
-    const path = f.webkitRelativePath.slice(root.length + 1)
-    if (path.split('/').length > 4) truncated = true
-    if (f.webkitRelativePath.startsWith(root + '/') && safe(path) && !archive.test(path)) map.set(path, f)
-  }
-  return folderSource(root, map, truncated)
-}
-function folderSource(root: string, files: Map<string, File>, truncated: boolean) {
-  return register({
-    meta: { ...meta(root, 'folder'), entry_count: files.size, summary: files.size + ' 项资料', truncated },
-    files,
-  })
-}
-async function droppedFolder(root: FileSystemDirectoryEntry) {
-  ensure(safe(root.name))
-  const files = new Map<string, File>()
-  let visited = 0, depthLimited = false
-  async function walk(dir: FileSystemDirectoryEntry, prefix: string, depth: number) {
-    const reader = dir.createReader()
-    while (visited < 400) {
-      const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
-        reader.readEntries(resolve, reject),
-      )
-      if (!batch.length) break
-      for (const child of batch) {
-        if (visited++ >= 400) return
-        const path = prefix + child.name
-        if (!safe(path)) continue
-        if (child.isDirectory && depth >= 4) depthLimited = true
-        if (child.isDirectory && depth < 4)
-          await walk(child as FileSystemDirectoryEntry, path + '/', depth + 1)
-        if (child.isFile && !archive.test(path)) {
-          const file = await new Promise<File>((resolve, reject) =>
-            (child as FileSystemFileEntry).file(resolve, reject),
-          )
-          files.set(path, file)
+type Folder = { root: FileSystemDirectoryEntry } | { prefix: string; files: File[] }
+
+async function folderPage(folder: Folder, sub: string, depth: number) {
+  ensure(!sub || safe(sub))
+  const prefix = sub ? sub + '/' : ''
+  const entries = new Map<string, File>()
+  let visited = 0, truncated = false
+  if ('files' in folder) {
+    // webkitdirectory supplies a flat snapshot, not a directory handle.
+    const start = folder.prefix + prefix
+    for (const file of folder.files) {
+      if (!file.webkitRelativePath.startsWith(start)) continue
+      if (++visited > 400) {
+        truncated = true
+        break
+      }
+      const path = file.webkitRelativePath.slice(folder.prefix.length)
+      if (path.slice(prefix.length).split('/').length > depth || path.split('/').length > 12)
+        truncated = true
+      else if (safe(path) && !archive.test(path)) entries.set(path, file)
+    }
+  } else {
+    async function walk(dir: FileSystemDirectoryEntry, base: string, remaining: number) {
+      const reader = dir.createReader()
+      while (visited <= 400) {
+        const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+          reader.readEntries(resolve, () => reject(new Error(warning))),
+        )
+        if (!batch.length) break
+        for (const child of batch) {
+          if (++visited > 400) {
+            truncated = true
+            return
+          }
+          const path = base + child.name
+          if (remaining < 1 || path.split('/').length > 12) {
+            truncated = true
+            continue
+          }
+          if (!safe(path)) continue
+          if (child.isDirectory) {
+            if (remaining <= 1 || path.split('/').length === 12) truncated = true
+            else await walk(child as FileSystemDirectoryEntry, path + '/', remaining - 1)
+          } else if (child.isFile && !archive.test(path)) {
+            entries.set(path, await entryFile(child as FileSystemFileEntry))
+          }
         }
       }
     }
+    const dir = sub ? await new Promise<FileSystemDirectoryEntry>((resolve, reject) =>
+      folder.root.getDirectory(sub, {}, (e) => resolve(e as FileSystemDirectoryEntry), () => reject(new Error(warning))),
+    ) : folder.root
+    await walk(dir, prefix, depth)
   }
-  await walk(root, '', 1)
-  return folderSource(root.name, files, depthLimited || visited >= 400)
+  return { entries, truncated }
 }
-function paths(s: Source) {
-  return [...(s.files?.keys() ?? s.zip?.entries.keys() ?? [])]
+function entryFile(entry: FileSystemFileEntry) {
+  return new Promise<File>((resolve, reject) => entry.file(resolve, () => reject(new Error(warning))))
 }
-async function body(s: Source, path?: string) {
+async function folderFile(folder: Folder, path: string) {
+  ensure(safe(path) && !archive.test(path))
+  if ('files' in folder) {
+    const file = folder.files.find((f) => f.webkitRelativePath === folder.prefix + path)
+    ensure(file)
+    return file
+  }
+  return entryFile(await new Promise<FileSystemFileEntry>((resolve, reject) =>
+    folder.root.getFile(path, {}, (e) => resolve(e as FileSystemFileEntry), () => reject(new Error(warning))),
+  ))
+}
+async function registerFolder(root: string, folder: Folder) {
+  ensure(root && safe(root))
+  const { entries, truncated } = await folderPage(folder, '', 4)
+  return register({
+    meta: { ...meta(root, 'folder'), entry_count: entries.size, summary: entries.size + ' 项资料', truncated },
+    folder,
+  })
+}
+async function body(s: Source, path?: string, file?: File) {
   if (!path) return s.body ?? ''
   ensure(safe(path))
   if (s.zip) {
@@ -302,14 +359,17 @@ async function body(s: Source, path?: string) {
     const entry = z.entries.get(path)
     ensure(entry)
     if (!z.cache.has(path)) {
-      ensure(z.used < 256 * KiB)
+      ensure(z.used < MiB, bomb)
+      const packed = await z.file.slice(entry.offset, entry.offset + entry.packed).arrayBuffer()
+      if (z.cache.has(path)) return z.cache.get(path)!
+      ensure(z.used + Math.min(entry.size, 64 * KiB) <= MiB, bomb)
       const bytes = unpack(
-        z.bytes,
-        entry,
+        new Uint8Array(packed),
+        { ...entry, offset: 0 },
         64 * KiB,
         (n) => {
           z.used += n
-          ensure(z.used <= 256 * KiB)
+          ensure(z.used <= MiB, bomb)
         },
         true,
       )
@@ -317,7 +377,7 @@ async function body(s: Source, path?: string) {
     }
     return z.cache.get(path)!
   }
-  const file = s.files?.get(path)
+  file ??= s.folder && await folderFile(s.folder, path)
   ensure(file)
   return redactContext(text(new Uint8Array(await file.slice(0, 64 * KiB).arrayBuffer())))
 }
@@ -398,7 +458,7 @@ export class BrowserContextBridge implements ContextBridge {
     const added: ContextSourceMeta[] = []
     try {
       for (const { entry, file } of items) {
-        if (entry?.isDirectory) added.push(await droppedFolder(entry as FileSystemDirectoryEntry))
+        if (entry?.isDirectory) added.push(await registerFolder(entry.name, { root: entry as FileSystemDirectoryEntry }))
         else if (file) added.push(await registerFile(file))
       }
       ensure(added.filter((m) => m.kind === 'image').length <= 4, '一次最多添加 4 张图片')
@@ -409,7 +469,10 @@ export class BrowserContextBridge implements ContextBridge {
     }
   }
   async registerFiles(files: File[]) {
-    if (files[0]?.webkitRelativePath) return [registerFolder(files)]
+    if (files[0]?.webkitRelativePath) {
+      const root = files[0].webkitRelativePath.split('/')[0]
+      return [await registerFolder(root, { prefix: root + '/', files })]
+    }
     const added: ContextSourceMeta[] = []
     try {
       for (const file of files.slice(0, 8)) added.push(await registerFile(file))
@@ -435,16 +498,24 @@ export class BrowserContextBridge implements ContextBridge {
   }
   async listEntries(id: string, subpath = '', maxDepth = 4) {
     const s = get(id)
-    const matching = paths(s).filter((p) => !subpath || p.startsWith(subpath + '/'))
-    const entries = matching.filter((p) => p.split('/').length <= Math.min(maxDepth, 4)).slice(0, 120)
-    return { entries, truncated: !!s.meta.truncated || entries.length < matching.length }
+    ensure(!subpath || safe(subpath))
+    const depth = Math.min(maxDepth, 4)
+    if (s.folder) {
+      const page = await folderPage(s.folder, subpath, depth)
+      return { entries: [...page.entries.keys()].slice(0, 120), truncated: page.truncated || page.entries.size > 120 }
+    }
+    const prefix = subpath ? subpath + '/' : ''
+    const matching = [...(s.zip?.entries.keys() ?? [])].filter((p) => p.startsWith(prefix))
+    const entries = matching.filter((p) => p.slice(prefix.length).split('/').length <= depth).slice(0, 120)
+    return { entries, truncated: !!s.zip?.truncated || entries.length < matching.length }
   }
   async readExcerpt(id: string, subpath?: string, startOffset = 0, maxChars = 3500) {
     const s = get(id)
-    const content = await body(s, subpath)
+    const file = subpath && s.folder ? await folderFile(s.folder, subpath) : undefined
+    const content = await body(s, subpath, file)
     const start = Math.max(0, startOffset),
       end = start + Math.max(0, Math.min(3500, maxChars))
-    const size = subpath ? (s.files?.get(subpath)?.size ?? s.zip?.entries.get(subpath)?.size) : undefined
+    const size = subpath ? (file?.size ?? s.zip?.entries.get(subpath)?.size) : undefined
     return {
       text: excerpt(content, start, end),
       subpath,
@@ -457,12 +528,14 @@ export class BrowserContextBridge implements ContextBridge {
     const s = get(id),
       hits: ContextExcerpt[] = []
     let used = 0
-    for (const path of s.body !== undefined ? [undefined] : paths(s).slice(0, 300)) {
+    const files = s.folder ? (await folderPage(s.folder, '', 12)).entries : undefined
+    const paths = [...(files?.keys() ?? s.zip?.entries.keys() ?? [])]
+    for (const path of s.body !== undefined ? [undefined] : paths.slice(0, 300)) {
       if (!query.trim() || hits.length >= Math.min(20, maxHits)) break
-      if (path) used += Math.min(s.files?.get(path)?.size ?? s.zip?.entries.get(path)?.size ?? 0, 64 * KiB)
+      if (path) used += Math.min(files?.get(path)?.size ?? s.zip?.entries.get(path)?.size ?? 0, 64 * KiB)
       if (used > MiB) break
       try {
-        const clean = await body(s, path)
+        const clean = await body(s, path, path ? files?.get(path) : undefined)
         const index = clean.indexOf(query)
         if (index >= 0)
           hits.push({
@@ -506,7 +579,7 @@ export class TauriContextBridge implements ContextBridge {
     return invoke<ContextSourceMeta>('register_context_paste', { text, name })
   }
   async registerImage(file: File) {
-    ensure(file.size <= 20 * MiB)
+    ensure(file.size <= 20 * MiB, '图片超过 20 MB，请缩小后再添加')
     return invoke<ContextSourceMeta>('register_context_image_bytes', {
       name: file.name,
       bytes: Array.from(new Uint8Array(await file.arrayBuffer())),

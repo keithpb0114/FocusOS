@@ -120,6 +120,67 @@ it('ZIP 流式解压、目录过滤、超膨胀和代码大小边界', async () 
   expect(await context.searchText(code.id, 'tail')).toEqual([])
   expect(pdf.parse_warning).toContain('桌面版')
 })
+it('600+ 项 ZIP 忽略依赖目录，按相对深度钻取并读取中高压缩比代码', async () => {
+  const path = 'repo/src/components/ui/forms/widgets/Button.tsx'
+  const snippet = 'function sum(a,b){ return a+b; }\n'.repeat(100)
+  const [m] = await context.registerFiles([zip({
+    ...Object.fromEntries(Array.from({ length: 610 }, (_, i) => ['src/' + i + '.ts', 'ok'])),
+    'node_modules/a.js': 'ignore',
+    [path]: snippet,
+  })])
+  expect(m.entry_count).toBe(611)
+  const root = await context.listEntries(m.id)
+  expect(root.entries).toHaveLength(120)
+  expect(root.truncated).toBe(true)
+  expect(await context.listEntries(m.id, 'repo/src', 4)).toEqual({ entries: [], truncated: true })
+  expect(await context.listEntries(m.id, 'repo/src/components', 4)).toEqual({ entries: [path], truncated: false })
+  expect((await context.readExcerpt(m.id, path)).text).toBe(snippet)
+  await expect(context.readExcerpt(m.id, 'node_modules/a.js')).rejects.toThrow()
+})
+
+it('文件夹概览之外可按子目录懒浏览，搜索可到 12 层，越界路径不可读', async () => {
+  const deep = 'a/b/c/d/e/f/g/code.ts'
+  const files = [deep, 'a/node_modules/skip.ts', ...Array.from({ length: 405 }, (_, i) => 'src/' + i + '.ts'), 'last/deep.ts']
+    .map((path) => {
+      const f = new File([path], path.split('/').pop()!)
+      Object.defineProperty(f, 'webkitRelativePath', { value: 'root/' + path })
+      return f
+    })
+  const [m] = await context.registerFiles(files)
+  expect(m.truncated).toBe(true)
+  expect(await context.listEntries(m.id, 'a/b/c/d')).toEqual({ entries: [deep], truncated: false })
+  expect((await context.listEntries(m.id, 'last')).entries).toEqual(['last/deep.ts'])
+  expect((await context.readExcerpt(m.id, deep)).text).toBe(deep)
+  expect(await context.searchText(m.id, 'code.ts')).toHaveLength(1)
+  for (const path of ['../x', '/absolute', 'a/node_modules', 'a/b/c/d/e/f/g/h/i/j/k/l/m']) {
+    await expect(context.listEntries(m.id, path)).rejects.toThrow()
+    await expect(context.readExcerpt(m.id, path)).rejects.toThrow()
+  }
+})
+
+it('格式、体积、二进制与加密提示区分原因', async () => {
+  for (const ext of ['rar', '7z', 'tar', 'gz', 'bz2', 'xz'])
+    await expect(context.registerFiles([new File([], 'bad.' + ext)])).rejects.toThrow('暂仅支持 .zip 压缩包')
+  for (const [name, limit] of [['a.zip', 50], ['a.pdf', 10], ['a.png', 20], ['a.docx', 10]] as const) {
+    const file = new File([], name)
+    Object.defineProperty(file, 'size', { value: limit * 1024 * 1024 + 1 })
+    await expect(context.registerFiles([file])).rejects.toThrow(limit + ' MB')
+  }
+  for (const byte of [0, 255])
+    await expect(context.registerFiles([new File([Uint8Array.of(byte)], 'a.bin')])).rejects.toThrow('二进制文件')
+  const bytes = zipSync({ 'a.txt': strToU8('test') })
+  bytes[6] |= 1
+  for (const file of [new File([Uint8Array.from(bytes)], 'a.zip'), new File(['%PDF-1.7\ntrailer << /Encrypt 9 0 R >>'], 'a.pdf')])
+    await expect(context.registerFiles([file])).rejects.toThrow('这份文件已加密保护')
+})
+
+it('ZIP 会话预算为 1 MiB，已读缓存不重复计费', async () => {
+  const files = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [i + '.txt', new Uint8Array(65536).fill(65)]))
+  const [m] = await context.registerFiles([new File([Uint8Array.from(zipSync(files, { level: 0 }))], 'budget.zip')])
+  for (let i = 0; i < 16; i++) await context.readExcerpt(m.id, i + '.txt')
+  expect((await context.readExcerpt(m.id, '0.txt')).text).toHaveLength(3500)
+  await expect(context.readExcerpt(m.id, '16.txt')).rejects.toThrow('展开过大')
+})
 it('121 项目录和深度限制均显式返回截断标志', async () => {
   const [folder] = await context.registerFiles([
     zip(Object.fromEntries(Array.from({ length: 121 }, (_, i) => ['src/' + i + '.ts', 'ok']))),

@@ -76,7 +76,7 @@ mod tests {
         for i in 0..121 {
             fs::write(dir.0.join(format!("{i}.txt")), "ok").unwrap();
         }
-        let page = folder(&dir.0).unwrap().page("", 4);
+        let page = folder(&dir.0, "", 4).unwrap().page("", 4);
         assert_eq!(page["entries"].as_array().unwrap().len(), 120);
         assert_eq!(page["truncated"], true);
         let paths = Listing {
@@ -98,7 +98,7 @@ mod tests {
         fs::write(dir.0.join("a/b/c/d/too_deep"), "no").unwrap();
         fs::create_dir_all(dir.0.join("node_modules")).unwrap();
         fs::write(dir.0.join("node_modules/x"), "no").unwrap();
-        let listing = folder(&dir.0).unwrap();
+        let listing = folder(&dir.0, "", 4).unwrap();
         assert!(listing.truncated);
         assert_eq!(listing.entries, vec!["main.rs"]);
         let zip = dir.zip(
@@ -114,10 +114,11 @@ mod tests {
         let entries = zip_names(&zip).unwrap().entries;
         assert_eq!(entries.len(), 2);
         let mut used = 0;
-        let (body, _) = zip_text(&zip, "src/a.ts", &mut used).unwrap();
+        let (mut z, _) = archive(&zip, false).unwrap();
+        let (body, _) = zip_text(&mut z, "src/a.ts", &mut used).unwrap();
         assert!(!body.contains("hidden"));
-        assert!(zip_text(&zip, "../outside", &mut used).is_err());
-        assert!(zip_text(&zip, "bomb.txt", &mut used).is_err());
+        assert!(zip_text(&mut z, "../outside", &mut used).is_err());
+        assert!(zip_text(&mut z, "bomb.txt", &mut used).is_err());
         let doc = dir.zip(
             "报告.docx",
             &[("word/document.xml", "<w:p><w:t>计划 &amp; 时间</w:t></w:p>")],
@@ -135,6 +136,118 @@ mod tests {
         assert!(output.len() <= 1536 * 1024);
         assert_eq!(image::load_from_memory(&output).unwrap().width(), 1536);
         assert!(jpeg(b"bad").is_err());
+    }
+    #[test]
+    fn large_repo_and_lazy_folder() {
+        let dir = Dir::new();
+        let deep = "repo/src/components/ui/forms/widgets/Button.tsx";
+        let names: Vec<_> = (0..610).map(|i| format!("src/{i}.ts")).collect();
+        let mut items: Vec<_> = names.iter().map(|n| (n.as_str(), "ok")).collect();
+        let snippet = "function sum(a,b){ return a+b; }\n".repeat(110);
+        items.extend([("node_modules/x.js", "ignored"), (deep, snippet.as_str())]);
+        let path = dir.zip("repo.zip", &items);
+        let source = Source::parse(&path).unwrap();
+        assert_eq!(source.meta["entry_count"], 611);
+        let root = source.entries("", 4).unwrap().page("", 4);
+        assert_eq!(root["entries"].as_array().unwrap().len(), 120);
+        assert_eq!(root["truncated"], true);
+        let sub = "repo/src/components";
+        let page = source.entries(sub, 4).unwrap().page(sub, 4);
+        assert_eq!(page, json!({"entries":[deep],"truncated":false}));
+        let (mut z, _) = archive(&path, false).unwrap();
+        let ratio = snippet.len() as u64 / z.by_name(deep).unwrap().compressed_size();
+        assert!((31..=100).contains(&ratio));
+        assert_eq!(
+            zip_text(&mut z, deep, &mut 0).unwrap().0,
+            snippet.trim_end()
+        );
+        assert!(zip_text(&mut z, deep, &mut (M - 1)).is_err());
+        let root = dir.0.canonicalize().unwrap();
+        fs::create_dir_all(root.join(deep).parent().unwrap()).unwrap();
+        fs::write(root.join(deep), "deep text").unwrap();
+        assert!(folder(&root, "", 4).unwrap().truncated);
+        assert_eq!(folder(&root, sub, 4).unwrap().entries, vec![deep]);
+        assert_eq!(folder(&root, "", 12).unwrap().entries, vec![deep]);
+        assert_eq!(code(&child(&root, deep).unwrap()).unwrap().0, "deep text");
+        for bad in [
+            "../outside",
+            "repo/../src",
+            "node_modules",
+            "/absolute",
+            "a/b/c/d/e/f/g/h/i/j/k/l/m",
+        ] {
+            assert!(folder(&root, bad, 4).is_err());
+        }
+        let link = root.join("alias");
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(root.join("repo"), &link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(root.join("repo"), &link);
+        if result.is_ok() {
+            assert!(folder(&root, "alias", 4).is_err());
+        }
+    }
+    #[test]
+    fn specific_errors_and_modern_pdf() {
+        let dir = Dir::new();
+        for (name, size, message) in [
+            ("file.rar", 0, "暂仅支持 .zip"),
+            ("file.7z", 0, "暂仅支持 .zip"),
+            ("file.zip", 50 * M + 1, "ZIP 超过 50 MB"),
+            ("file.pdf", 10 * M + 1, "PDF 超过 10 MB"),
+            ("file.docx", 10 * M + 1, "Office 文件超过 10 MB"),
+            ("file.png", 20 * M + 1, "图片超过 20 MB"),
+            ("file.bin", 1, BINARY),
+        ] {
+            let path = dir.0.join(name);
+            File::create(&path).unwrap().set_len(size).unwrap();
+            assert!(Source::parse(&path).err().unwrap().contains(message));
+        }
+        let locked = dir.zip("locked.zip", &[("code.ts", "ok")]);
+        let mut bytes = fs::read(&locked).unwrap();
+        bytes[6] |= 1;
+        fs::write(&locked, bytes).unwrap();
+        assert_eq!(Source::parse(&locked).err().unwrap(), ENCRYPTED);
+        let bad = dir.0.join("not-utf8.txt");
+        fs::write(&bad, [255]).unwrap();
+        assert_eq!(Source::parse(&bad).err().unwrap(), BINARY);
+        let path = dir.0.join("modern.pdf");
+        make_pdf(&path, "BT (modern) Tj ET");
+        let mut doc = lopdf::Document::load(&path).unwrap();
+        doc.version = "1.7".into();
+        doc.save_modern(&mut File::create(&path).unwrap()).unwrap();
+        assert!(pdf(&path).unwrap().0.contains("modern"));
+        use lopdf::{dictionary, Stream};
+        make_pdf(&path, "BT /F1 12 Tf <000100020003> Tj ET");
+        let mut doc = lopdf::Document::load(&path).unwrap();
+        let cmap=doc.add_object(Stream::new(dictionary!{},b"1 beginbfchar\n<0001> <4E2D>\nendbfchar\n1 beginbfrange\n<0002> <0003> <0041>\nendbfrange".to_vec()));
+        let font =
+            doc.add_object(dictionary! {"Type"=>"Font","Encoding"=>"Identity-H","ToUnicode"=>cmap});
+        let page = doc.page_iter().next().unwrap();
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Resources", dictionary! {"Font"=>dictionary!{"F1"=>font}});
+        doc.save_modern(&mut File::create(&path).unwrap()).unwrap();
+        assert!(pdf(&path).unwrap().0.contains("中AB"));
+        make_pdf(&path, "BT (revision) Tj ET");
+        let mut bytes = fs::read(&path).unwrap();
+        let prev = String::from_utf8_lossy(&bytes)
+            .rsplit("startxref")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned();
+        let off = bytes.len();
+        let update=format!("xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 5 /Prev {prev} >>\nstartxref\n{off}\n%%EOF\n");
+        bytes.extend_from_slice(update.as_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert!(pdf(&path).unwrap().0.contains("revision"));
+        bytes.truncate(off);
+        bytes.extend_from_slice(update.replace("/Size", "/Encrypt 9 0 R /Size").as_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(Source::parse(&path).err().unwrap(), ENCRYPTED);
     }
     fn make_pdf(path: &Path, body: &str) {
         use lopdf::{dictionary, Document, Stream};
@@ -159,6 +272,7 @@ mod tests {
         make_pdf(&path, "BT (hello) Tj ET");
         let s = Source::parse(&path).unwrap();
         assert!(s.body.contains("hello"));
+        assert!(pdf_objects::syntax(&[b'['; 100], false).is_err());
         make_pdf(&path, "q Q");
         assert!(Source::parse(&path).unwrap().meta["parse_warning"].is_string());
         make_pdf(&path, &format!("BT ({}) Tj ET", "a".repeat(512 * 1024)));
@@ -169,7 +283,12 @@ mod tests {
 type Out<T> = Result<T, String>;
 const K: u64 = 1024;
 const M: u64 = 1024 * K;
-const WARNING: &str = "资料较大或格式无法安全读取，请改为粘贴重点内容";
+const WARNING: &str = "文件格式损坏或无法安全读取，请检查文件后重试";
+const BINARY: &str = "暂不支持直接读取这类二进制文件，可复制文字或截图添加";
+const ENCRYPTED: &str = "这份文件已加密保护，无法直接读取，请解密或复制/截图重点内容";
+const BOMB: &str = "压缩文件展开过大，已停止读取，请解压后添加文件夹";
+const PDF_LIMIT: &str = "PDF 超过 10 MB，请拆分后再添加";
+const IMAGE_LIMIT: &str = "图片超过 20 MB，请缩小后再添加";
 const MISSING: &str = "资料已失效，请重新关联";
 fn safe<T, E>(r: Result<T, E>) -> Out<T> {
     r.map_err(|_| WARNING.into())
@@ -229,12 +348,16 @@ fn ext(path: &Path) -> String {
         .unwrap_or("")
         .to_lowercase()
 }
-fn virtual_file(path: &str) -> bool {
-    path.split('/').count() <= 4
+fn valid_path(path: &str) -> bool {
+    path.encode_utf16().count() <= 512
+        && path.split('/').count() <= 12
         && path.split('/').all(allowed)
+}
+fn virtual_file(path: &str) -> bool {
+    valid_path(path)
         && !matches!(
             ext(Path::new(path)).as_str(),
-            "zip" | "rar" | "7z" | "tar" | "gz" | "docx" | "xlsx" | "pptx" | "odt"
+            "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "docx" | "xlsx" | "pptx" | "odt"
         )
 }
 fn regular(path: &Path) -> bool {
@@ -264,7 +387,14 @@ impl Listing {
             if !subpath.is_empty() && !path.starts_with(&prefix) {
                 continue;
             }
-            if entries.len() >= 120 || path.split('/').count() > max_depth.min(4) {
+            if entries.len() >= 120
+                || path
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&path)
+                    .split('/')
+                    .count()
+                    > max_depth.min(4)
+            {
                 truncated = true;
             } else {
                 entries.push(path);
@@ -273,8 +403,20 @@ impl Listing {
         json!({"entries": entries, "truncated": truncated})
     }
 }
-fn folder(root: &Path) -> Out<Listing> {
-    fn walk(root: &Path, dir: &Path, depth: u8, left: &mut usize, out: &mut Listing) -> Out<()> {
+fn child(root: &Path, sub: &str) -> Out<PathBuf> {
+    check(regular(root) && safe(root.canonicalize())? == root)?;
+    let mut path = root.to_owned();
+    if !sub.is_empty() {
+        check(valid_path(sub))?;
+        for part in sub.split('/') {
+            path.push(part);
+            check(regular(&path) && safe(path.canonicalize())?.starts_with(root))?;
+        }
+    }
+    Ok(path)
+}
+fn folder(root: &Path, sub: &str, depth: usize) -> Out<Listing> {
+    fn walk(root: &Path, dir: &Path, depth: usize, left: &mut usize, out: &mut Listing) -> Out<()> {
         let listing = safe(fs::read_dir(dir))?;
         for item in listing {
             if *left == 0 {
@@ -292,8 +434,8 @@ fn folder(root: &Path) -> Out<Listing> {
                 continue;
             };
             if real.is_dir() {
-                if depth < 4 {
-                    let _ = walk(root, &real, depth + 1, left, out);
+                if depth > 1 {
+                    let _ = walk(root, &real, depth - 1, left, out);
                 } else {
                     out.truncated = true;
                 }
@@ -309,7 +451,18 @@ fn folder(root: &Path) -> Out<Listing> {
     check(regular(root))?;
     let root = safe(root.canonicalize())?;
     let mut out = Listing::default();
-    walk(&root, &root, 1, &mut 400, &mut out)?;
+    let dir = child(&root, sub)?;
+    let base = if sub.is_empty() {
+        0
+    } else {
+        sub.split('/').count()
+    };
+    let depth = depth.min(12 - base);
+    if depth == 0 {
+        out.truncated = safe(fs::read_dir(dir))?.next().is_some();
+    } else {
+        walk(&root, &dir, depth, &mut 400, &mut out)?;
+    }
     Ok(out)
 }
 fn bounded(reader: impl Read, n: u64) -> Out<Vec<u8>> {
@@ -321,71 +474,152 @@ fn bounded(reader: impl Read, n: u64) -> Out<Vec<u8>> {
 fn open(path: &Path, n: u64) -> Out<File> {
     check(regular(path))?;
     let file = File::open(path).map_err(|_| MISSING.to_string())?;
-    check(safe(file.metadata())?.len() <= n)?;
+    if safe(file.metadata())?.len() > n {
+        return Err(match ext(path).as_str() {
+            "zip" => "ZIP 超过 50 MB，请解压后直接「添加文件夹」",
+            "pdf" => PDF_LIMIT,
+            "docx" | "xlsx" | "pptx" | "odt" => "Office 文件超过 10 MB，请拆分后再添加",
+            _ => IMAGE_LIMIT,
+        }
+        .into());
+    }
     Ok(file)
 }
 fn utf8(bytes: &[u8]) -> Out<&str> {
-    check(!bytes.contains(&0))?;
+    if bytes.contains(&0) {
+        return Err(BINARY.into());
+    }
     match std::str::from_utf8(bytes) {
         Ok(s) => Ok(s),
         Err(e) if e.error_len().is_none() && bytes.len() == 65536 => {
             safe(std::str::from_utf8(&bytes[..e.valid_up_to()]))
         }
-        _ => Err(WARNING.into()),
+        _ => Err(BINARY.into()),
     }
 }
 fn code(path: &Path) -> Out<(String, bool)> {
+    code_budget(path, &mut (64 * K))
+}
+fn code_budget(path: &Path, left: &mut u64) -> Out<(String, bool)> {
     let file = open(path, u64::MAX)?;
-    let truncated = safe(file.metadata())?.len() > 64 * K;
+    let size = safe(file.metadata())?.len();
+    let truncated = size > 64 * K;
+    let n = size.min(64 * K);
+    check(n <= *left)?;
+    *left -= n;
     let mut bytes = vec![];
-    safe(file.take(64 * K).read_to_end(&mut bytes))?;
+    safe(file.take(n).read_to_end(&mut bytes))?;
     Ok((utf8(&bytes)?.to_owned(), truncated))
 }
-fn archive(path: &Path, office: bool) -> Out<ZipArchive<File>> {
-    let z = safe(ZipArchive::new(open(
-        path,
-        if office { 10 * M } else { 15 * M },
-    )?))?;
-    check(z.len() <= 500)?;
-    Ok(z)
+type Archive = ZipArchive<Cursor<Vec<u8>>>;
+
+// ZipArchive::new eagerly indexes the entire central directory. Compact only
+// approved records in place before handing it to zip; local offsets stay intact.
+fn archive(path: &Path, office: bool) -> Out<(Archive, bool)> {
+    let limit = if office { 10 * M } else { 50 * M };
+    let mut data = bounded(open(path, limit)?, limit)?;
+    fn u16_at(b: &[u8], i: usize) -> usize {
+        u16::from_le_bytes([b[i], b[i + 1]]) as usize
+    }
+    fn u32_at(b: &[u8], i: usize) -> usize {
+        u32::from_le_bytes(b[i..i + 4].try_into().unwrap()) as usize
+    }
+    let end = (data.len().saturating_sub(65557)..data.len().saturating_sub(21))
+        .rev()
+        .find(|&i| {
+            data[i..].starts_with(b"PK\x05\x06") && i + 22 + u16_at(&data, i + 20) == data.len()
+        })
+        .ok_or(WARNING)?;
+    let mut count = u16_at(&data, end + 10);
+    let mut start = u32_at(&data, end + 16);
+    // Small ZIP64 archives can still have > 65,535 entries.
+    if end >= 20 && data[end - 20..].starts_with(b"PK\x06\x07") {
+        let record = u32_at(&data, end - 12);
+        check(record + 56 <= end - 20 && data[record..].starts_with(b"PK\x06\x06"))?;
+        count = u32_at(&data, record + 32);
+        start = u32_at(&data, record + 48);
+    }
+    check(!office || count <= 500)?;
+    check(start <= end)?;
+    let (mut pos, mut dest, mut kept) = (start, start, 0u16);
+    let mut truncated = count > 50_000;
+    for _ in 0..count.min(50_000) {
+        check(pos + 46 <= end && data[pos..].starts_with(b"PK\x01\x02"))?;
+        let name_end = pos + 46 + u16_at(&data, pos + 28);
+        let next = name_end + u16_at(&data, pos + 30) + u16_at(&data, pos + 32);
+        check(next <= end)?;
+        if data[pos + 8] & 1 != 0 {
+            return Err(ENCRYPTED.into());
+        }
+        let name = String::from_utf8_lossy(&data[pos + 46..name_end]);
+        if name.trim_end_matches('/').split('/').count() > 12 || name.encode_utf16().count() > 512 {
+            truncated = true;
+        } else if (office || virtual_file(&name)) && data[pos + 41] >> 4 != 10 {
+            if kept == 5000 {
+                truncated = true;
+                break;
+            }
+            let local = u32_at(&data, pos + 42);
+            check(local + 30 <= start && data[local..].starts_with(b"PK\x03\x04"))?;
+            if data[local + 6] & 1 != 0 {
+                return Err(ENCRYPTED.into());
+            }
+            let body = local + 30 + u16_at(&data, local + 26) + u16_at(&data, local + 28);
+            check(body + u32_at(&data, pos + 20) <= start)?;
+            data.copy_within(pos..next, dest);
+            dest += next - pos;
+            kept += 1;
+        }
+        pos = next;
+    }
+    data.truncate(dest);
+    data.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    data.extend_from_slice(&kept.to_le_bytes());
+    data.extend_from_slice(&kept.to_le_bytes());
+    data.extend_from_slice(&((dest - start) as u32).to_le_bytes());
+    data.extend_from_slice(&(start as u32).to_le_bytes());
+    data.extend_from_slice(&[0, 0]);
+    let z = safe(ZipArchive::new(Cursor::new(data)))?;
+    check(z.len() == kept as usize)?;
+    Ok((z, truncated))
 }
 fn zip_names(path: &Path) -> Out<Listing> {
-    let z = archive(path, false)?;
-    let mut listing = Listing {
-        entries: vec![],
-        truncated: z.len() > 400,
-    };
-    for name in (0..z.len().min(400)).filter_map(|i| z.name_for_index(i)) {
-        if name.split('/').count() > 4 {
-            listing.truncated = true;
-        } else if virtual_file(name) {
-            listing.entries.push(name.to_owned());
-        }
-    }
-    Ok(listing)
+    let (z, truncated) = archive(path, false)?;
+    Ok(Listing {
+        entries: z
+            .file_names()
+            .filter(|p| virtual_file(p))
+            .map(str::to_owned)
+            .collect(),
+        truncated,
+    })
 }
-fn zip_text(path: &Path, name: &str, used: &mut u64) -> Out<(String, bool)> {
-    let mut z = archive(path, false)?;
-    check(virtual_file(name) && (0..z.len().min(400)).any(|i| z.name_for_index(i) == Some(name)))?;
+fn zip_text(z: &mut Archive, name: &str, used: &mut u64) -> Out<(String, bool)> {
+    check(virtual_file(name))?;
     let file = safe(z.by_name(name))?;
-    let cap = file.compressed_size().saturating_mul(30);
-    check(file.size() <= cap && *used < 256 * K)?;
+    let cap = file.compressed_size().saturating_mul(100);
+    let size = file.size();
+    let remaining = M.saturating_sub(*used);
+    if size > cap || remaining == 0 || size.min(64 * K) > remaining {
+        return Err(BOMB.into());
+    }
     let mut buf = vec![];
-    let remaining = 256 * K - *used;
     let read = file
         .take((64 * K + 1).min(remaining).min(cap.saturating_add(1)))
         .read_to_end(&mut buf);
     *used += buf.len() as u64;
     safe(read)?;
-    check(buf.len() as u64 <= cap)?;
-    let truncated = buf.len() > 65536 || buf.len() as u64 == remaining;
+    if buf.len() as u64 > cap {
+        return Err(BOMB.into());
+    }
+    check(buf.len() as u64 == size.min(64 * K + 1).min(remaining))?;
     buf.truncate(65536);
-    Ok((redact(utf8(&buf)?), truncated))
+    Ok((redact(utf8(&buf)?), size > 64 * K))
 }
 
 fn office(path: &Path) -> Out<String> {
     use quick_xml::events::Event;
-    let mut z = archive(path, true)?;
+    let (mut z, _) = archive(path, true)?;
     let mut left = 8 * M;
     let mut out = String::new();
     for i in 0..z.len() {
@@ -440,10 +674,14 @@ fn office(path: &Path) -> Out<String> {
 
 fn jpeg(bytes: &[u8]) -> Out<Vec<u8>> {
     use image::{codecs::jpeg::JpegEncoder, ImageReader};
-    check(bytes.len() <= 20 * M as usize)?;
+    if bytes.len() > 20 * M as usize {
+        return Err(IMAGE_LIMIT.into());
+    }
     let reader = safe(ImageReader::new(Cursor::new(bytes)).with_guessed_format())?;
     let (w, h) = safe(reader.into_dimensions())?;
-    check(w > 0 && h > 0 && u64::from(w) * u64::from(h) <= 25_000_000)?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 25_000_000 {
+        return Err("图片尺寸过大或无法识别".into());
+    }
     let mut img = safe(image::load_from_memory(bytes))?;
     for edge in [1536, 1024, 768, 384] {
         if img.width().max(img.height()) > edge {
@@ -458,104 +696,402 @@ fn jpeg(bytes: &[u8]) -> Out<Vec<u8>> {
     Err(WARNING.into())
 }
 
-fn pdf(path: &Path) -> Out<(String, bool)> {
-    use lopdf::{Document, Object, ObjectId, Reader};
-    fn filter(id: ObjectId, obj: &mut Object) -> Option<(ObjectId, Object)> {
-        if let Ok(stream) = obj.as_stream() {
+// Reader::read expands cross-reference and object streams without a caller
+// budget. Use only its single-object parser, isolated to one physical span.
+mod pdf_objects {
+    use super::*;
+    use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Reader, Stream};
+    use std::collections::BTreeMap;
+
+    // lopdf parses arrays and dictionaries recursively. Bound their nesting
+    // before decoding; stream payloads are checked separately after inflation.
+    pub(super) fn syntax(bytes: &[u8], indirect: bool) -> Out<()> {
+        let (mut depth, mut literal, mut i) = (0usize, 0usize, 0usize);
+        while i < bytes.len() {
+            let b = bytes[i];
+            i += 1;
+            if literal != 0 {
+                match b {
+                    b'\\' => i += 1,
+                    b'(' => literal += 1,
+                    b')' => literal -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+            match b {
+                b'(' => literal = 1,
+                b'%' => {
+                    while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+                        i += 1;
+                    }
+                }
+                b'[' => depth += 1,
+                b']' => depth = depth.saturating_sub(1),
+                b'<' if bytes.get(i) == Some(&b'<') => {
+                    i += 1;
+                    depth += 1;
+                }
+                b'>' if bytes.get(i) == Some(&b'>') => {
+                    i += 1;
+                    depth = depth.saturating_sub(1);
+                }
+                b's' if indirect && depth == 0 && bytes[i..].starts_with(b"tream") => break,
+                b'e' if indirect && depth == 0 && bytes[i..].starts_with(b"ndobj") => break,
+                _ => {}
+            }
+            check(depth <= 24)?;
+        }
+        Ok(())
+    }
+    fn object(data: &[u8], id: ObjectId) -> Out<Object> {
+        syntax(data, true)?;
+        let mut document = Document::new();
+        document.reference_table.insert(
+            id.0,
+            XrefEntry::Normal {
+                offset: 0,
+                generation: id.1,
+            },
+        );
+        let reader = Reader {
+            buffer: data,
+            document,
+            encryption_state: None,
+            raw_objects: Default::default(),
+        };
+        safe(reader.get_object(id, &mut Default::default()))
+    }
+    fn direct(data: &[u8]) -> Out<Object> {
+        let mut wrapped = b"1 0 obj ".to_vec();
+        wrapped.extend_from_slice(data);
+        object(&wrapped, (1, 0))
+    }
+    fn number(bytes: &[u8]) -> Out<usize> {
+        safe(safe(std::str::from_utf8(bytes))?.parse())
+    }
+    fn integer(o: &Object) -> Out<usize> {
+        safe(safe(o.as_i64())?.try_into())
+    }
+
+    pub(super) fn decode(s: &Stream, left: &mut u64) -> Out<Vec<u8>> {
+        let limit = (*left).min(512 * K);
+        let mut bytes = if s.dict.has(b"Filter") {
+            check(safe(s.filters())? == [b"FlateDecode".as_slice()])?;
+            bounded(flate2::read::ZlibDecoder::new(s.content.as_slice()), limit)?
+        } else {
+            check(s.content.len() as u64 <= limit)?;
+            s.content.clone()
+        };
+        *left -= bytes.len() as u64;
+        if let Ok(params) = s.dict.get(b"DecodeParms").and_then(Object::as_dict) {
+            if let Ok(p) = params.get(b"Predictor").and_then(Object::as_i64) {
+                if p != 1 {
+                    check((10..=15).contains(&p) && s.dict.has_type(b"XRef"))?;
+                    let width = integer(safe(params.get(b"Columns"))?)?;
+                    check((1..=24).contains(&width))?;
+                    bytes = safe(lopdf::filters::png::decode_frame(&bytes, 1, width))?;
+                }
+            }
+        }
+        Ok(bytes)
+    }
+
+    // Newest revision wins, including free entries. Never allocate from /Size.
+    #[derive(Default)]
+    struct Index {
+        rows: HashMap<usize, (usize, usize, usize)>,
+        scanned: usize,
+    }
+    impl Index {
+        fn add(&mut self, id: usize, row: (usize, usize, usize)) -> Out<()> {
+            self.scanned += 1;
+            check(self.scanned <= 30_002 && id <= u32::MAX as usize)?;
+            self.rows.entry(id).or_insert(row);
+            check(self.rows.len() <= 15_001)
+        }
+        fn classic(&mut self, data: &[u8]) -> Out<Dictionary> {
+            let end = data
+                .windows(7)
+                .position(|w| w == b"trailer")
+                .ok_or(WARNING)?;
+            let mut words = data[4..end]
+                .split(u8::is_ascii_whitespace)
+                .filter(|w| !w.is_empty());
+            while let Some(first) = words.next() {
+                let first = number(first)?;
+                let count = number(words.next().ok_or(WARNING)?)?;
+                check(count <= 15001 && first <= u32::MAX as usize)?;
+                for id in first..first + count {
+                    let pos = number(words.next().ok_or(WARNING)?)?;
+                    let generation = number(words.next().ok_or(WARNING)?)?;
+                    let kind = match words.next() {
+                        Some(b"n") => 1,
+                        Some(b"f") => 0,
+                        _ => return Err(WARNING.into()),
+                    };
+                    self.add(id, (kind, pos, generation))?;
+                }
+            }
+            let trailer = direct(&data[end + 7..])?;
+            Ok(safe(trailer.as_dict())?.clone())
+        }
+        fn stream(&mut self, data: &[u8], left: &mut u64) -> Out<Dictionary> {
+            let mut words = data
+                .split(u8::is_ascii_whitespace)
+                .filter(|w| !w.is_empty());
+            let id = (
+                safe(number(words.next().ok_or(WARNING)?)?.try_into())?,
+                safe(number(words.next().ok_or(WARNING)?)?.try_into())?,
+            );
+            let obj = object(data, id)?;
+            let stream = safe(obj.as_stream())?;
             let d = &stream.dict;
-            if d.has_type(b"ObjStm")
-                || d.has_type(b"EmbeddedFile")
-                || d.has_type(b"XRef")
-                || d.get(b"Subtype").and_then(Object::as_name).is_ok_and(|n| {
-                    matches!(n, b"Image" | b"Type1C" | b"CIDFontType0C" | b"OpenType")
-                })
-                || d.has(b"Length1")
-            {
-                return None;
+            check(d.has_type(b"XRef"))?;
+            if d.has(b"Encrypt") {
+                return Err(ENCRYPTED.into());
             }
+            let bytes = decode(stream, left)?;
+            let widths = safe(d.get(b"W").and_then(Object::as_array))?;
+            check(widths.len() == 3)?;
+            let widths = [
+                integer(&widths[0])?,
+                integer(&widths[1])?,
+                integer(&widths[2])?,
+            ];
+            check(widths.iter().all(|&n| n <= 8) && widths[1] > 0)?;
+            let ranges = if let Ok(index) = d.get(b"Index") {
+                let values = safe(index.as_array())?;
+                check(values.len() <= 30002 && values.len() % 2 == 0)?;
+                values.iter().map(integer).collect::<Out<Vec<_>>>()?
+            } else {
+                vec![0, integer(safe(d.get(b"Size"))?)?]
+            };
+            let mut pos = 0;
+            for pair in ranges.chunks_exact(2) {
+                check(pair[0] <= u32::MAX as usize && pair[1] <= 15001)?;
+                for id in pair[0]..pair[0] + pair[1] {
+                    let mut fields = [0; 3];
+                    for (field, width) in fields.iter_mut().zip(widths) {
+                        let part = bytes.get(pos..pos + width).ok_or(WARNING)?;
+                        *field = part.iter().fold(0usize, |n, &b| (n << 8) | b as usize);
+                        pos += width;
+                    }
+                    self.add(
+                        id,
+                        (
+                            if widths[0] == 0 { 1 } else { fields[0] },
+                            fields[1],
+                            fields[2],
+                        ),
+                    )?;
+                }
+            }
+            Ok(d.clone())
         }
-        // lopdf uses only the Option for ordinary objects, not the returned clone.
-        Some((id, Object::Null))
     }
-    let data = bounded(open(path, 10 * M)?, 10 * M)?;
-    // Xref streams and encrypted object streams are expanded before lopdf's callback.
-    // Only accept a single classic xref, with bounded, distinct object offsets.
-    check(data.starts_with(b"%PDF-"))?;
-    let start = data
-        .windows(9)
-        .rposition(|s| s == b"startxref")
-        .ok_or(WARNING)?;
-    let off: usize = safe(
-        safe(std::str::from_utf8(&data[start + 9..]))?
-            .split_whitespace()
-            .next()
+    fn unpack(
+        doc: &mut Document,
+        index: &Index,
+        container: usize,
+        s: &Stream,
+        left: &mut u64,
+        objects: &mut usize,
+    ) -> Out<()> {
+        let data = decode(s, left)?;
+        let first = integer(safe(s.dict.get(b"First"))?)?;
+        let count = integer(safe(s.dict.get(b"N"))?)?;
+        check(count <= 15000 - *objects)?;
+        *objects += count;
+        let mut words = data
+            .get(..first)
             .ok_or(WARNING)?
-            .parse(),
-    )?;
-    let xref = data.get(off..start).ok_or(WARNING)?;
-    check(
-        xref.starts_with(b"xref")
-            && !xref.contains(&b'#')
-            && ![b"/Prev".as_slice(), b"/Encrypt", b"/XRefStm"]
-                .iter()
-                .any(|k| xref.windows(k.len()).any(|v| v == *k)),
-    )?;
-    let mut offsets = std::collections::HashSet::new();
-    let mut rows = 0;
-    for line in String::from_utf8_lossy(xref).lines().skip(1) {
-        if line.trim().starts_with("trailer") {
-            break;
+            .split(u8::is_ascii_whitespace)
+            .filter(|w| !w.is_empty());
+        let mut spans = Vec::with_capacity(count + 1);
+        for _ in 0..count {
+            let id = number(words.next().ok_or(WARNING)?)?;
+            let offset = number(words.next().ok_or(WARNING)?)?;
+            check(offset < data.len() - first)?;
+            spans.push((id, first + offset));
         }
-        let mut parts = line.split_whitespace();
-        let Some(first) = parts.next() else { continue };
-        let second = parts.next().ok_or(WARNING)?;
-        match parts.next() {
-            Some("n") => {
-                let i: usize = safe(first.parse())?;
-                check(i < off && offsets.insert(i))?
+        spans.push((0, data.len()));
+        for (i, pair) in spans.windows(2).enumerate() {
+            let (id, start) = pair[0];
+            let body = data.get(start..pair[1].1).ok_or(WARNING)?;
+            if index.rows.get(&id) == Some(&(2, container, i)) {
+                doc.objects.insert((id as u32, 0), direct(body)?);
             }
-            Some("f") => {}
-            None => {
-                let n: usize = safe(second.parse())?;
-                check(n <= 15001)?;
-                rows += n;
-                check(rows <= 15001)?
+        }
+        Ok(())
+    }
+    // Browser/Office PDFs commonly store two-byte glyph IDs, not UTF-8.
+    // Keep ranges compact: a single bfrange must never allocate its span.
+    #[derive(Default)]
+    pub(super) struct Glyphs {
+        ranges: BTreeMap<u16, (u16, u16)>,
+    }
+    impl Glyphs {
+        pub(super) fn read(doc: &Document, page: ObjectId, name: &[u8]) -> Option<ObjectId> {
+            let mut node = doc.get_dictionary(page).ok()?;
+            for _ in 0..16 {
+                if let Ok(resources) = node.get_deref(b"Resources", doc) {
+                    let fonts = resources
+                        .as_dict()
+                        .ok()?
+                        .get_deref(b"Font", doc)
+                        .ok()?
+                        .as_dict()
+                        .ok()?;
+                    let font = fonts.get_deref(name, doc).ok()?.as_dict().ok()?;
+                    if !matches!(
+                        font.get(b"Encoding").and_then(Object::as_name),
+                        Ok(b"Identity-H" | b"Identity-V")
+                    ) {
+                        return None;
+                    }
+                    return font.get(b"ToUnicode").ok()?.as_reference().ok();
+                }
+                node = node.get_deref(b"Parent", doc).ok()?.as_dict().ok()?;
             }
-            _ => return Err(WARNING.into()),
+            None
+        }
+        pub(super) fn parse(bytes: &[u8]) -> Self {
+            let mut glyphs = Self::default();
+            let mut fields = 0;
+            for line in String::from_utf8_lossy(bytes).lines() {
+                if line.contains("beginbfchar") {
+                    fields = 2;
+                } else if line.contains("beginbfrange") {
+                    fields = 3;
+                } else if line.contains("endbf") {
+                    fields = 0;
+                } else if fields > 0 && !line.contains('[') {
+                    let mut codes = line
+                        .split(['<', '>'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| u16::from_str_radix(s, 16));
+                    let Some(Ok(first)) = codes.next() else {
+                        continue;
+                    };
+                    let last = if fields == 3 {
+                        let Some(Ok(last)) = codes.next() else {
+                            continue;
+                        };
+                        last
+                    } else {
+                        first
+                    };
+                    if let Some(Ok(base)) = codes.next() {
+                        glyphs.ranges.insert(first, (last, base));
+                    }
+                }
+            }
+            glyphs
+        }
+        pub(super) fn append(&self, bytes: &[u8], out: &mut String) {
+            let codes = bytes.chunks_exact(2).map(|p| {
+                let code = u16::from_be_bytes([p[0], p[1]]);
+                self.ranges
+                    .range(..=code)
+                    .next_back()
+                    .and_then(|(&first, &(last, base))| {
+                        if code <= last {
+                            base.checked_add(code - first)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0xfffd)
+            });
+            out.extend(char::decode_utf16(codes).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
         }
     }
-    check(offsets.len() <= 15000 && rows > 0)?;
-    // A stream must lie wholly inside its own object. Reject indirect lengths
-    // instead of allowing aliases to make lopdf copy overlapping file ranges.
-    let mut ordered: Vec<_> = offsets.into_iter().collect();
-    ordered.sort_unstable();
-    ordered.push(off);
-    let length = safe(regex::bytes::Regex::new(r"/Length\s+(\d+)\s*([/>])"))?;
-    for pair in ordered.windows(2) {
-        let object = &data[pair[0]..pair[1]];
-        if let Some(pos) = object.windows(6).position(|w| w == b"stream") {
-            let dict = &object[..pos];
-            check(
-                !dict.contains(&b'#')
-                    && dict
-                        .windows(8)
-                        .filter(|w| w.starts_with(b"/Length") && w[7].is_ascii_whitespace())
-                        .count()
-                        == 1,
-            )?;
-            let field = length.captures(dict).ok_or(WARNING)?;
-            let size: usize = safe(safe(std::str::from_utf8(&field[1]))?.parse())?;
-            check(size <= object.len() - pos - 6)?;
+    pub(super) fn load(data: &[u8], left: &mut u64) -> Out<Document> {
+        check(data.starts_with(b"%PDF-"))?;
+        let start = data
+            .windows(9)
+            .rposition(|w| w == b"startxref")
+            .ok_or(WARNING)?;
+        let mut off = number(
+            data[start + 9..]
+                .split(u8::is_ascii_whitespace)
+                .find(|w| !w.is_empty())
+                .ok_or(WARNING)?,
+        )?;
+        let mut end = start;
+        let mut index = Index::default();
+        let mut doc = Document::new();
+        for revision in 0..64 {
+            let section = data.get(off..end).ok_or(WARNING)?;
+            let trailer = if section.starts_with(b"xref") {
+                index.classic(section)?
+            } else {
+                index.stream(section, left)?
+            };
+            if trailer.has(b"Encrypt") {
+                return Err(ENCRYPTED.into());
+            }
+            if !doc.trailer.has(b"Root") {
+                if let Ok(root) = trailer.get(b"Root") {
+                    doc.trailer.set("Root", safe(root.as_reference())?);
+                }
+            }
+            if let Ok(hybrid) = trailer.get(b"XRefStm") {
+                index.stream(data.get(integer(hybrid)?..off).ok_or(WARNING)?, left)?;
+            }
+            let Ok(prev) = trailer.get(b"Prev") else {
+                break;
+            };
+            end = off;
+            off = integer(prev)?;
+            check(off < end && revision < 63)?;
         }
+        let mut offsets = BTreeMap::new();
+        for (&id, &(kind, pos, generation)) in &index.rows {
+            if kind == 1 {
+                check(
+                    pos < start
+                        && offsets
+                            .insert(pos, (id as u32, safe(generation.try_into())?))
+                            .is_none(),
+                )?;
+            }
+        }
+        let mut objects = offsets.len();
+        check(objects <= 15000)?;
+        let mut end = start;
+        for (pos, id) in offsets.into_iter().rev() {
+            let body = &data[pos..end];
+            end = pos;
+            let obj = object(body, id)?;
+            if let Ok(stream) = obj.as_stream() {
+                let d = &stream.dict;
+                if d.has_type(b"ObjStm") {
+                    unpack(&mut doc, &index, id.0 as usize, stream, left, &mut objects)?;
+                    continue;
+                }
+                if d.has_type(b"EmbeddedFile")
+                    || d.has_type(b"XRef")
+                    || d.has(b"Length1")
+                    || d.get(b"Subtype").and_then(Object::as_name).is_ok_and(|n| {
+                        matches!(n, b"Image" | b"Type1C" | b"CIDFontType0C" | b"OpenType")
+                    })
+                {
+                    continue;
+                }
+            }
+            doc.objects.insert(id, obj);
+        }
+        Ok(doc)
     }
-    let reader = Reader {
-        buffer: &data,
-        document: Document::new(),
-        encryption_state: None,
-        raw_objects: Default::default(),
-    };
-    let mut doc = safe(reader.read(Some(filter)))?;
-    check(doc.objects.len() <= 15000 && !doc.is_encrypted())?;
+}
+
+fn pdf(path: &Path) -> Out<(String, bool)> {
+    let data = bounded(open(path, 10 * M)?, 10 * M)?;
+    let mut left = 4 * M;
+    let mut doc = pdf_objects::load(&data, &mut left)?;
     let fonts: Vec<_> = doc
         .objects
         .values()
@@ -568,32 +1104,43 @@ fn pdf(path: &Path) -> Out<(String, bool)> {
         doc.objects.remove(&id);
     }
     let pages: Vec<_> = doc.page_iter().take(41).collect();
-    let mut left = 4 * M;
     let mut out = String::new();
+    use pdf_objects::Glyphs;
+    let mut maps = HashMap::new();
     for page in pages.iter().take(40) {
+        let mut font = None;
         for id in doc.get_page_contents(*page) {
             let s = safe(safe(doc.get_object(id))?.as_stream())?;
-            let limit = left.min(512 * K);
-            let bytes = if s.dict.has(b"Filter") {
-                check(
-                    safe(s.filters())? == [b"FlateDecode".as_slice()]
-                        && !s.dict.has(b"DecodeParms"),
-                )?;
-                bounded(flate2::read::ZlibDecoder::new(s.content.as_slice()), limit)?
-            } else {
-                check(s.content.len() as u64 <= limit)?;
-                s.content.clone()
-            };
-            left -= bytes.len() as u64;
+            let bytes = pdf_objects::decode(s, &mut left)?;
             // Never use get_page_content/extract_text: they decompress referenced streams without a budget.
             check(
                 !bytes
                     .windows(3)
                     .any(|w| w.starts_with(b"BI") && (w[2].is_ascii_whitespace() || w[2] == b'/')),
             )?;
+            pdf_objects::syntax(&bytes, false)?;
             let content = safe(lopdf::content::Content::decode(&bytes))?;
             for op in content.operations {
+                if out.len() > 240_000 {
+                    return Ok((out, true));
+                }
                 match op.operator.as_str() {
+                    "Tf" => {
+                        font = op
+                            .operands
+                            .first()
+                            .and_then(|v| v.as_name().ok())
+                            .and_then(|n| Glyphs::read(&doc, *page, n));
+                        if let Some(id) = font {
+                            if let std::collections::hash_map::Entry::Vacant(entry) = maps.entry(id)
+                            {
+                                let stream = safe(safe(doc.get_object(id))?.as_stream())?;
+                                entry.insert(Glyphs::parse(&pdf_objects::decode(
+                                    stream, &mut left,
+                                )?));
+                            }
+                        }
+                    }
                     "Tj" | "TJ" | "'" | "\"" => {
                         for value in op.operands {
                             for item in value
@@ -602,7 +1149,9 @@ fn pdf(path: &Path) -> Out<(String, bool)> {
                                 .unwrap_or(std::slice::from_ref(&value))
                             {
                                 if let Ok(s) = item.as_str() {
-                                    if s.starts_with(&[254, 255]) {
+                                    if let Some(map) = font.and_then(|id| maps.get(&id)) {
+                                        map.append(s, &mut out);
+                                    } else if s.starts_with(&[254, 255]) {
                                         let u: Vec<u16> = s[2..]
                                             .chunks_exact(2)
                                             .map(|p| u16::from_be_bytes([p[0], p[1]]))
@@ -622,7 +1171,6 @@ fn pdf(path: &Path) -> Out<(String, bool)> {
         }
         out.push('\n');
     }
-    check(!out.trim().is_empty())?;
     Ok((out, pages.len() > 40))
 }
 
@@ -685,12 +1233,23 @@ impl Source {
                     return Self::image(name, &bounded(open(&path, 20 * M)?, 20 * M)?)
                 }
                 "zip" => s.meta["kind"] = json!("archive"),
+                "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" => {
+                    return Err(
+                        "暂仅支持 .zip 压缩包，其他压缩格式请先解压后直接「添加文件夹」".into(),
+                    )
+                }
                 "docx" | "xlsx" | "pptx" | "odt" => s.set_text(&office(&path)?, false, 60000),
                 "pdf" => match pdf(&path) {
-                    Ok((body, truncated)) => s.set_text(&body, truncated, 60000),
-                    Err(_) => {
-                        s.meta["parse_warning"] =
-                            json!("未能安全提取 PDF 正文，请截图或粘贴关键页");
+                    Err(e) if e == ENCRYPTED || e == PDF_LIMIT => return Err(e),
+                    Ok((body, truncated)) if !body.trim().is_empty() => {
+                        s.set_text(&body, truncated, 60000)
+                    }
+                    result => {
+                        s.meta["parse_warning"] = if result.is_ok() {
+                            json!("未提取到可选文字，可能是扫描版 PDF，请截图或粘贴关键页")
+                        } else {
+                            json!("PDF 结构异常或正文超过安全读取限制，请截图或粘贴关键页")
+                        };
                         s.meta["summary"] = s.meta["parse_warning"].clone()
                     }
                 },
@@ -702,29 +1261,40 @@ impl Source {
         }
         s.path = Some(path);
         if matches!(s.meta["kind"].as_str(), Some("archive" | "folder")) {
-            let n = s.entries()?.entries.len();
+            let listing = s.entries("", 4)?;
+            s.meta["truncated"] = json!(listing.truncated);
+            let n = listing.entries.len();
             s.meta["entry_count"] = json!(n);
             s.meta["summary"] = json!(format!("{n} 项资料"));
         }
         Ok(s)
     }
-    fn entries(&self) -> Out<Listing> {
+    fn entries(&self, sub: &str, depth: usize) -> Out<Listing> {
+        check(sub.is_empty() || valid_path(sub))?;
         if let Some(path) = &self.path {
             check(regular(path) && safe(path.canonicalize())? == *path)?;
         }
         match self.meta["kind"].as_str() {
             Some("archive") => zip_names(self.path.as_ref().ok_or(MISSING)?),
-            Some("folder") => folder(self.path.as_ref().ok_or(MISSING)?),
+            Some("folder") => folder(self.path.as_ref().ok_or(MISSING)?, sub, depth),
             _ => Ok(Listing::default()),
         }
     }
-    fn read(&self, app: &AppHandle, id: &str, sub: &str) -> Out<(String, bool)> {
+    fn read(
+        &self,
+        app: &AppHandle,
+        id: &str,
+        sub: &str,
+        zip: Option<&mut Archive>,
+        left: &mut u64,
+    ) -> Out<(String, bool)> {
         if sub.is_empty() {
             return Ok((self.body.clone(), self.meta["truncated"] == true));
         }
         check(virtual_file(sub))?;
         let root = self.path.as_ref().ok_or(MISSING)?;
         if self.meta["kind"] == "archive" {
+            check(regular(root) && safe(root.canonicalize())? == *root)?;
             let registry = app.state::<ContextRegistry>();
             let budget = safe(registry.budgets.lock())?
                 .entry(id.to_owned())
@@ -734,17 +1304,21 @@ impl Source {
             if let Some(row) = z.cache.get(sub) {
                 return Ok(row.clone());
             }
-            let row = zip_text(root, sub, &mut z.used)?;
+            let mut opened;
+            let zip = match zip {
+                Some(z) => z,
+                None => {
+                    opened = archive(root, false)?.0;
+                    &mut opened
+                }
+            };
+            let row = zip_text(zip, sub, &mut z.used)?;
             z.cache.insert(sub.to_owned(), row.clone());
             return Ok(row);
         }
         check(self.meta["kind"] == "folder")?;
-        let mut p = root.clone();
-        for part in sub.split('/') {
-            p.push(part);
-            check(regular(&p) && safe(p.canonicalize())?.starts_with(root))?;
-        }
-        let (text, truncated) = code(&p)?;
+        let p = child(root, sub)?;
+        let (text, truncated) = code_budget(&p, left)?;
         Ok((redact(&text), truncated))
     }
 }
@@ -1057,7 +1631,12 @@ pub async fn list_context_entries(
     subpath: String,
     max_depth: usize,
 ) -> Out<Value> {
-    blocking(move || Ok(resolve(&app, &id)?.entries()?.page(&subpath, max_depth))).await
+    blocking(move || {
+        Ok(resolve(&app, &id)?
+            .entries(&subpath, max_depth.min(4))?
+            .page(&subpath, max_depth))
+    })
+    .await
 }
 // Keep offsets in characters; exclude markers intersected by either boundary.
 fn excerpt(body: &str, start: usize, limit: usize) -> String {
@@ -1089,10 +1668,7 @@ pub async fn read_context_excerpt(
     blocking(move || {
         let s = resolve(&app, &id)?;
         let sub = subpath.as_deref().unwrap_or_default();
-        if !sub.is_empty() {
-            check(s.entries()?.entries.iter().any(|p| p == sub))?
-        }
-        let (body, truncated) = s.read(&app, &id, sub)?;
+        let (body, truncated) = s.read(&app, &id, sub, None, &mut (64 * K))?;
         let text = excerpt(&body, start_offset, max_chars.min(3500));
         let more = body.chars().count() > start_offset.saturating_add(max_chars.min(3500));
         let mut result = json!({"text":text,"truncated":truncated||more});
@@ -1118,7 +1694,21 @@ pub async fn search_context_text(
     blocking(move || {
         check(!query.trim().is_empty())?;
         let s = resolve(&app, &id)?;
-        let mut entries = s.entries()?.entries;
+        let mut zip = None;
+        let mut entries = if s.meta["kind"] == "archive" {
+            let path = s.path.as_ref().ok_or(MISSING)?;
+            check(safe(path.canonicalize())? == *path)?;
+            let (z, _) = archive(path, false)?;
+            let names = z
+                .file_names()
+                .filter(|p| virtual_file(p))
+                .map(str::to_owned)
+                .collect();
+            zip = Some(z);
+            names
+        } else {
+            s.entries("", 12)?.entries
+        };
         if !s.body.is_empty() {
             entries.push(String::new())
         }
@@ -1128,16 +1718,7 @@ pub async fn search_context_text(
             if hits.len() >= max_hits.min(20) {
                 break;
             }
-            if s.meta["kind"] == "folder" {
-                let n = fs::metadata(s.path.as_ref().unwrap().join(&path))
-                    .map(|m| m.len().min(64 * K))
-                    .unwrap_or(0);
-                if n > left {
-                    break;
-                }
-                left -= n;
-            }
-            let Ok((text, _)) = s.read(&app, &id, &path) else {
+            let Ok((text, _)) = s.read(&app, &id, &path, zip.as_mut(), &mut left) else {
                 continue;
             };
             if let Some(i) = text.find(&query) {
