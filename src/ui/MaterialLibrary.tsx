@@ -131,6 +131,12 @@ export function MaterialPreviewModal({
     }
   }
 
+  const imageSlices =
+    excerpt?.image_data_urls && excerpt.image_data_urls.length > 1
+      ? excerpt.image_data_urls
+      : source?.image_data_urls && source.image_data_urls.length > 1
+        ? source.image_data_urls
+        : []
   const imageUrl = excerpt?.image_data_url || source?.image_data_url
   const warning = excerpt?.parse_warning || source?.parse_warning
 
@@ -152,7 +158,7 @@ export function MaterialPreviewModal({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 320, damping: 30 }}
-            className="material-modal-card"
+            className={`material-modal-card ${imageSlices.length > 1 ? 'has-slices' : ''}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="material-modal-header">
@@ -180,6 +186,9 @@ export function MaterialPreviewModal({
                   </div>
                   <div className="subtle-text flex flex-wrap items-center gap-2">
                     <span>{SOURCE_KIND_LABELS[source.kind]}</span>
+                    {imageSlices.length > 1 && (
+                      <span className="library-slice-badge">{imageSlices.length} 段高清图</span>
+                    )}
                     {source.entry_count != null && source.entry_count > 0 && (
                       <span>{source.entry_count} 项</span>
                     )}
@@ -245,6 +254,35 @@ export function MaterialPreviewModal({
                     })}
                   </div>
                 )
+              ) : imageSlices.length > 1 ? (
+                <div className="flex flex-col gap-3">
+                  <div className="material-slice-banner">
+                    <ImageIcon size={13.5} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+                    <span>
+                      长图已自动切为 {imageSlices.length} 段原宽高清图，发给 AI 时细节文字更清晰。
+                    </span>
+                  </div>
+                  <div className="material-preview-slices">
+                    {imageSlices.map((sliceUrl, idx) => (
+                      <div key={idx} className="material-preview-slice">
+                        <div className="material-preview-slice-head">
+                          <span className="material-preview-slice-tag">
+                            第 {idx + 1}/{imageSlices.length} 段
+                          </span>
+                        </div>
+                        <img
+                          src={sliceUrl}
+                          alt={`${source.name} 第 ${idx + 1}/${imageSlices.length} 段`}
+                          className="material-preview-slice-image"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="tour-privacy-note w-full">
+                    <ShieldCheck size={13} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+                    <span>图片仅做压缩处理，不会自动遮盖画面中的敏感信息；发送给 AI 前请确认不含密码或密钥。</span>
+                  </div>
+                </div>
               ) : imageUrl ? (
                 <div className="flex flex-col items-center gap-3">
                   <img
@@ -300,6 +338,8 @@ function MaterialLibraryCard({
 
   const isMissing = item.availability === 'missing'
   const sizeLabel = formatByteSize(item.byte_size)
+  const sliceCount =
+    item.image_data_urls && item.image_data_urls.length > 1 ? item.image_data_urls.length : 0
 
   function openEdit() {
     setNameDraft(item.name)
@@ -477,6 +517,9 @@ function MaterialLibraryCard({
               {item.name}
             </span>
             <span className="library-meta-badge">{SOURCE_KIND_LABELS[item.kind]}</span>
+            {sliceCount > 1 && (
+              <span className="library-slice-badge">{sliceCount} 段高清图</span>
+            )}
             {item.entry_count != null && item.entry_count > 0 && (
               <span className="subtle-text">{item.entry_count} 项</span>
             )}

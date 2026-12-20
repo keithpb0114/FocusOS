@@ -554,52 +554,63 @@ export function ContextMaterialsBar({
       {/* 已挂载材料芯片条 */}
       {sources.length > 0 && (
         <div className="materials-chips-wrap">
-          {sources.map((s) => (
-            <div key={s.id} className="material-chip">
-              <button
-                type="button"
-                className="material-chip-main"
-                title={`点击预览「${s.name}」`}
-                onClick={() => onPreview(s)}
-              >
-                {s.kind === 'image' && s.image_data_url ? (
-                  <img src={s.image_data_url} alt={s.name} className="material-chip-thumb" />
-                ) : (
-                  <span className="material-chip-icon">
-                    <SourceKindIcon kind={s.kind} size={12.5} />
-                  </span>
-                )}
-                <span className="max-w-[140px] truncate">{s.name}</span>
-                {s.parse_warning && (
-                  <AlertTriangle size={11} className="flex-shrink-0" style={{ color: 'var(--warm-text)' }} />
-                )}
-              </button>
-
-              {!s.persisted && (
+          {sources.map((s) => {
+            const sliceCount =
+              s.image_data_urls && s.image_data_urls.length > 1 ? s.image_data_urls.length : 0
+            return (
+              <div key={s.id} className="material-chip">
                 <button
                   type="button"
-                  className="material-chip-action"
-                  disabled={disabled || savingId === s.id}
-                  title="收入本地资料库，下次也能直接用"
-                  aria-label={`把${s.name}收入资料库`}
-                  onClick={() => void handleSaveToLibrary(s.id)}
+                  className="material-chip-main"
+                  title={
+                    sliceCount > 1
+                      ? `点击预览「${s.name}」· 已自动切为 ${sliceCount} 段高清图`
+                      : `点击预览「${s.name}」`
+                  }
+                  onClick={() => onPreview(s)}
                 >
-                  <BookmarkPlus size={12} />
+                  {s.kind === 'image' && s.image_data_url ? (
+                    <img src={s.image_data_url} alt={s.name} className="material-chip-thumb" />
+                  ) : (
+                    <span className="material-chip-icon">
+                      <SourceKindIcon kind={s.kind} size={12.5} />
+                    </span>
+                  )}
+                  <span className="max-w-[140px] truncate">{s.name}</span>
+                  {sliceCount > 1 && (
+                    <span className="material-chip-slice-badge">{sliceCount} 段高清图</span>
+                  )}
+                  {s.parse_warning && (
+                    <AlertTriangle size={11} className="flex-shrink-0" style={{ color: 'var(--warm-text)' }} />
+                  )}
                 </button>
-              )}
 
-              <button
-                type="button"
-                className="material-chip-action remove"
-                disabled={disabled}
-                title="移除这份参考资料"
-                aria-label={`移除${s.name}`}
-                onClick={() => w.removeContextSource(s.id)}
-              >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
+                {!s.persisted && (
+                  <button
+                    type="button"
+                    className="material-chip-action"
+                    disabled={disabled || savingId === s.id}
+                    title="收入本地资料库，下次也能直接用"
+                    aria-label={`把${s.name}收入资料库`}
+                    onClick={() => void handleSaveToLibrary(s.id)}
+                  >
+                    <BookmarkPlus size={12} />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  className="material-chip-action remove"
+                  disabled={disabled}
+                  title="移除这份参考资料"
+                  aria-label={`移除${s.name}`}
+                  onClick={() => w.removeContextSource(s.id)}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )
+          })}
         </div>
       )}
 
@@ -2000,6 +2011,8 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
   }, [f, w.draft, w.planningInput])
 
   const aiReady = w.hasKey && w.data.settings.disclosure_accepted
+  const showQuickStart =
+    !w.hasKey || (mode === 'single_task' && w.planningSources.length === 0)
   const isCoachLayout = !w.draft && f?.type === 'coach_turn'
   const isDragging = browserDragOver || (w.dragHover && w.activeContextTarget.scope === 'planning')
   const canStepBack = canStepBackNow(w)
@@ -2291,7 +2304,7 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                   onKeyDown={(e) => {
                     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.trim()) {
                       e.preventDefault()
-                      if (mode === 'brain_dump' || aiReady) void handleAiSubmit()
+                      if (mode === 'brain_dump' || aiReady || !showQuickStart) void handleAiSubmit()
                       else void handleQuickStart()
                     }
                   }}
@@ -2347,15 +2360,17 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                   )}
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      className={aiReady ? 'btn btn-glass' : 'btn btn-primary'}
-                      disabled={!text.trim()}
-                      onClick={handleQuickStart}
-                    >
-                      <Play size={14} />
-                      直接开始这一步
-                    </button>
+                    {showQuickStart && (
+                      <button
+                        type="button"
+                        className={w.hasKey ? 'btn btn-ghost btn-sm' : 'btn btn-primary'}
+                        disabled={!text.trim()}
+                        onClick={handleQuickStart}
+                      >
+                        <Play size={w.hasKey ? 12.5 : 14} />
+                        不用 AI，直接计时
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={aiReady ? 'btn btn-primary' : 'btn btn-glass'}

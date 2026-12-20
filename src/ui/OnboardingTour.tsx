@@ -400,7 +400,7 @@ export function OnboardingTour({
                     </div>
                   </div>
                   <p className="subtle-text m-0">
-                    配了 DeepSeek Key 可让 AI 帮拆；不配 Key 也能直接点「直接开始这一步」马上进入计时。
+                    配了 DeepSeek Key 可让 AI 帮拆；不配 Key 也能直接点「不用 AI，直接计时」马上进入计时。
                   </p>
                 </div>
               )}

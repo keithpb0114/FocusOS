@@ -13,6 +13,7 @@ import {
   GitFork,
   Layers,
   Leaf,
+  Pencil,
   Sparkles,
   Target,
   Wind,
@@ -67,6 +68,23 @@ function resistanceLevelMeta(level: number): {
 
 function formatNumber(n: number) {
   return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(1)))
+}
+
+function getSliderInputMax(slider: SliderWidget['sliders'][number]): number {
+  const unit = slider.unit
+  const unitCap =
+    unit.includes('天') && !unit.includes('分钟') && !unit.includes('小时')
+      ? 365
+      : unit.includes('小时')
+        ? 16
+        : 720
+  return Math.max(slider.max * 4, unitCap)
+}
+
+function formatMinutesToHoursHint(value: number, unit: string): string | null {
+  if (!unit.includes('分钟') || !Number.isFinite(value) || value < 60) return null
+  const rounded = Math.round((value / 60) * 10) / 10
+  return `≈ ${formatNumber(rounded)} 小时`
 }
 
 function toHours(value: number, unit: string): number | null {
@@ -174,6 +192,49 @@ export function DynamicCanvas({
   }, [widgets])
   const [sliderValues, setSliderValues] = useState<Record<string, number>>(initialSliders)
   const [sliderDirty, setSliderDirty] = useState(false)
+  const [editingSliderKey, setEditingSliderKey] = useState<string | null>(null)
+  const [editingSliderText, setEditingSliderText] = useState('')
+  const cancelSliderEditRef = useRef(false)
+
+  useEffect(() => {
+    if (locked) setEditingSliderKey(null)
+  }, [locked])
+
+  useEffect(() => {
+    setEditingSliderKey(null)
+  }, [widgets])
+
+  function startSliderEdit(key: string, currentVal: number) {
+    if (locked) return
+    cancelSliderEditRef.current = false
+    setEditingSliderKey(key)
+    setEditingSliderText(formatNumber(currentVal))
+  }
+
+  function commitSliderEdit(
+    key: string,
+    slider: SliderWidget['sliders'][number],
+    currentVal: number,
+  ) {
+    if (cancelSliderEditRef.current) {
+      cancelSliderEditRef.current = false
+      setEditingSliderKey(null)
+      return
+    }
+    const trimmed = editingSliderText.trim()
+    setEditingSliderKey(null)
+    if (!trimmed) return
+    const parsed = Number(trimmed)
+    const lowerBound = Math.max(0, slider.min)
+    const hardMax = getSliderInputMax(slider)
+    if (!Number.isFinite(parsed) || parsed < 0 || (lowerBound > 0 && parsed <= 0)) return
+    const clamped = Math.max(lowerBound, Math.min(hardMax, parsed))
+    const normalized = Math.round(clamped * 10) / 10
+    if (normalized !== currentVal) {
+      setSliderDirty(true)
+      setSliderValues((prev) => ({ ...prev, [key]: normalized }))
+    }
+  }
 
   // tradeoff_cards: key = widgetIdx -> option id
   const [tradeoffSelected, setTradeoffSelected] = useState<Record<number, string>>({})
@@ -573,11 +634,23 @@ export function DynamicCanvas({
 
               <div className="flex flex-col gap-3.5">
                 {widget.sliders.map((slider) => {
+                  const sliderKey = `${wi}:${slider.id}`
                   const val = localValues[slider.id]
-                  const pct = Math.max(
-                    0,
-                    Math.min(100, ((val - slider.min) / (slider.max - slider.min)) * 100),
-                  )
+                  const span = slider.max - slider.min
+                  const pct =
+                    span > 0
+                      ? Math.max(0, Math.min(100, ((val - slider.min) / span) * 100))
+                      : 0
+                  const clampedRangeVal = Math.max(slider.min, Math.min(val, slider.max))
+                  const exceedsMax = val > slider.max
+                  const isEditing = !locked && editingSliderKey === sliderKey
+                  const parsedPreview = isEditing ? Number(editingSliderText.trim()) : val
+                  const hintSourceVal =
+                    isEditing && Number.isFinite(parsedPreview) && parsedPreview > 0
+                      ? parsedPreview
+                      : val
+                  const hoursHint = formatMinutesToHoursHint(hintSourceVal, slider.unit)
+
                   return (
                     <div key={slider.id} className="canvas-slider-row">
                       <div className="flex items-center justify-between gap-2">
@@ -587,10 +660,62 @@ export function DynamicCanvas({
                         >
                           {slider.label}
                         </label>
-                        <span className="canvas-slider-value">
-                          {formatNumber(val)}
-                          <span className="canvas-slider-unit">{slider.unit}</span>
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {hoursHint && (
+                            <span className="canvas-slider-hours-hint">{hoursHint}</span>
+                          )}
+                          {isEditing ? (
+                            <span className="canvas-slider-value is-editing">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                autoFocus
+                                aria-label={`输入${slider.label}数值（${slider.unit}）`}
+                                className="canvas-slider-inline-input"
+                                value={editingSliderText}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onChange={(e) => setEditingSliderText(e.target.value)}
+                                onBlur={() => commitSliderEdit(sliderKey, slider, val)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Escape') {
+                                    e.preventDefault()
+                                    cancelSliderEditRef.current = true
+                                    setEditingSliderKey(null)
+                                  } else if (
+                                    e.key === 'Enter' &&
+                                    !e.nativeEvent.isComposing &&
+                                    e.keyCode !== 229
+                                  ) {
+                                    e.preventDefault()
+                                    e.currentTarget.blur()
+                                  }
+                                }}
+                              />
+                              <span className="canvas-slider-unit">{slider.unit}</span>
+                            </span>
+                          ) : locked ? (
+                            <span className={`canvas-slider-value ${exceedsMax ? 'is-extended' : ''}`}>
+                              {formatNumber(val)}
+                              <span className="canvas-slider-unit">{slider.unit}</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className={`canvas-slider-value is-editable ${exceedsMax ? 'is-extended' : ''}`}
+                              title="点击可直接输入更大数值"
+                              aria-label={`${slider.label}当前 ${formatNumber(val)} ${slider.unit}，点击可直接输入数值`}
+                              onClick={() => startSliderEdit(sliderKey, val)}
+                            >
+                              <span>{formatNumber(val)}</span>
+                              <span className="canvas-slider-unit">{slider.unit}</span>
+                              <Pencil
+                                size={10.5}
+                                className="canvas-slider-edit-icon"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <input
                         id={`slider-${wi}-${slider.id}`}
@@ -599,22 +724,28 @@ export function DynamicCanvas({
                         min={slider.min}
                         max={slider.max}
                         step={slider.step}
-                        value={val}
+                        value={clampedRangeVal}
                         disabled={locked}
                         style={{ '--slider-pct': `${pct}%` } as React.CSSProperties}
                         onChange={(e) => {
                           const next = Number(e.target.value)
                           setSliderDirty(true)
-                          setSliderValues((prev) => ({ ...prev, [`${wi}:${slider.id}`]: next }))
+                          setSliderValues((prev) => ({ ...prev, [sliderKey]: next }))
                         }}
                       />
                       <div className="flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--text-3)' }}>
                         <span>
                           {formatNumber(slider.min)} {slider.unit}
                         </span>
-                        <span>
-                          {formatNumber(slider.max)} {slider.unit}
-                        </span>
+                        {exceedsMax ? (
+                          <span style={{ color: 'var(--accent-solid)' }}>
+                            滑条上限 {formatNumber(slider.max)} · 已自定义
+                          </span>
+                        ) : (
+                          <span>
+                            {formatNumber(slider.max)} {slider.unit}
+                          </span>
+                        )}
                       </div>
                     </div>
                   )
