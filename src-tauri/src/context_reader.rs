@@ -139,6 +139,22 @@ mod tests {
         }
     }
     #[test]
+    fn pdf_adjacent_numbers_and_operators_exhaust_budget_before_decode() {
+        let mut parser = pdf_objects::Parser::default();
+        parser.syntax(&b"1w".repeat(60_000), false).unwrap();
+        assert!(parser.syntax(b"1w", false).is_err());
+
+        let body = "1w".repeat(120_001);
+        assert!(pdf_objects::Parser::default()
+            .syntax(body.as_bytes(), false)
+            .is_err());
+        let dir = Dir::new();
+        let path = dir.0.join("adjacent.pdf");
+        make_pdf(&path, &body);
+        assert!(pdf(&path).is_err());
+        assert!(Source::parse(&path).unwrap().meta["parse_warning"].is_string());
+    }
+    #[test]
     fn pdf_shared_syntax_budget_and_indirect_lengths() {
         let mut parser = pdf_objects::Parser::default();
         let arrays = "[]".repeat(60001);
@@ -875,6 +891,8 @@ mod pdf_objects {
                 }
                 let separator =
                     |c: u8| c == 0 || c.is_ascii_whitespace() || b"()<>[]{}/%".contains(&c);
+                // Content::decode accepts adjacent numbers and operators (e.g. 1w1w).
+                let numeric = |c: u8| c.is_ascii_digit() || matches!(c, b'.' | b'+' | b'-');
                 // lopdf also accepts adjoining primitive tokens without spaces.
                 let primitive = match b {
                     b'n' => bytes[i..].starts_with(b"ull"),
@@ -887,6 +905,7 @@ mod pdf_objects {
                         && (i == 1
                             || primitive
                             || separator(bytes[i - 2])
+                            || (!indirect && numeric(b) != numeric(bytes[i - 2]))
                             || matches!(b, b'+' | b'-' | b'.')))
                 {
                     self.nodes += 1;
