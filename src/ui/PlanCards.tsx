@@ -34,9 +34,11 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCcw,
   SendHorizontal,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -48,6 +50,9 @@ import {
   type ContextSourceMeta,
   type Draft,
   type HarnessTraceEntry,
+  type PlanHealthSignal,
+  type ReplanDraft,
+  type ReplanTaskDraft,
   type Skeleton,
   type W1,
 } from '../orchestrator/useFocusStore'
@@ -442,9 +447,10 @@ export function AiThinkingCard({
 }
 
 /* ============================================================================
-   多格式材料芯片条 + 添加菜单 + 资料库选用 + 资料库开关
+   多格式材料芯片条 + 添加菜单 + 资料库选用 + 资料库开关（规划 / 重评 / 聊天室共用）
    ============================================================================ */
-function PlanningMaterialsBar({
+export function ContextMaterialsBar({
+  sources,
   disabled = false,
   compact = false,
   imageTipVisible,
@@ -452,6 +458,7 @@ function PlanningMaterialsBar({
   onDismissImageTip,
   onPreview,
 }: {
+  sources: ContextSourceMeta[]
   disabled?: boolean
   compact?: boolean
   imageTipVisible: boolean
@@ -460,7 +467,6 @@ function PlanningMaterialsBar({
   onPreview: (source: ContextSourceMeta) => void
 }) {
   const w = useWorkspace()
-  const sources = w.planningSources
   const library = w.data.material_library
   const mountedIds = new Set(sources.map((s) => s.id))
 
@@ -1368,7 +1374,8 @@ function CoachTurnView({
         )}
 
         {/* 材料芯片条与资料库开关 */}
-        <PlanningMaterialsBar
+        <ContextMaterialsBar
+          sources={w.planningSources}
           disabled={w.loading || w.pending}
           compact
           imageTipVisible={imageTipVisible}
@@ -2272,7 +2279,8 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
                 />
 
                 {/* 材料挂载芯片条 + 资料库选用与开关 */}
-                <PlanningMaterialsBar
+                <ContextMaterialsBar
+                  sources={w.planningSources}
                   disabled={w.loading || w.pending}
                   compact
                   imageTipVisible={imageTipVisible}
@@ -2380,6 +2388,1010 @@ export function Icebreaker({ onClose }: { onClose?: () => void }) {
             >
               取消
             </button>
+          </div>
+        )}
+      </motion.section>
+
+      <MaterialPreviewModal
+        source={previewMaterial}
+        onClose={() => setPreviewMaterial(null)}
+      />
+    </>
+  )
+}
+
+/* ============================================================================
+   自然断点轻健康建议条（计时运行中绝对隐藏）
+   ============================================================================ */
+export function HealthSignalBanner({
+  signal,
+  compact = false,
+}: {
+  signal: PlanHealthSignal
+  compact?: boolean
+}) {
+  const w = useWorkspace()
+  // 绝对零打扰铁律：只要正在计时，绝不渲染任何健康建议条
+  if (w.data.active_timer_state && !w.waiting) return null
+
+  const isThought = signal.action === 'open_thought'
+  const actionLabel =
+    signal.action === 'open_thought'
+      ? '去理清思绪聊聊'
+      : signal.action === 'replan_goal'
+        ? '对一下进度'
+        : '顺手调整几步'
+
+  function handleAction() {
+    if (signal.action === 'open_thought') {
+      w.openHealthThought(signal)
+    } else if (signal.action === 'replan_goal') {
+      w.openReplanGoal(signal.entity_id)
+    } else {
+      w.openReplanTask(signal.entity_id)
+    }
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: 4 }}
+      className={`health-banner ${compact ? 'is-compact' : ''} ${isThought ? 'is-thought' : ''}`}
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <span className={`health-banner-icon ${isThought ? 'is-thought' : ''}`}>
+          {isThought ? <MessageCircle size={14} /> : <Compass size={14} />}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-[13px] font-semibold leading-snug" style={{ color: 'var(--text-1)' }}>
+            {signal.headline}
+          </span>
+          <span className="text-[12px] leading-relaxed" style={{ color: 'var(--text-2)' }}>
+            {signal.detail}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex flex-shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          className="btn btn-glass btn-sm"
+          disabled={w.loading || w.refining || w.pending || (isThought && w.thoughtSending)}
+          onClick={handleAction}
+        >
+          {actionLabel}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm"
+          onClick={() => w.dismissHealthSignal(signal.key)}
+        >
+          先不用
+        </button>
+      </div>
+    </motion.div>
+  )
+}
+
+/* ============================================================================
+   双尺度滚动重评面板（长期目标 replanGoal + 眼前任务 replanTask，支持保持原计划不变）
+   ============================================================================ */
+function formatEffortMinutes(totalSec: number) {
+  const min = Math.floor(totalSec / 60)
+  if (min <= 0) return totalSec > 0 ? '不到 1 分钟' : '0 分钟'
+  if (min < 60) return `${min} 分钟`
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`
+}
+
+function formatBudgetLabel(min?: number | null) {
+  if (!min || min <= 0) return ''
+  if (min < 60) return `每周 ${min} 分钟`
+  const hours = Number((min / 60).toFixed(1))
+  return `每周约 ${hours} 小时（${min} 分钟）`
+}
+
+function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
+  const w = useWorkspace()
+  const isKeep = draft.card.recommendation === 'keep_current'
+  const [horizon, setHorizon] = useState(draft.card.horizon ?? draft.base_snapshot.horizon ?? '')
+  const [feasibility, setFeasibility] = useState(draft.card.feasibility_note ?? '')
+  const [weeklyBudgetText, setWeeklyBudgetText] = useState(
+    String(draft.card.weekly_budget_min ?? draft.base_snapshot.weekly_budget_min ?? ''),
+  )
+  const [stages, setStages] = useState(
+    () =>
+      draft.card.stages?.map((s) => ({
+        title: s.title,
+        timeframe: s.timeframe ?? '',
+        milestone: s.milestone ?? '',
+        rhythm: s.rhythm ?? '',
+      })) ?? [],
+  )
+  const [oldOpen, setOldOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    setHorizon(draft.card.horizon ?? draft.base_snapshot.horizon ?? '')
+    setFeasibility(draft.card.feasibility_note ?? '')
+    setWeeklyBudgetText(String(draft.card.weekly_budget_min ?? draft.base_snapshot.weekly_budget_min ?? ''))
+    setStages(
+      draft.card.stages?.map((s) => ({
+        title: s.title,
+        timeframe: s.timeframe ?? '',
+        milestone: s.milestone ?? '',
+        rhythm: s.rhythm ?? '',
+      })) ?? [],
+    )
+  }, [draft])
+
+  const busy = saving || w.pending || !!draft.pending
+  const parsedBudget = (() => {
+    const t = weeklyBudgetText.trim()
+    if (!t) return undefined
+    const n = Number(t)
+    return Number.isInteger(n) && n >= 1 && n <= 10080 ? n : NaN
+  })()
+  const budgetInvalid = Number.isNaN(parsedBudget)
+  const adjustInvalid =
+    budgetInvalid ||
+    stages.length < 1 ||
+    stages.length > 5 ||
+    stages.some((s) => !s.title.trim())
+
+  async function handleKeep() {
+    if (busy || budgetInvalid) return
+    setSaving(true)
+    try {
+      await w.confirmKeepCurrentPlan(draft, parsedBudget)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleAdopt() {
+    if (busy || adjustInvalid) return
+    setSaving(true)
+    try {
+      const edited: ReplanDraft['card'] = {
+        ...draft.card,
+        recommendation: 'adjust',
+        horizon: cleanOptional(horizon),
+        feasibility_note: cleanOptional(feasibility),
+        weekly_budget_min: parsedBudget,
+        stages: stages.map((s) => ({
+          title: s.title.trim(),
+          timeframe: cleanOptional(s.timeframe),
+          milestone: cleanOptional(s.milestone),
+          rhythm: cleanOptional(s.rhythm),
+        })),
+      }
+      await w.confirmReplanDraft(draft, edited)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="focus-meta-pill">
+            <Compass size={12.5} />
+            长期目标 · 路线评估建议
+          </span>
+          <span className="subtle-text truncate max-w-[260px]">{draft.base_snapshot.title}</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="取消评估" disabled={busy} onClick={w.cancel}>
+          <X size={16} />
+        </button>
+      </div>
+
+      <AiThinkingCard
+        reactStep={draft.card.react_step}
+        traceSteps={w.traceSteps}
+        evidenceWarning={w.evidenceWarning}
+      />
+
+      <div className="replan-protect-note">
+        <ShieldCheck size={14} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+        <span>
+          已展开的 {draft.base_snapshot.other_stage_ids.length} 个阶段、已完成 {draft.base_snapshot.completed_step_count} 步和累计 {formatEffortMinutes(draft.base_snapshot.effective_total_sec)} 计时都会原样保留。
+        </span>
+      </div>
+
+      {isKeep ? (
+        <div className="replan-keep-card">
+          <div className="flex items-center gap-2">
+            <span className="replan-keep-orb">
+              <Check size={15} />
+            </span>
+            <div className="flex flex-col">
+              <span className="text-[15px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                当前路线依然合适，无需推翻重来
+              </span>
+              <span className="subtle-text">确认后会刷新本轮观察周期，近期不会重复提醒</span>
+            </div>
+          </div>
+
+          {draft.card.keep_reason && (
+            <p className="m-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-1)' }}>
+              {draft.card.keep_reason}
+            </p>
+          )}
+
+          {draft.card.feasibility_note && (
+            <p className="muted-text m-0 leading-relaxed">{draft.card.feasibility_note}</p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <label className="flex flex-wrap items-center gap-2 text-[12.5px]" style={{ color: 'var(--text-2)' }}>
+              <span>顺手校准每周预算（分钟，选填）</span>
+              <input
+                type="number"
+                min={1}
+                max={10080}
+                disabled={busy}
+                aria-label="校准每周投入预算分钟数"
+                className="field-input text-center tabular-nums"
+                style={{ width: 92, padding: '6px 8px', fontSize: 13 }}
+                placeholder="如 300"
+                value={weeklyBudgetText}
+                onChange={(e) => setWeeklyBudgetText(e.target.value)}
+              />
+            </label>
+            {parsedBudget && !budgetInvalid && (
+              <span className="subtle-text">{formatBudgetLabel(parsedBudget)}</span>
+            )}
+          </div>
+          {budgetInvalid && (
+            <span className="text-xs" style={{ color: 'var(--danger-text)' }}>
+              每周预算请输入 1 到 10080 之间的整数分钟，或留空保持不变。
+            </span>
+          )}
+        </div>
+      ) : (
+        <fieldset disabled={busy} className="m-0 flex flex-col gap-3.5 border-0 p-0">
+          {feasibility.trim() && (
+            <div className="goal-feasibility-card">
+              <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--accent-solid)' }}>
+                <Compass size={13} />
+                <span>节奏与现实校准</span>
+              </div>
+              <p className="m-0 text-[13px] leading-relaxed" style={{ color: 'var(--text-2)' }}>
+                {feasibility.trim()}
+              </p>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="subtle-text">调整后总周期（可选，最多 40 字）</span>
+              <input
+                maxLength={40}
+                className="field-input text-[13.5px]"
+                placeholder="如：接下来 6 周"
+                value={horizon}
+                onChange={(e) => setHorizon(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="subtle-text">
+                每周预算（分钟，可选{parsedBudget && !budgetInvalid ? ` · ${formatBudgetLabel(parsedBudget)}` : ''}）
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={10080}
+                className="field-input text-[13.5px] tabular-nums"
+                placeholder="如：300（约 5 小时）"
+                value={weeklyBudgetText}
+                onChange={(e) => setWeeklyBudgetText(e.target.value)}
+              />
+            </label>
+          </div>
+          {budgetInvalid && (
+            <span className="text-xs" style={{ color: 'var(--danger-text)' }}>
+              每周预算请输入 1 到 10080 之间的整数分钟，或留空。
+            </span>
+          )}
+
+          {/* 调整后的未展开阶段列表 */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                更新后的后续阶段（1–5 个，均可直接修改）
+              </span>
+              {stages.length < 5 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() =>
+                    setStages([...stages, { title: '', timeframe: '', milestone: '', rhythm: '' }])
+                  }
+                >
+                  <Plus size={13} />
+                  加一阶段
+                </button>
+              )}
+            </div>
+
+            {stages.map((st, idx) => (
+              <div key={idx} className="skeleton-stage-card">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className="inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent-solid)' }}
+                  >
+                    {idx + 1}
+                  </span>
+                  <input
+                    aria-label={`新阶段${idx + 1}时间跨度`}
+                    className="field-input skeleton-timeframe-input"
+                    placeholder="如 第 3–4 周"
+                    maxLength={30}
+                    value={st.timeframe}
+                    onChange={(e) =>
+                      setStages(stages.map((x, j) => (j === idx ? { ...x, timeframe: e.target.value } : x)))
+                    }
+                  />
+                  <input
+                    aria-label={`新阶段${idx + 1}名称`}
+                    className="field-input min-w-[140px] flex-1 font-medium"
+                    placeholder="阶段名称"
+                    value={st.title}
+                    onChange={(e) =>
+                      setStages(stages.map((x, j) => (j === idx ? { ...x, title: e.target.value } : x)))
+                    }
+                  />
+                  {stages.length > 1 && (
+                    <button
+                      type="button"
+                      className="icon-btn danger"
+                      aria-label="移除该阶段"
+                      onClick={() => setStages(stages.filter((_, j) => j !== idx))}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="skeleton-stage-meta-grid">
+                  <div className="skeleton-meta-field">
+                    <span className="skeleton-meta-tag">
+                      <Flag size={11} />
+                      过关标准
+                    </span>
+                    <input
+                      className="field-input text-[12.5px]"
+                      placeholder="这一阶段做到什么程度算过关（可选）"
+                      maxLength={120}
+                      value={st.milestone}
+                      onChange={(e) =>
+                        setStages(stages.map((x, j) => (j === idx ? { ...x, milestone: e.target.value } : x)))
+                      }
+                    />
+                  </div>
+                  <div className="skeleton-meta-field">
+                    <span className="skeleton-meta-tag">
+                      <Repeat size={11} />
+                      推进节奏
+                    </span>
+                    <input
+                      className="field-input text-[12.5px]"
+                      placeholder="每周 / 每天怎么推进（可选）"
+                      maxLength={120}
+                      value={st.rhythm}
+                      onChange={(e) =>
+                        setStages(stages.map((x, j) => (j === idx ? { ...x, rhythm: e.target.value } : x)))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* 折叠对照：将被替换的原未展开阶段 */}
+          {draft.base_snapshot.unexpanded_stages.length > 0 && (
+            <div className="deferred-box">
+              <button
+                type="button"
+                className="deferred-toggle"
+                aria-expanded={oldOpen}
+                onClick={() => setOldOpen((v) => !v)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {oldOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>对照原来的未展开阶段（{draft.base_snapshot.unexpanded_stages.length}）</span>
+                </span>
+                <span className="subtle-text">确认后替换为上方新阶段</span>
+              </button>
+              <AnimatePresence initial={false}>
+                {oldOpen && (
+                  <motion.ul
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="deferred-list"
+                  >
+                    {draft.base_snapshot.unexpanded_stages.map((old) => (
+                      <li key={old.id} className="deferred-item">
+                        <span className="deferred-dot" aria-hidden="true" />
+                        <span className="line-through opacity-75">
+                          {old.timeframe ? `${old.timeframe} · ` : ''}
+                          {old.title}
+                        </span>
+                      </li>
+                    ))}
+                  </motion.ul>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
+        </fieldset>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>
+          取消
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isKeep ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy || budgetInvalid}
+              onClick={() => void handleKeep()}
+            >
+              <Check size={14} />
+              {busy ? '正在确认…' : '保持原计划不变'}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-glass"
+                disabled={busy}
+                onClick={() => void handleKeep()}
+              >
+                先保持原计划
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || adjustInvalid}
+                onClick={() => void handleAdopt()}
+              >
+                <Check size={14} />
+                {busy ? '正在保存…' : '确认采用新方案'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function ReplanTaskReviewCard({ draft }: { draft: ReplanTaskDraft }) {
+  const w = useWorkspace()
+  const isKeep = draft.card.recommendation === 'keep_current'
+  const [steps, setSteps] = useState(
+    () => draft.card.steps?.map((s) => ({ title: s.title, est_minutes: s.est_minutes })) ?? [],
+  )
+  const [oldOpen, setOldOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+
+  useEffect(() => {
+    setSteps(draft.card.steps?.map((s) => ({ title: s.title, est_minutes: s.est_minutes })) ?? [])
+  }, [draft])
+
+  const busy = saving || w.pending || !!draft.pending
+  const totalMinutes = steps.reduce(
+    (sum, s) => sum + (Number.isFinite(s.est_minutes) && s.est_minutes > 0 ? s.est_minutes : 0),
+    0,
+  )
+  const adjustInvalid =
+    steps.length < 2 ||
+    steps.length > 6 ||
+    steps.some(
+      (s) => !s.title.trim() || !Number.isInteger(s.est_minutes) || s.est_minutes < 2 || s.est_minutes > 60,
+    )
+
+  async function handleKeep() {
+    if (busy) return
+    setSaving(true)
+    try {
+      await w.confirmKeepCurrentPlan(draft)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleAdopt() {
+    if (busy || adjustInvalid) return
+    setSaving(true)
+    try {
+      const edited: ReplanTaskDraft['card'] = {
+        ...draft.card,
+        recommendation: 'adjust',
+        steps: steps.map((s) => ({ title: s.title.trim(), est_minutes: s.est_minutes })),
+      }
+      await w.confirmReplanTaskDraft(draft, edited)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="focus-meta-pill">
+            <RefreshCw size={12} />
+            眼前的事 · 剩余步骤评估
+          </span>
+          <span className="subtle-text truncate max-w-[260px]">{draft.base_snapshot.title}</span>
+        </div>
+        <button type="button" className="icon-btn" aria-label="取消评估" disabled={busy} onClick={w.cancel}>
+          <X size={16} />
+        </button>
+      </div>
+
+      <AiThinkingCard
+        reactStep={draft.card.react_step}
+        traceSteps={w.traceSteps}
+        evidenceWarning={w.evidenceWarning}
+      />
+
+      <div className="replan-protect-note">
+        <ShieldCheck size={14} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+        <span>
+          已完成的 {draft.base_snapshot.completed_step_ids.length} 步和已累计投入的 {formatEffortMinutes(draft.base_snapshot.effective_total_sec)} 计时会完整保留，只调整尚未完成的步骤。
+        </span>
+      </div>
+
+      {isKeep ? (
+        <div className="replan-keep-card">
+          <div className="flex items-center gap-2">
+            <span className="replan-keep-orb">
+              <Check size={15} />
+            </span>
+            <div className="flex flex-col">
+              <span className="text-[15px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                现有步骤依然顺手，继续按原计划推进就好
+              </span>
+              <span className="subtle-text">确认后会刷新观察起点，近期不会重复打扰</span>
+            </div>
+          </div>
+
+          {draft.card.keep_reason && (
+            <p className="m-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--text-1)' }}>
+              {draft.card.keep_reason}
+            </p>
+          )}
+        </div>
+      ) : (
+        <fieldset disabled={busy} className="m-0 flex flex-col gap-3 border-0 p-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[13px] font-semibold" style={{ color: 'var(--text-1)' }}>
+              建议替换后的剩余步骤（2–6 步，每步 2–60 分 · 共 {totalMinutes} 分钟）
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {steps.map((s, idx) => (
+              <div key={idx} className="flex items-start gap-2">
+                <span
+                  className="mt-1.5 inline-flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-xs font-medium"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent-solid)' }}
+                >
+                  {idx + 1}
+                </span>
+                <AutoResizeTextarea
+                  aria-label={`新步骤${idx + 1}`}
+                  className="flex-1"
+                  value={s.title}
+                  onChange={(val) =>
+                    setSteps(steps.map((x, j) => (j === idx ? { ...x, title: val } : x)))
+                  }
+                />
+                <div className="flex flex-shrink-0 items-center gap-1 pt-0.5">
+                  <input
+                    type="number"
+                    min={2}
+                    max={60}
+                    aria-label="预计分钟"
+                    className="field-input text-center tabular-nums"
+                    style={{ width: 62, padding: '7px 6px' }}
+                    value={s.est_minutes}
+                    onChange={(e) =>
+                      setSteps(
+                        steps.map((x, j) => (j === idx ? { ...x, est_minutes: Number(e.target.value) } : x)),
+                      )
+                    }
+                  />
+                  <span className="subtle-text">分</span>
+                </div>
+                {steps.length > 2 && (
+                  <button
+                    type="button"
+                    aria-label="移除该步骤"
+                    className="icon-btn mt-1"
+                    onClick={() => setSteps(steps.filter((_, j) => j !== idx))}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {steps.length < 6 && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm self-start"
+                onClick={() => setSteps([...steps, { title: '', est_minutes: 5 }])}
+              >
+                <Plus size={14} />
+                加一步
+              </button>
+            )}
+          </div>
+
+          {draft.base_snapshot.remaining_steps.length > 0 && (
+            <div className="deferred-box">
+              <button
+                type="button"
+                className="deferred-toggle"
+                aria-expanded={oldOpen}
+                onClick={() => setOldOpen((v) => !v)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {oldOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span>对照原来的剩余步骤（{draft.base_snapshot.remaining_steps.length}）</span>
+                </span>
+                <span className="subtle-text">确认后替换为上方新步骤</span>
+              </button>
+              <AnimatePresence initial={false}>
+                {oldOpen && (
+                  <motion.ul
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="deferred-list"
+                  >
+                    {draft.base_snapshot.remaining_steps.map((old) => (
+                      <li key={old.id} className="deferred-item">
+                        <span className="deferred-dot" aria-hidden="true" />
+                        <span className="line-through opacity-75">
+                          {old.title}（{old.est_minutes} 分）
+                        </span>
+                      </li>
+                    ))}
+                  </motion.ul>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
+        </fieldset>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>
+          取消
+        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isKeep ? (
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => void handleKeep()}
+            >
+              <Check size={14} />
+              {busy ? '正在确认…' : '保持原计划不变'}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-glass"
+                disabled={busy}
+                onClick={() => void handleKeep()}
+              >
+                先保持原计划
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy || adjustInvalid}
+                onClick={() => void handleAdopt()}
+              >
+                <Check size={14} />
+                {busy ? '正在保存…' : '确认采用新方案'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function ReplanPanel() {
+  const w = useWorkspace()
+  const [browserDragOver, setBrowserDragOver] = useState(false)
+  const [previewMaterial, setPreviewMaterial] = useState<ContextSourceMeta | null>(null)
+  const [imageTipVisible, setImageTipVisible] = useState(false)
+
+  const isGoal = !!w.replanGoalId || !!w.replanDraft
+  const goal = w.replanGoalId
+    ? w.data.goals.find((g) => g.id === w.replanGoalId && !g.is_deleted)
+    : undefined
+  const task = w.replanTaskId
+    ? w.data.tasks.find((t) => t.id === w.replanTaskId && !t.is_deleted)
+    : undefined
+
+  const isDragging = browserDragOver || (w.dragHover && w.activeContextTarget.scope === 'planning')
+  const aiReady = w.hasKey && w.data.settings.disclosure_accepted
+
+  // 准备页客观上下文汇总
+  const goalStages = goal ? w.data.stages.filter((s) => s.goal_id === goal.id && !s.is_deleted) : []
+  const goalTasks = goal ? w.data.tasks.filter((t) => t.goal_id === goal.id && !t.is_deleted) : []
+  const unexpandedStages = goalStages.filter(
+    (st) => st.status === 'unexpanded' && !goalTasks.some((t) => t.stage_id === st.id),
+  )
+  const protectedStageCount = goalStages.length - unexpandedStages.length
+
+  const taskSteps = task ? w.data.micro_steps.filter((s) => s.task_id === task.id && !s.is_deleted) : []
+  const completedTaskSteps = taskSteps.filter((s) => s.status === 'completed')
+  const remainingTaskSteps = taskSteps.filter((s) => s.status !== 'completed')
+  const taskStepIds = new Set(
+    task ? w.data.micro_steps.filter((s) => s.task_id === task.id).map((s) => s.id) : [],
+  )
+  const taskEffortSec = task
+    ? w.data.step_sessions.reduce(
+        (sum, s) => sum + (!s.deducted_for_distraction && taskStepIds.has(s.micro_step_id) ? s.duration_sec : 0),
+        0,
+      )
+    : 0
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const imgItem = items.find((item) => item.type.startsWith('image/'))
+    if (imgItem) {
+      const file = imgItem.getAsFile()
+      if (file) {
+        e.preventDefault()
+        setImageTipVisible(true)
+        void w.addContextImage(file)
+        return
+      }
+    }
+    const pasted = e.clipboardData?.getData('text') ?? ''
+    if (pasted.length > 1200) {
+      e.preventDefault()
+      void w.addContextPaste(pasted)
+    }
+  }
+
+  return (
+    <>
+      <motion.section
+        key="replan-stage"
+        initial={{ opacity: 0, y: 12, scale: 0.985 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 8, scale: 0.98 }}
+        className={`glass-card stage-card-compact scroll-area relative flex flex-col gap-4 ${
+          isDragging ? 'drag-active' : ''
+        }`}
+        onDragOver={(e) => {
+          e.preventDefault()
+          setBrowserDragOver(true)
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setBrowserDragOver(false)
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          setBrowserDragOver(false)
+          if (e.dataTransfer?.files?.length) {
+            void w.dropContextFiles(e.dataTransfer)
+          }
+        }}
+      >
+        <AnimatePresence>
+          {isDragging && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="drag-drop-overlay"
+            >
+              <div className="drag-drop-badge">
+                <Upload size={22} style={{ color: 'var(--accent-solid)' }} />
+                <span className="text-[15px] font-semibold">松开手，加为本次重评参考资料</span>
+                <span className="subtle-text">支持报错截图、文档、代码或文件夹</span>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {w.replanDraft ? (
+          <ReplanGoalReviewCard draft={w.replanDraft} />
+        ) : w.replanTaskDraft ? (
+          <ReplanTaskReviewCard draft={w.replanTaskDraft} />
+        ) : (
+          <div className="flex flex-col gap-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col gap-1">
+                <span className="focus-meta-pill self-start">
+                  {isGoal ? <Compass size={12.5} /> : <RefreshCw size={12} />}
+                  {isGoal ? '长期目标 · 补充进展与路线重评' : '眼前的事 · 剩余步骤调整'}
+                </span>
+                <h2 className="m-0 pt-1 text-xl font-semibold tracking-tight">
+                  {goal?.title ?? task?.title ?? '重新评估当前计划'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="关闭重评"
+                disabled={w.pending}
+                onClick={w.cancel}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* 当前状态客观摘要 */}
+            <div className="replan-summary-box">
+              {isGoal && goal ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                    {goal.horizon && <span className="goal-horizon-pill">{goal.horizon}</span>}
+                    {formatBudgetLabel(goal.weekly_budget_min) && (
+                      <span className="profile-summary-pill">
+                        {formatBudgetLabel(goal.weekly_budget_min)}
+                      </span>
+                    )}
+                    <span className="subtle-text">
+                      已展开 {protectedStageCount} 个阶段（保留不动）· 待评估 {unexpandedStages.length} 个未展开阶段
+                    </span>
+                  </div>
+                  {unexpandedStages.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {unexpandedStages.map((st) => (
+                        <span key={st.id} className="memory-tag">
+                          {st.timeframe ? `${st.timeframe} · ` : ''}
+                          {st.title}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : task ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                    <span className="profile-summary-pill accent">
+                      已完成 {completedTaskSteps.length} 步
+                    </span>
+                    <span className="profile-summary-pill">
+                      已累计投入 {formatEffortMinutes(taskEffortSec)}
+                    </span>
+                    <span className="subtle-text">
+                      待评估 {remainingTaskSteps.length} 个未完成步骤
+                    </span>
+                  </div>
+                  {remainingTaskSteps.length > 0 && (
+                    <div className="flex flex-col gap-1 pt-1">
+                      {remainingTaskSteps.slice(0, 4).map((s) => (
+                        <span key={s.id} className="subtle-text truncate">
+                          · {s.title}（约 {s.est_minutes} 分）
+                        </span>
+                      ))}
+                      {remainingTaskSteps.length > 4 && (
+                        <span className="subtle-text">等共 {remainingTaskSteps.length} 步</span>
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            {/* 近况补充输入 */}
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="replan-update-input" className="text-[13px] font-medium" style={{ color: 'var(--text-1)' }}>
+                近况或变化说明（选填）
+              </label>
+              <textarea
+                id="replan-update-input"
+                autoFocus
+                rows={3}
+                disabled={w.loading || w.pending}
+                className="field-textarea text-[14px]"
+                placeholder={
+                  isGoal
+                    ? '比如“最近两周加班，每周只能抽出 3 小时”或“第 1 阶段已经比预期熟练了”…'
+                    : '比如“做到一半遇到新的报错截图”或“今天只剩 20 分钟，想先收个尾”…（支持 Ctrl+V 粘贴截图）'
+                }
+                value={w.replanUpdate}
+                onPaste={handlePaste}
+                onChange={(e) => w.setReplanUpdate(e.target.value)}
+              />
+            </div>
+
+            {/* 挂载新截图/文档 + 资料库联动 */}
+            <ContextMaterialsBar
+              sources={w.planningSources}
+              disabled={w.loading || w.pending}
+              compact
+              imageTipVisible={imageTipVisible}
+              onImageAdded={() => setImageTipVisible(true)}
+              onDismissImageTip={() => setImageTipVisible(false)}
+              onPreview={setPreviewMaterial}
+            />
+
+            {w.loading && (
+              <div role="status" className="refine-status-bar">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="guard-dot watching flex-shrink-0" />
+                  <span className="muted-text truncate">
+                    {w.activity?.message || '正在结合你的实际进度与手头资料重新评估…'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm flex-shrink-0"
+                  onClick={w.cancel}
+                >
+                  取消
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {!aiReady ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => w.setSettingsOpen(true)}
+                >
+                  <SlidersHorizontal size={13} />
+                  {w.hasKey ? '开启 AI 联网后即可重新评估' : '填写 API Key 后即可重新评估'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={w.loading || w.pending}
+                  onClick={w.cancel}
+                >
+                  先不调整
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={w.loading || w.pending || (!goal && !task)}
+                onClick={() => {
+                  if (!aiReady) {
+                    w.setSettingsOpen(true)
+                    return
+                  }
+                  void w.submitReplan()
+                }}
+              >
+                <Sparkles size={14} />
+                {w.loading ? '正在重新评估…' : '请 AI 重新评估'}
+              </button>
+            </div>
           </div>
         )}
       </motion.section>

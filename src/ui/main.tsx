@@ -2,7 +2,13 @@ import { createRoot } from 'react-dom/client'
 import { Component, useEffect, useState, useRef, type ReactNode } from 'react'
 import { ExecutionPrefs } from './ExecutionPrefs'
 import { GoalTree } from './GoalTree'
-import { DraftEditor, Icebreaker, type EditorActions } from './PlanCards'
+import {
+  DraftEditor,
+  HealthSignalBanner,
+  Icebreaker,
+  ReplanPanel,
+  type EditorActions,
+} from './PlanCards'
 import {
   AnimatePresence,
   motion,
@@ -34,6 +40,7 @@ import {
   Compass,
   ArrowRight,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react'
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
 import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
@@ -235,6 +242,7 @@ function Achievement({ seconds, done }: { seconds: number; done: number }) {
 function SplitPanel(
   w: EditorActions & {
     source: string
+    taskId?: string
     step: { title: string; stuck_count: number }
     loading: boolean
     activityMessage?: string
@@ -243,6 +251,7 @@ function SplitPanel(
     draft?: Draft | null
     split: (id: string, reason?: string) => unknown
     chooseReason: (reason: string) => unknown
+    onReplanTask?: (taskId: string) => unknown
     embedded?: boolean
   },
 ) {
@@ -316,28 +325,56 @@ function SplitPanel(
             value={extra}
             onChange={(e) => setExtra(e.target.value)}
           />
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button type="button" className="btn btn-ghost" onClick={w.cancel}>
-              回到原步骤
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!reason}
-              onClick={() => w.split(w.source, (reason + ' ' + extra).trim())}
-            >
-              再拆细一点
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div>
+              {!w.embedded && w.taskId && w.onReplanTask && (
+                <button
+                  type="button"
+                  className="btn btn-glass btn-sm"
+                  onClick={() => w.onReplanTask!(w.taskId!)}
+                >
+                  <RefreshCw size={12.5} />
+                  顺手重排剩下几步
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" className="btn btn-ghost" onClick={w.cancel}>
+                回到原步骤
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!reason}
+                onClick={() => w.split(w.source, (reason + ' ' + extra).trim())}
+              >
+                再拆细一点
+              </button>
+            </div>
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" className="btn btn-ghost" onClick={w.cancel}>
-            回到原步骤
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => w.split(w.source)}>
-            再试一次
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            {!w.embedded && w.taskId && w.onReplanTask && (
+              <button
+                type="button"
+                className="btn btn-glass btn-sm"
+                onClick={() => w.onReplanTask!(w.taskId!)}
+              >
+                <RefreshCw size={12.5} />
+                顺手重排剩下几步
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn btn-ghost" onClick={w.cancel}>
+              回到原步骤
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => w.split(w.source)}>
+              再试一次
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -374,9 +411,19 @@ function FocusStage() {
   const pct = totalTodaySteps > 0 ? Math.min(100, Math.round((done / totalTodaySteps) * 100)) : 0
 
   const isRunning = !!(active && !w.waiting && currentStep?.id === active)
+  const isAnyTimerRunning = !!(active && !w.waiting)
   const splitStep = w.source ? d.micro_steps.find((s) => s.id === w.source) : undefined
   const hasPendingTarget = !w.source && !!w.target
-  const inW1Flow = !w.source && !w.target && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
+  const inReplan = !!(w.replanGoalId || w.replanTaskId || w.replanDraft || w.replanTaskDraft)
+  const inW1Flow =
+    !w.source && !w.target && !inReplan && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
+  const stageHealthSignal =
+    !isAnyTimerRunning && !inReplan && !inW1Flow && !w.source && !hasPendingTarget && currentTask
+      ? (w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === currentTask.id) ??
+        (currentTask.goal_id
+          ? w.healthSignals.find((h) => h.entity === 'goal' && h.entity_id === currentTask.goal_id)
+          : undefined))
+      : undefined
 
   return (
     <div className="stage-container">
@@ -425,11 +472,15 @@ function FocusStage() {
       {/* 中央绝对主角：同一时刻只呈现一件事 */}
       <div className="stage-center">
         <AnimatePresence mode="wait">
-          {w.source ? (
+          {inReplan ? (
+            <ReplanPanel key="replan" />
+          ) : w.source ? (
             splitStep ? (
               <SplitPanel
                 key={'split-' + w.source}
                 {...w}
+                taskId={splitStep.task_id}
+                onReplanTask={w.openReplanTask}
                 activityMessage={w.activity?.message}
                 step={splitStep}
               />
@@ -575,40 +626,63 @@ function FocusStage() {
                 >
                   <GuardSwitch label="轻提醒 · 走神时轻声拉回" />
 
-                  {!desktop && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => simulate('distraction')}
-                        >
-                          模拟走神
-                        </button>
-                      )}
-                      {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => simulate('idle')}
-                        >
-                          模拟空闲
-                        </button>
-                      )}
-                      {w.guardState === 'idle_paused' && !w.card && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => simulate('returned')}
-                        >
-                          模拟归来
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!isAnyTimerRunning && currentTask && currentTask.status === 'active' && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={w.waiting || !!w.target}
+                        onClick={() => w.openReplanTask(currentTask.id)}
+                      >
+                        <RefreshCw size={12.5} />
+                        调整剩余步骤
+                      </button>
+                    )}
+
+                    {!desktop && (
+                      <>
+                        {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => simulate('distraction')}
+                          >
+                            模拟走神
+                          </button>
+                        )}
+                        {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => simulate('idle')}
+                          >
+                            模拟空闲
+                          </button>
+                        )}
+                        {w.guardState === 'idle_paused' && !w.card && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => simulate('returned')}
+                          >
+                            模拟归来
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               </motion.section>
             )
+          )}
+        </AnimatePresence>
+
+        {/* 自然断点轻健康建议条（计时中绝对隐藏） */}
+        <AnimatePresence>
+          {stageHealthSignal && (
+            <div className="w-full">
+              <HealthSignalBanner key={stageHealthSignal.key} signal={stageHealthSignal} compact />
+            </div>
           )}
         </AnimatePresence>
       </div>

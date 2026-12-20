@@ -17,10 +17,11 @@ import {
   Target,
   MessageCircle,
   FolderOpen,
+  RefreshCw,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { useWorkspace, type PlannerTab } from '../orchestrator/useFocusStore'
-import { DraftEditor } from './PlanCards'
+import { DraftEditor, HealthSignalBanner } from './PlanCards'
 import { ThoughtChat } from './ThoughtChat'
 import { MaterialLibrary } from './MaterialLibrary'
 
@@ -140,6 +141,11 @@ function TaskCard({ taskId }: { taskId: string }) {
   const doneCount = steps.filter((s) => s.status === 'completed').length
   const nextStep = steps.find((s) => s.status !== 'completed')
   const pendingSplit = task.status === 'pending_split'
+  const isTimerRunning = !!(w.data.active_timer_state && !w.waiting)
+  const taskSignal = !isTimerRunning
+    ? w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === task.id)
+    : undefined
+  const canReplanTask = task.status === 'active' && !!nextStep
 
   return (
     <div className="plan-item-card flex flex-col gap-3">
@@ -240,6 +246,8 @@ function TaskCard({ taskId }: { taskId: string }) {
           <ConfirmDelete parent="task" id={task.id} label="删除任务" />
         </div>
       </div>
+
+      {taskSignal && <HealthSignalBanner signal={taskSignal} compact />}
 
       <AnimatePresence initial={false}>
         {expanded && (
@@ -362,10 +370,10 @@ function TaskCard({ taskId }: { taskId: string }) {
               ))}
 
               {!pendingSplit && (
-                <div className="pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   {addingStep ? (
                     <form
-                      className="flex items-center gap-2"
+                      className="flex flex-1 items-center gap-2"
                       onSubmit={(e) => {
                         e.preventDefault()
                         const trimmed = newStep.trim()
@@ -409,6 +417,19 @@ function TaskCard({ taskId }: { taskId: string }) {
                       加一步
                     </button>
                   )}
+
+                  {canReplanTask && !addingStep && (
+                    <button
+                      type="button"
+                      className="btn btn-glass btn-sm"
+                      disabled={isTimerRunning || w.refining}
+                      title={isTimerRunning ? '暂停计时后可调整剩余步骤' : '结合近况与资料重新调整未完成的步骤'}
+                      onClick={() => w.openReplanTask(task.id)}
+                    >
+                      <RefreshCw size={12.5} />
+                      调整剩余步骤
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -430,13 +451,21 @@ function GoalCard({ goalId }: { goalId: string }) {
   if (!goal || goal.is_deleted) return null
 
   const stages = w.data.stages.filter((s) => !s.is_deleted && s.goal_id === goal.id)
-  const directTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === goal.id && t.stage_id === null)
+  const goalTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === goal.id)
+  const directTasks = goalTasks.filter((t) => t.stage_id === null)
+  const hasUnexpandedStage = stages.some(
+    (st) => st.status === 'unexpanded' && !goalTasks.some((t) => t.stage_id === st.id),
+  )
+  const isTimerRunning = !!(w.data.active_timer_state && !w.waiting)
+  const goalSignal = !isTimerRunning
+    ? w.healthSignals.find((h) => h.entity === 'goal' && h.entity_id === goal.id)
+    : undefined
   const horizon = goal.horizon?.trim()
   const feasibility = goal.feasibility_note?.trim()
 
   return (
     <div className="glass-soft flex flex-col gap-3.5 p-5">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           className="icon-btn"
@@ -472,16 +501,32 @@ function GoalCard({ goalId }: { goalId: string }) {
           )}
         </div>
 
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="编辑目标标题"
-          onClick={() => setEditingTitle(true)}
-        >
-          <Pencil size={13} />
-        </button>
-        <ConfirmDelete parent="goal" id={goal.id} label="删除目标" />
+        <div className="flex flex-shrink-0 items-center gap-1">
+          {goal.status === 'active' && hasUnexpandedStage && (
+            <button
+              type="button"
+              className="btn btn-glass btn-sm"
+              disabled={w.refining}
+              title="补充近期进展，请 AI 评估是否需要调整后续阶段路线"
+              onClick={() => w.openReplanGoal(goal.id)}
+            >
+              <RefreshCw size={12.5} />
+              补充进展 / 调整路线
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="编辑目标标题"
+            onClick={() => setEditingTitle(true)}
+          >
+            <Pencil size={13} />
+          </button>
+          <ConfirmDelete parent="goal" id={goal.id} label="删除目标" />
+        </div>
       </div>
+
+      {goalSignal && <HealthSignalBanner signal={goalSignal} compact />}
 
       {expanded && (
         <div className="flex flex-col gap-3.5 pl-3">

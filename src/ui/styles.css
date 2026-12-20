@@ -3953,3 +3953,411 @@ select:focus-visible {
   background: var(--surface-soft);
   box-shadow: inset 0 0 0 1px var(--hairline-soft);
 }
+
+/* ==========================================================================
+   v0.3 阶段 5：思绪可视化减压积木 · 双尺度重评卡片 · 自然断点轻健康建议条
+   ========================================================================== */
+
+/* 1. thought_map（思绪与压力源关系图） */
+.thought-map-card {
+  gap: 10px;
+}
+
+.thought-map-center-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.thought-map-center {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  text-align: center;
+  background: linear-gradient(145deg, var(--accent-soft) 0%, var(--surface-glass-strong) 80%);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.2px var(--accent-soft-strong);
+}
+
+.thought-map-center-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-solid);
+  letter-spacing: 0.02em;
+}
+
+.thought-map-center-text {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text-1);
+}
+
+.thought-map-stem {
+  width: 1.5px;
+  height: 12px;
+  background: var(--accent-soft-strong);
+  border-radius: 999px;
+}
+
+.thought-map-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.thought-branch-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 15px;
+  text-align: left;
+  background: var(--surface-glass);
+  color: var(--text-1);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1px var(--hairline-soft);
+  transition:
+    background 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.14s ease;
+}
+
+.thought-branch-card:hover:not(:disabled) {
+  background: var(--surface-glass-strong);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.2px var(--accent-soft-strong),
+    var(--shadow-soft);
+}
+
+.thought-branch-card.selected {
+  background: linear-gradient(155deg, var(--accent-soft) 0%, var(--surface-glass-strong) 85%);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.5px var(--accent-solid);
+}
+
+.thought-branch-card:disabled {
+  cursor: default;
+  opacity: 0.82;
+}
+
+.thought-branch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.thought-branch-badge.kind-core {
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+}
+
+.thought-branch-badge.kind-worry {
+  background: var(--warm-bg);
+  color: var(--warm-text);
+}
+
+.thought-branch-badge.kind-defer {
+  background: var(--surface-subtle);
+  color: var(--text-2);
+}
+
+.thought-branch-badge.kind-outlet {
+  background: color-mix(in srgb, var(--accent-solid) 14%, transparent);
+  color: var(--accent-solid);
+}
+
+.thought-branch-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-2);
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.thought-branch-card:hover:not(:disabled) .thought-branch-go,
+.thought-branch-card.selected .thought-branch-go {
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+}
+
+.thought-branch-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.48;
+  color: var(--text-1);
+}
+
+.thought-branch-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+/* 2. resistance_meter（阻力温度与零压试探卡） */
+.resistance-card {
+  gap: 11px;
+}
+
+.resistance-icon.tier-low {
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+}
+
+.resistance-icon.tier-medium {
+  background: var(--warm-bg);
+  color: var(--warm-text);
+}
+
+.resistance-icon.tier-high {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.resistance-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.resistance-tier-pill.tier-low {
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+}
+
+.resistance-tier-pill.tier-medium {
+  background: var(--warm-bg);
+  color: var(--warm-text);
+}
+
+.resistance-tier-pill.tier-high {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.resistance-meter-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--surface-glass);
+  box-shadow: inset 0 0 0 1px var(--hairline-soft);
+}
+
+.resistance-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.resistance-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.resistance-fill.tier-low {
+  background: linear-gradient(90deg, var(--accent-start), var(--accent-end));
+}
+
+.resistance-fill.tier-medium {
+  background: linear-gradient(90deg, #d7a65b, #c8873d);
+}
+
+.resistance-fill.tier-high {
+  background: linear-gradient(90deg, #d89b60, #c86464);
+}
+
+.resistance-reframe {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: var(--accent-soft);
+  color: var(--text-1);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.resistance-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.resistance-tiny-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: var(--surface-glass);
+  color: var(--text-1);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1px var(--hairline-soft);
+  transition:
+    background 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.12s ease;
+}
+
+.resistance-tiny-btn:hover:not(:disabled) {
+  background: var(--surface-glass-strong);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.2px var(--accent-soft-strong);
+  transform: translateY(-1px);
+}
+
+.resistance-tiny-btn.selected {
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.5px var(--accent-solid);
+}
+
+.resistance-tiny-btn:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.resistance-tiny-min {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.resistance-tiny-arrow {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: color 0.15s ease;
+}
+
+.resistance-tiny-btn:hover:not(:disabled) .resistance-tiny-arrow,
+.resistance-tiny-btn.selected .resistance-tiny-arrow {
+  color: var(--accent-solid);
+}
+
+/* 3. 双尺度重评卡片（ReplanPanel） */
+.replan-summary-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px;
+  border-radius: 15px;
+  background: var(--surface-soft);
+  box-shadow: inset 0 0 0 1px var(--hairline-soft);
+}
+
+.replan-protect-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  background: var(--surface-subtle);
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.replan-keep-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 16px 18px;
+  border-radius: 18px;
+  background: linear-gradient(145deg, var(--accent-soft) 0%, var(--surface-glass-strong) 80%);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.4px var(--accent-soft-strong);
+}
+
+.replan-keep-orb {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-solid);
+  color: var(--accent-text);
+}
+
+/* 4. 自然断点轻健康建议条 */
+.health-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--surface-glass);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1px var(--accent-soft-strong),
+    var(--shadow-soft);
+}
+
+.health-banner.is-compact {
+  padding: 9px 12px;
+  border-radius: 15px;
+}
+
+.health-banner.is-thought {
+  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--surface-glass) 78%);
+}
+
+.health-banner-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent-solid);
+}
+
+.health-banner-icon.is-thought {
+  background: var(--accent-soft-strong);
+}
