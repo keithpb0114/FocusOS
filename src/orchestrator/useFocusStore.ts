@@ -796,7 +796,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         key ?? '',
         controller,
         get().planningSources,
-        { boundTaskId: taskId, boundGoalId: goalId },
+        { boundTaskId: taskId, boundGoalId: goalId, reviewedAt: review?.reviewed_at },
         (activity) => {
           if (token === generation) set({ activity })
         },
@@ -1414,7 +1414,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     if (!g) throw new Error('这个目标已不可调整')
     if (timed && data.tasks.some((t) => t.id === timed.task_id && t.goal_id === id))
       throw new Error('请先暂停这个目标的计时')
-    const base_snapshot = goalSnapshot(data, g)
+    const base_snapshot = goalSnapshot(data, g, reviewed_at)
     if (!base_snapshot.unexpanded_stages.length) throw new Error('没有待展开的阶段')
     return { id, entity, base_snapshot, reviewed_at }
   }

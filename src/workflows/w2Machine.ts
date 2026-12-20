@@ -2,7 +2,7 @@ import type { AiMemoryEntry, ExecutionPreferences, Goal, Stage, MicroStep, Task 
 import type { RequestSpec } from './schemas'
 import { assemble, assembleReplan } from './prompts'
 import type { DataState } from '../domain/entities'
-import { taskFacts, goalFacts, goalSnapshot, taskSnapshot } from '../domain/planHealth'
+import { taskFacts, goalFacts, goalFeedback, goalSnapshot, taskSnapshot } from '../domain/planHealth'
 
 export function requestReplanTask(data: DataState, task: Task, update: string): RequestSpec {
   const mode = data.execution_preferences.step_mode
@@ -38,18 +38,7 @@ export function requestReplanTask(data: DataState, task: Task, update: string): 
 }
 export function requestReplanGoal(data: DataState, goal: Goal, update: string, now: number): RequestSpec {
   const mode = data.execution_preferences.step_mode
-  const snapshot = goalSnapshot(data, goal)
-  const start = goal.replan_baseline_at ?? goal.created_at
-  const tasks = new Set(data.tasks.filter((t) => t.goal_id === goal.id && !t.is_deleted).map((t) => t.id))
-  const steps = new Set(data.micro_steps.filter((s) => tasks.has(s.task_id)).map((s) => s.id))
-  const epochEffectiveSec = data.step_sessions.reduce(
-    (n, s) =>
-      n +
-      (!s.deducted_for_distraction && steps.has(s.micro_step_id) && s.ended_at >= start && s.ended_at <= now
-        ? s.duration_sec
-        : 0),
-    0,
-  )
+  const snapshot = goalSnapshot(data, goal, now)
   return {
     workflow: 'REPLAN_GOAL',
     mode,
@@ -61,8 +50,7 @@ export function requestReplanGoal(data: DataState, goal: Goal, update: string, n
       horizon: goal.horizon,
       weekly_budget_min: goal.weekly_budget_min,
       feasibility_note: goal.feasibility_note,
-      epochStart: start,
-      epochEffectiveSec,
+      ...goalFeedback(data, goal, now),
       stages: data.stages
         .filter((s) => s.goal_id === goal.id && !s.is_deleted)
         .sort((a, b) => a.sort_order - b.sort_order)

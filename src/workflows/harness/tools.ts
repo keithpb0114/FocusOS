@@ -77,72 +77,107 @@ export const harnessTools = (Object.keys(schemas) as Name[]).map((name) => {
 interface Part {
   text: string
   id?: string
-  mode?: 'list' | 'partial' | 'full'
+  mode?: 'list' | 'partial' | 'full' | 'failed'
   truncated?: boolean
 }
 export interface ToolResult {
   parts: Part[]
   trace: HarnessTraceEntry
   error?: string
-  failedIds?: string[]
 }
 export function failedTool(error = '资料读取失败，可换一种方式或请用户补充', id?: string): ToolResult {
   return {
-    parts: [],
+    parts: id ? [{ id, text: error, mode: 'failed' }] : [],
     trace: { kind: 'reading_file', label: '未能完成查阅', status: 'failed' },
     error,
-    failedIds: id ? [id] : [],
   }
 }
 export function dataBlock(text: string) {
   return '<reference_data>\n' + text.replaceAll('<', '＜').replaceAll('>', '＞') + '\n</reference_data>'
 }
+function sourceMessage(part: Part, clean: string, room: number) {
+  const encode = (body: string, coverage: string, truncated: boolean) =>
+    JSON.stringify({
+      source_id: part.id,
+      coverage,
+      truncated,
+      limit_note: part.truncated ? '返回范围有限；若已达解析上限，无法继续翻页。' : undefined,
+      content: body,
+    })
+  const fixed = part.mode === 'failed' ? 'failed' : part.mode === 'list' ? 'listed' : undefined
+  let truncated = !!part.truncated
+  let body = clean
+  const initial = fixed ?? (truncated || part.mode === 'partial' ? 'partial' : 'full')
+  if (clean.length > room || encode(clean, initial, truncated).length > room) {
+    // Fit the serialized JSON, including escaping, without ever slicing its envelope.
+    truncated = true
+    let low = 0,
+      high = Math.min(clean.length, room)
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2)
+      if (encode(clean.slice(0, mid), fixed ?? 'partial', true).length <= room) low = mid
+      else high = mid - 1
+    }
+    body = clean.slice(0, low)
+  }
+  const coverage = fixed ?? (!substantive(body) ? 'empty' : truncated ? 'partial' : initial)
+  const message = encode(body, coverage, truncated)
+  if (message.length <= room) return { message, coverage, truncated }
+}
+
 export class ToolBudget {
   private remaining = 18000
   get exhausted() {
-    return this.remaining < 64
+    return this.remaining < 128
   }
   render(result: ToolResult, ledger: EvidenceLedger, pending = 0) {
-    for (const id of result.failedIds ?? []) ledger.record(id, 'failed')
-    // Leave space to close sibling calls even when this excerpt fills the budget.
     const limit = Math.min(
       3500,
-      Math.max(this.remaining - pending * 64, Math.floor(this.remaining / (pending + 1))),
+      Math.max(this.remaining - pending * 256, Math.floor(this.remaining / (pending + 1))),
     )
     const room = limit - dataBlock('').length
     if (room < 1) {
       result.trace.status = 'failed'
       return ''
     }
+    const multi = result.parts.length > 1 && !!result.parts[0].id
     let out = ''
-    let partial = !!result.failedIds?.length
-    for (const part of result.parts) {
+    let partial = false,
+      delivered = false
+    for (const [index, part] of result.parts.entries()) {
       const clean = redactContext(part.text)
-      const prefix = (out ? '\n' : '') + (part.id ? '[' + part.id + '] ' : '')
-      const space = room - out.length - prefix.length
-      if (space <= 0) {
+      const separator = out ? (multi ? ',' : '\n') : ''
+      const space = room - out.length - separator.length - (multi ? 2 : 0)
+      if (!part.id) {
+        if (space <= 0) break
+        out += separator + clean.slice(0, space)
+        delivered ||= !!clean.trim()
+        partial ||= clean.length > space
+        continue
+      }
+      // Share space between hits, so one long excerpt cannot hide the other sources.
+      const share = Math.floor(space / (result.parts.length - index))
+      const item = sourceMessage(part, clean, Math.min(space, Math.max(256, share)))
+      if (!item) {
         partial = true
         break
       }
-      if (!substantive(clean, space)) continue
-      const body = clean.slice(0, space)
-      const clipped = !!part.truncated || body.length < clean.length
-      out += prefix + body
-      partial ||= clipped || part.mode === 'partial'
-      if (part.id && part.mode)
-        ledger.record(
-          part.id,
-          part.mode === 'list'
-            ? 'listed_only'
-            : clipped
-              ? 'truncated'
-              : part.mode === 'full'
-                ? 'read_full'
-                : 'read_partial',
-        )
+      out += separator + item.message
+      const { coverage, truncated } = item
+      if (coverage === 'failed') ledger.record(part.id, 'failed')
+      else if (coverage === 'listed') ledger.record(part.id, 'listed_only')
+      else if (coverage !== 'empty')
+        ledger.record(part.id, truncated ? 'truncated' : coverage === 'full' ? 'read_full' : 'read_partial')
+      delivered ||= coverage !== 'empty' && coverage !== 'failed'
+      partial ||= truncated || coverage === 'partial' || coverage === 'failed'
     }
-    result.trace.status = result.error ? 'failed' : !out ? 'empty' : partial ? 'partial' : 'ok'
-    const content = dataBlock((result.error || out || '没有找到匹配内容').slice(0, room))
+    result.trace.status = result.error ? 'failed' : !delivered ? 'empty' : partial ? 'partial' : 'ok'
+    const payload = out
+      ? multi
+        ? '[' + out + ']'
+        : out
+      : (result.error || '没有找到匹配内容').slice(0, room)
+    const content = dataBlock(payload)
     this.remaining -= content.length
     return content
   }
@@ -186,7 +221,7 @@ export async function executeTool(
   }[kind]
   activity(kind, source && name === 'read_attached_excerpt' ? '正在翻阅' + subject + '…' : message)
   const trace: HarnessTraceEntry = { kind, label, status: 'ok' }
-  const done = (parts: Part[], failedIds?: string[]): ToolResult => ({ trace, parts, failedIds })
+  const done = (parts: Part[]): ToolResult => ({ trace, parts })
   try {
     signal.throwIfAborted()
     switch (name) {
@@ -249,28 +284,30 @@ export async function executeTool(
       }
       case 'search_attached_content': {
         const a = schemas[name].parse(raw)
-        const parts: Part[] = [],
-          failures: string[] = []
+        const parts: Part[] = []
+        let count = 0
         const max = a.max_hits ?? 10
         const targets = id ? [id] : new Set([...scope.requiredSourceIds, ...scope.allowedSourceIds])
         for (const sid of targets) {
           signal.throwIfAborted()
-          if (parts.length >= max) break
+          if (count >= max) break
           if (scope.sources.find((s) => s.id === sid)?.availability === 'missing') {
-            failures.push(sid)
+            parts.push({ id: sid, text: '', mode: 'failed' })
             continue
           }
           try {
-            const hits = await host.searchText(sid, a.query, max - parts.length, signal)
-            for (const hit of hits.slice(0, max - parts.length))
-              if (hit.text.trim())
-                parts.push({ id: sid, text: hit.text, mode: 'partial', truncated: hit.truncated })
+            const hits = (await host.searchText(sid, a.query, max - count, signal)).slice(0, max - count)
+            if (!hits.length) parts.push({ id: sid, text: '', mode: 'partial' })
+            for (const hit of hits)
+              parts.push({ id: sid, text: hit.text, mode: 'partial', truncated: hit.truncated })
+            count += hits.length
           } catch {
-            failures.push(sid)
+            parts.push({ id: sid, text: '', mode: 'failed' })
           }
         }
-        if (!parts.length && failures.length) return { ...failedTool(), trace, failedIds: failures }
-        return done(parts, failures)
+        if (parts.length && parts.every((p) => p.mode === 'failed'))
+          return { ...failedTool(), trace, parts }
+        return done(parts)
       }
       case 'inspect_workspace_state': {
         const a = schemas[name].parse(raw)

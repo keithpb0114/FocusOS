@@ -121,6 +121,8 @@ export function confirmKeepCurrentPlan(
       id: draft.id,
       entity: draft.entity,
       expected_baseline_at: draft.base_snapshot.replan_baseline_at,
+      base_snapshot: draft.base_snapshot,
+      reviewed_at: draft.reviewed_at,
       now: Date.now(),
       ...(draft.entity === 'goal' && { revised_weekly_budget_min: revisedWeeklyBudgetMin }),
     }),

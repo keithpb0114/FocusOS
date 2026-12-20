@@ -1,7 +1,7 @@
 import type { ContextBridge } from '../adapters/contextBridge'
 import type { ContextSourceMeta } from '../domain/context'
 import type { DataState } from '../domain/entities'
-import { goalFacts, taskFacts } from '../domain/planHealth'
+import { goalFacts, goalFeedback, taskFacts } from '../domain/planHealth'
 import { splitSessionAcrossMidnight, toLocalDateString } from '../domain/time'
 import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import {
@@ -50,6 +50,7 @@ export function createHarnessHost(
   data: DataState,
   scope: HarnessScope,
   liveSeconds = data.active_timer_state?.accumulated_sec ?? 0,
+  now = Date.now(),
 ): HarnessToolHost {
   function source<T>(id: string, signal: AbortSignal, action: () => Promise<T>) {
     return read(signal, () => {
@@ -99,7 +100,8 @@ export function createHarnessHost(
         goal: goal && {
           title: goal.title,
           weekly_budget_min: goal.weekly_budget_min,
-          health: goalFacts(data, goal, Date.now()),
+          ...goalFeedback(data, goal, now),
+          health: goalFacts(data, goal, now),
           stages: data.stages
             .filter((s) => s.goal_id === goal.id && !s.is_deleted)
             .map(({ title, status, milestone }) => ({ title, status, milestone })),
@@ -129,7 +131,7 @@ export function createHarnessHost(
   }
 }
 
-export type HarnessBinding = { boundGoalId?: string; boundTaskId?: string }
+export type HarnessBinding = { boundGoalId?: string; boundTaskId?: string; reviewedAt?: number }
 export async function harnessOptions(
   bridge: ContextBridge,
   data: DataState,
@@ -175,5 +177,10 @@ export async function harnessOptions(
     p.coach_tone !== 'warm'
       ? p
       : undefined
-  return { ...options, profile, scope, host: createHarnessHost(bridge, data, scope, liveSeconds) }
+  return {
+    ...options,
+    profile,
+    scope,
+    host: createHarnessHost(bridge, data, scope, liveSeconds, binding.reviewedAt),
+  }
 }

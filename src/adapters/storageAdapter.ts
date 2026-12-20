@@ -56,6 +56,8 @@ export type Mutation =
         entity: 'goal' | 'task'
         id: string
         expected_baseline_at: number | null
+        base_snapshot?: GoalReplanSnapshot | TaskReplanSnapshot
+        reviewed_at?: number
         now: number
         revised_weekly_budget_min?: number
       },
@@ -201,6 +203,9 @@ const initialTask = {
   split_event_count: 0,
   replan_baseline_splits: 0,
   expected_total_min: null,
+  last_progress_at: null,
+  last_progress_splits: null,
+  last_progress_effective_sec: null,
 }
 
 function apply(d: DataState, ...[command, p]: Mutation) {
@@ -275,7 +280,12 @@ function apply(d: DataState, ...[command, p]: Mutation) {
   }
   function progress(id: string, completed: boolean, now: number) {
     const t = task(id)
-    if (completed) t.stalled_replan_streak = 0
+    if (completed) {
+      t.stalled_replan_streak = 0
+      t.last_progress_at = now
+      t.last_progress_splits = t.split_event_count ?? 0
+      t.last_progress_effective_sec = taskFacts(d, t).total
+    }
     if (!t.goal_id) return
     const g = goal(t.goal_id)
     if (!g.stalled_replan_streak) return
@@ -301,7 +311,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     s.status = seg.completed_at == null ? 'paused' : 'completed'
     if (seg.false_positive) d.settings.false_positive_count++
     s.completed_at = seg.completed_at ?? null
-    progress(s.task_id, seg.completed_at != null, Date.now())
+    progress(s.task_id, seg.completed_at != null, seg.completed_at ?? Date.now())
     d.active_timer_state = null
   }
   function expand(plan: Plan) {
@@ -340,6 +350,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       if (p.entity === 'task') {
         const t = reviewTask(p.id)
         check((t.replan_baseline_at ?? null) === p.expected_baseline_at)
+        if (p.base_snapshot) compareSnapshot(taskSnapshot(d, t), p.base_snapshot)
         const f = taskFacts(d, t)
         if (f.isOverrun)
           t.expected_total_min =
@@ -350,6 +361,12 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       } else {
         const g = goal(p.id)
         check(g.status === 'active' && (g.replan_baseline_at ?? null) === p.expected_baseline_at)
+        if (p.base_snapshot) {
+          check(!d.tasks.some((t) => t.goal_id === g.id && timed(t.id)))
+          compareSnapshot(goalSnapshot(d, g, p.reviewed_at ?? p.now), p.base_snapshot)
+        }
+        g.split_event_count ??= 0
+        g.replan_baseline_splits = g.split_event_count
         if (p.revised_weekly_budget_min != null) g.weekly_budget_min = budget(p.revised_weekly_budget_min)
         g.replan_baseline_at = p.now
       }
@@ -381,7 +398,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     }
     case 'commit_replan_goal': {
       const g = goal(p.id)
-      const base = goalSnapshot(d, g)
+      const base = goalSnapshot(d, g, p.reviewed_at ?? p.now)
       compareSnapshot(base, p.base_snapshot)
       check(
         g.status === 'active' &&
@@ -414,6 +431,8 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       if (p.feasibility_note !== undefined) g.feasibility_note = p.feasibility_note
       if (p.weekly_budget_min !== undefined) g.weekly_budget_min = budget(p.weekly_budget_min)
       g.replan_baseline_at = p.now
+      g.split_event_count ??= 0
+      g.replan_baseline_splits = g.split_event_count
       g.replan_count = (g.replan_count ?? 0) + 1
       break
     }
@@ -491,6 +510,8 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           ...initialReview,
           weekly_budget_min: budget(p.weekly_budget_min),
           replan_baseline_at: p.created_at,
+          split_event_count: 0,
+          replan_baseline_splits: 0,
           id: goal_id,
           title: p.title,
           background_summary: p.background_summary,
@@ -608,6 +629,10 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       }
       const t = task(old.task_id)
       t.split_event_count = (t.split_event_count ?? 0) + 1
+      if (t.goal_id) {
+        const g = goal(t.goal_id)
+        if (g.split_event_count != null) g.split_event_count++
+      }
       if (p.background_patch) t.background_summary = (t.background_summary + '\n' + p.background_patch).trim()
       break
     }
@@ -815,7 +840,13 @@ export class BrowserStorageAdapter implements StorageAdapter {
     }
     if (isRecord(cached.user_profile)) Object.assign(data.user_profile, cached.user_profile)
     data.tasks = data.tasks.map((t) => ({ ...initialTask, ...t }))
-    data.goals = data.goals.map((g) => ({ ...initialReview, weekly_budget_min: null, ...g }))
+    data.goals = data.goals.map((g) => ({
+      ...initialReview,
+      weekly_budget_min: null,
+      split_event_count: null,
+      replan_baseline_splits: null,
+      ...g,
+    }))
     const active = cached.active_timer_state
     if (
       isRecord(active) &&

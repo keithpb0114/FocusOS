@@ -11,6 +11,7 @@ const id = z.string().min(1),
   count = z.number().int().nonnegative(),
   flag = z.boolean()
 const date = z.iso.date()
+const nullableCount = count.nullish().transform((n) => n ?? null)
 const baseline = {
   replan_count: count.nullish().transform((n) => n ?? 0),
   replan_baseline_at: count.nullish().transform((n) => n ?? null),
@@ -91,6 +92,8 @@ const schema = z.object({
   goals: z.array(
     z.object({
       ...baseline,
+      split_event_count: nullableCount,
+      replan_baseline_splits: nullableCount,
       weekly_budget_min: count
         .positive()
         .max(10080)
@@ -126,6 +129,9 @@ const schema = z.object({
         .positive()
         .nullish()
         .transform((n) => n ?? null),
+      last_progress_at: nullableCount,
+      last_progress_splits: nullableCount,
+      last_progress_effective_sec: nullableCount,
       split_event_count: count.nullish().transform((n) => n ?? 0),
       replan_baseline_splits: count.nullish().transform((n) => n ?? 0),
       is_deleted: flag.default(false),

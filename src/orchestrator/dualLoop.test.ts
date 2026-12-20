@@ -334,6 +334,7 @@ it('AC-09 重评互斥与同源 W2 原子切换，旧快照不覆盖进展，调
   expect(w.openReplanTask(taskId)).toBe(true)
   expect(pending.aborted()).toBe(true)
   await split
+  expect(state().data.goals[0].split_event_count).toBe(0) // F1-B 取消 W2 不计数
   expect(state().source).toBe('')
   const calls = post.mock.calls.length
   await w.split(second)
@@ -379,6 +380,48 @@ it('AC-09 重评互斥与同源 W2 原子切换，旧快照不覆盖进展，调
   expect(state().replanTaskId).toBeNull()
   expect(state().data.step_sessions).toEqual(ledger)
 })
+it('F1-A 无计时完成按 (起点, 复核时刻] 计入，首包与绑定目标工具共用时间窗', async () => {
+  const { goal, state, contextBridge } = await setup()
+  const { goalId } = await goal()
+  const { requestReplanGoal } = await import('../workflows/w2Machine')
+  const { harnessOptions } = await import('./harnessHost')
+  const d = structuredClone(state().data)
+  const g = d.goals[0]
+  g.replan_baseline_at = 100
+  g.split_event_count = 4
+  g.replan_baseline_splits = 2
+  const s = d.micro_steps[0]
+  s.status = 'completed'
+  s.title = '查看 C:\\private\\doc.txt'
+  for (const at of [99, 100, 101, 200, 201]) {
+    s.completed_at = at
+    const first = JSON.parse(requestReplanGoal(d, g, '', 200).context)
+    const opts = await harnessOptions(
+      contextBridge,
+      d,
+      [],
+      false,
+      { boundGoalId: goalId, reviewedAt: 200 },
+      { key: 'test' },
+    )
+    const workspace = JSON.parse(
+      await opts.host!.inspectWorkspace(
+        { boundGoalId: goalId, includeTodayLoad: false },
+        new AbortController().signal,
+      ),
+    )
+    const included = at > 100 && at <= 200
+    const expected = {
+      epochCompletedStepCount: Number(included),
+      epochEffectiveSec: 0,
+      epochSplitCount: 2,
+      recentCompletedSteps: included ? [{ title: '查看 [本机路径]', completed_at: at }] : [],
+    }
+    expect(first).toMatchObject({ ...expected, completed_step_count: 1 })
+    expect(workspace.goal).toMatchObject(expected)
+  }
+})
+
 it('目标预算贯通、保持不换阶段，重评期间进展安全回滚，调整只换未展开阶段', async () => {
   const { w, state, goal, respond, context } = await setup()
   const { goalId, first } = await goal()
@@ -437,6 +480,12 @@ it('微条完成至下一步及全部完成无空状态/闪隐，托盘独立，
     show = vi.spyOn(bridge, 'showFocusPill')
   await sendPill({ id: first, action: 'complete' })
   await w.tick()
+  const data = state().data
+  expect(data.tasks[0]).toMatchObject({
+    last_progress_at: data.micro_steps.find((s) => s.id === first)!.completed_at,
+    last_progress_splits: 0,
+    last_progress_effective_sec: 0,
+  })
   expect(state().pill).toMatchObject({
     mode: 'next_prompt',
     id: second,

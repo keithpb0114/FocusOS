@@ -57,6 +57,151 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+async function nestedSplits(db: BrowserStorageAdapter) {
+  await db.write('commit_w2_split', { id: 'a', steps: steps('x', 'y') })
+  await db.write('commit_w2_split', { id: 'x', steps: steps('u', 'v') })
+}
+
+async function adjust(db: BrowserStorageAdapter) {
+  const d = await db.load()
+  await db.write('commit_replan_task', {
+    id: 't',
+    now: WEEK + 50000,
+    base_snapshot: taskSnapshot(d, d.tasks[0]),
+    steps: steps('r', 's'),
+  })
+  return db.load()
+}
+
+it('F1-B 嵌套拆细按成功事务计数，任务重评和删除不倒扣，目标复核另起一轮', async () => {
+  const db = await setup()
+  const before = await db.load()
+  const stale = goalSnapshot(before, before.goals[0])
+  await expect(db.write('commit_w2_split', { id: 'a', steps: steps('x', 'x') })).rejects.toThrow()
+  await nestedSplits(db)
+  await expect(db.write('commit_w2_split', { id: 'x', steps: steps('u', 'v') })).rejects.toThrow()
+  const ack = { entity: 'goal' as const, id: 'g', expected_baseline_at: WEEK, now: WEEK + 60000 }
+  await expect(db.write('acknowledge_plan_review', { ...ack, base_snapshot: stale })).rejects.toThrow()
+  await adjust(db)
+  await db.write('change', { kind: 'delete_parent', parent: 'task', id: 't' })
+  const d = await db.load()
+  expect(goalSnapshot(d, d.goals[0])).toMatchObject({ split_event_count: 2, epoch_split_count: 2 })
+  await db.write('acknowledge_plan_review', ack)
+  const next = await db.load()
+  expect(goalSnapshot(next, next.goals[0])).toMatchObject({ replan_baseline_splits: 2, epoch_split_count: 0 })
+})
+
+it('F1-C 旧库与旧备份基准未知，复核后计数并往返新备份', async () => {
+  const db = await setup()
+  const legacy = await db.load()
+  delete legacy.goals[0].split_event_count
+  delete legacy.goals[0].replan_baseline_splits
+  delete legacy.tasks[0].last_progress_at
+  delete legacy.tasks[0].last_progress_splits
+  delete legacy.tasks[0].last_progress_effective_sec
+  const raw = JSON.stringify(legacy)
+  const old = await new BrowserStorageAdapter({ getItem: () => raw, setItem: () => {} }).load()
+  expect(old.goals[0].split_event_count).toBeNull()
+  await db.write('import_data', parseBackup(raw))
+  await db.write('commit_w2_split', { id: 'a', steps: steps('x', 'y') })
+  let d = await db.load()
+  expect(d.tasks[0].last_progress_at).toBeNull()
+  const base = goalSnapshot(d, d.goals[0])
+  expect(base.epoch_split_count).toBeNull()
+  await db.write('commit_replan_goal', {
+    id: 'g',
+    base_snapshot: base,
+    stages: [stage('next')],
+    now: WEEK + 1,
+  })
+  await db.write('commit_w2_split', { id: 'x', steps: steps('u', 'v') })
+  await db.write('change', { kind: 'complete', id: 'b', at: WEEK + 2 })
+  await db.write('import_data', parseBackup(exportData(await db.load())))
+  d = await db.load()
+  expect(goalSnapshot(d, d.goals[0], WEEK + 2)).toMatchObject({
+    epoch_split_count: 1,
+    split_event_count: 1,
+    replan_baseline_splits: 0,
+    epoch_completed_step_count: 1,
+  })
+  expect(d.tasks[0]).toMatchObject({
+    last_progress_at: WEEK + 2,
+    last_progress_splits: 2,
+    last_progress_effective_sec: 0,
+  })
+})
+
+it('F2-A 完成后不再复用旧拆细，调整保留历史', async () => {
+  const db = await setup()
+  await nestedSplits(db)
+  await db.write('change', { kind: 'complete', id: 'b', at: WEEK + 1 })
+  const d = await db.load()
+  expect(taskFacts(d, d.tasks[0])).toMatchObject({
+    epochSplits: 2,
+    splitsSinceProgress: 0,
+    hasTaskNewStallEvidence: false,
+  })
+  expect(planHealth(d, WEEK + 2)).toEqual([])
+  const stale = { ...taskSnapshot(d, d.tasks[0]), last_progress_splits: null }
+  await expect(
+    db.write('commit_replan_task', {
+      id: 't',
+      base_snapshot: stale,
+      now: WEEK + 2,
+      steps: steps('r', 's'),
+    }),
+  ).rejects.toThrow()
+  const next = await adjust(db)
+  expect(next.tasks[0]).toMatchObject({ split_event_count: 2, stalled_replan_streak: 0 })
+})
+
+it('F2-B 暂停不清除新卡顿，恢复后第二次拆细重新提示', async () => {
+  const db = await setup()
+  await nestedSplits(db)
+  await db.write('change', { kind: 'complete', id: 'b', at: WEEK + 1 })
+  await db.write('commit_w2_split', { id: 'u', steps: steps('i', 'j') })
+  let d = await db.load()
+  expect(taskFacts(d, d.tasks[0])).toMatchObject({ splitsSinceProgress: 1, hasTaskNewStallEvidence: true })
+  expect(planHealth(d, WEEK + 2)).toEqual([])
+  await db.write('commit_w2_split', { id: 'i', steps: steps('k', 'l') })
+  await db.write('upsert_active_timer', { ...timer, micro_step_id: 'v' })
+  await db.write('settle_timer_sessions', {
+    micro_step_id: 'v',
+    sessions: [{ ...session(8, WEEK + 9000), micro_step_id: 'v' }],
+  })
+  d = await db.load()
+  expect(taskFacts(d, d.tasks[0])).toMatchObject({ splitsSinceProgress: 2, epochSplits: 4 })
+  expect(planHealth(d, WEEK + 9000).map((s) => s.kind)).toEqual(['task_stuck_repeat'])
+  expect((await adjust(db)).tasks[0].stalled_replan_streak).toBe(1)
+})
+
+it.each([0, 8])('F2-C 计时完成已超预算，新增 %i 秒决定连续失衡，账本不变', async (extra) => {
+  const db = await setup()
+  await db.write('upsert_active_timer', timer)
+  await db.write('settle_timer_sessions', {
+    micro_step_id: 'a',
+    sessions: [session(1500, WEEK + 9000)],
+    completed_at: WEEK + 9000,
+  })
+  if (extra) {
+    await db.write('upsert_active_timer', { ...timer, micro_step_id: 'b' })
+    await db.write('settle_timer_sessions', {
+      micro_step_id: 'b',
+      sessions: [{ ...session(extra, WEEK + 18000, 'more'), micro_step_id: 'b' }],
+    })
+  }
+  const d = await db.load()
+  expect(d.tasks[0]).toMatchObject({ last_progress_at: WEEK + 9000, last_progress_effective_sec: 1500 })
+  expect(taskFacts(d, d.tasks[0])).toMatchObject({
+    effectiveSecSinceProgress: extra,
+    hasTaskNewStallEvidence: !!extra,
+  })
+  expect(planHealth(d, WEEK + 20000)[0].kind).toBe('task_overrun')
+  const next = await adjust(db)
+  expect(next.tasks[0].stalled_replan_streak).toBe(Number(!!extra))
+  expect(next.step_sessions).toEqual(d.step_sessions)
+})
+
 it('AC-04 周预算观察期、零投入、复核、推进和达标结算清零', async () => {
   const db = await setup()
   let d = await db.load()

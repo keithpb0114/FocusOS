@@ -37,6 +37,11 @@ export interface GoalReplanSnapshot {
   weekly_budget_min: number | null
   replan_baseline_at: number | null
   stalled_replan_streak: number
+  split_event_count: number | null
+  replan_baseline_splits: number | null
+  epoch_completed_step_count: number
+  epoch_split_count: number | null
+  recent_completed_steps: { title: string; completed_at: number }[]
   completed_step_count: number
   effective_total_sec: number
   total_split_events: number
@@ -57,6 +62,9 @@ export interface TaskReplanSnapshot {
   replan_baseline_at: number | null
   replan_baseline_splits: number
   split_event_count: number
+  last_progress_at: number | null
+  last_progress_splits: number | null
+  last_progress_effective_sec: number | null
   stalled_replan_streak: number
   effective_total_sec: number
   remaining_steps: {
@@ -76,6 +84,8 @@ interface ReviewBaseline {
 }
 
 export interface Goal extends ReviewBaseline {
+  split_event_count?: number | null
+  replan_baseline_splits?: number | null
   weekly_budget_min?: number | null
   is_deleted?: boolean
   id: string
@@ -102,6 +112,9 @@ export interface Stage {
 export interface Task extends ReviewBaseline {
   expected_total_min?: number | null
   split_event_count?: number
+  last_progress_at?: number | null
+  last_progress_splits?: number | null
+  last_progress_effective_sec?: number | null
   replan_baseline_splits?: number
   is_deleted?: boolean
   id: string

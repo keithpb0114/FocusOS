@@ -120,13 +120,195 @@ fn goal_db() -> Db {
     db
 }
 fn goal_draft(db: &Db, now: i64) -> Value {
-    let base = goal_snapshot(&db.0.lock().unwrap(), "g").unwrap();
+    let base = goal_snapshot(&db.0.lock().unwrap(), "g", now).unwrap();
     json!({"base_snapshot":base,"id":"g","now":now,"weekly_budget_min":120,"stages":[{"id":format!("new{now}"),"title":"写作"}]})
 }
 fn task_draft(db: &Db) -> Value {
     let base = task_snapshot(&db.0.lock().unwrap(), "task").unwrap();
     json!({"base_snapshot":base,"id":"task","now":10000,"steps":[{"id":"r1","title":"笔记","est_minutes":4},{"id":"r2","title":"大纲","est_minutes":6}]})
 }
+fn split_pair(db: &Db, id: &str, a: &str, b: &str) -> std::result::Result<(), String> {
+    db.write(|c| {
+        w2(
+            c,
+            Split {
+                id: id.into(),
+                steps: vec![step(a), step(b)],
+                timer: None,
+                settlement: None,
+                background_patch: None,
+            },
+        )
+    })
+}
+
+#[test]
+fn f1_epoch_completion_snapshot_and_durable_goal_splits() {
+    let db = goal_db();
+    db.write(|c| review_goal(c, json!({"id":"g","expected_baseline_at":1,"now":10}), true))
+        .unwrap();
+    db.write(|c| {
+        change(
+            c,
+            Change::Complete {
+                id: "b".into(),
+                at: 10,
+            },
+        )
+    })
+    .unwrap();
+    let old = goal_draft(&db, 20);
+    assert_eq!(old["base_snapshot"]["epoch_completed_step_count"], 0);
+    db.write(|c| c.execute_batch("UPDATE micro_steps SET completed_at=20 WHERE id='b'"))
+        .unwrap();
+    assert!(db.write(|c| review_goal(c, old, false)).is_err());
+    let fresh = goal_draft(&db, 20);
+    assert_eq!(fresh["base_snapshot"]["epoch_completed_step_count"], 1);
+    assert_eq!(
+        fresh["base_snapshot"]["recent_completed_steps"][0]["completed_at"],
+        20
+    );
+    assert_eq!(fresh["base_snapshot"]["effective_total_sec"], 0);
+    for (id, x, y) in [("a", "x", "y"), ("x", "u", "v")] {
+        assert!(split_pair(&db, id, x, x).is_err());
+        split_pair(&db, id, x, y).unwrap();
+        assert!(split_pair(&db, id, x, y).is_err());
+    }
+    assert!(db.write(|c| review_goal(c, fresh, false)).is_err());
+    let task = task_draft(&db);
+    db.write(|c| review_task(c, task, false)).unwrap();
+    db.write(|c| delete_parent(c, "task", "task")).unwrap();
+    let g = goal_draft(&db, 30);
+    assert_eq!(g["base_snapshot"]["epoch_split_count"], 2);
+    assert_eq!(g["base_snapshot"]["epoch_completed_step_count"], 0);
+    db.write(|c| review_goal(c, g, false)).unwrap();
+    assert_eq!(goal_draft(&db, 31)["base_snapshot"]["epoch_split_count"], 0);
+    assert_eq!(snapshot(&db)["goals"][0]["split_event_count"], 2);
+}
+
+#[test]
+fn f1_legacy_migration_and_backup_progress_roundtrip() {
+    let c = goal_db().0.into_inner().unwrap();
+    c.execute_batch(
+        "ALTER TABLE goals DROP COLUMN split_event_count;
+        ALTER TABLE goals DROP COLUMN replan_baseline_splits;
+        ALTER TABLE tasks DROP COLUMN last_progress_at;
+        ALTER TABLE tasks DROP COLUMN last_progress_splits;
+        ALTER TABLE tasks DROP COLUMN last_progress_effective_sec;",
+    )
+    .unwrap();
+    let db = init(init(c).unwrap().0.into_inner().unwrap()).unwrap();
+    let mut old = snapshot(&db);
+    assert_eq!(old["goals"][0]["split_event_count"], Value::Null);
+    for key in ["split_event_count", "replan_baseline_splits"] {
+        old["goals"][0].as_object_mut().unwrap().remove(key);
+    }
+    for key in [
+        "last_progress_at",
+        "last_progress_splits",
+        "last_progress_effective_sec",
+    ] {
+        old["tasks"][0].as_object_mut().unwrap().remove(key);
+    }
+    db.write(|c| import_data(c, &old)).unwrap();
+    split_pair(&db, "a", "x", "y").unwrap();
+    let g = goal_draft(&db, 20);
+    assert_eq!(g["base_snapshot"]["epoch_split_count"], Value::Null);
+    db.write(|c| review_goal(c, g, false)).unwrap();
+    split_pair(&db, "x", "u", "v").unwrap();
+    db.write(|c| {
+        change(
+            c,
+            Change::Complete {
+                id: "b".into(),
+                at: 30,
+            },
+        )
+    })
+    .unwrap();
+    let backup = snapshot(&db);
+    db.write(|c| import_data(c, &backup)).unwrap();
+    assert_eq!(snapshot(&db), backup);
+    assert_eq!(goal_draft(&db, 40)["base_snapshot"]["epoch_split_count"], 1);
+    assert_eq!(backup["tasks"][0]["last_progress_splits"], 2);
+}
+
+#[test]
+fn f2_only_splits_after_progress_count_and_pause_preserves_evidence() {
+    for n in 0..=2 {
+        let db = setup();
+        split_pair(&db, "a", "x", "y").unwrap();
+        split_pair(&db, "x", "u", "v").unwrap();
+        db.write(|c| {
+            change(
+                c,
+                Change::Complete {
+                    id: "b".into(),
+                    at: 9000,
+                },
+            )
+        })
+        .unwrap();
+        if n > 0 {
+            split_pair(&db, "u", "p", "q").unwrap();
+        }
+        if n > 1 {
+            split_pair(&db, "p", "i", "j").unwrap();
+        }
+        db.write(|c| {
+            upsert(c, timer("v", 1))?;
+            let mut p = segment("pause");
+            p.micro_step_id = "v".into();
+            p.sessions[0].micro_step_id = "v".into();
+            settle(c, p)
+        })
+        .unwrap();
+        let draft = task_draft(&db);
+        assert_eq!(draft["base_snapshot"]["last_progress_splits"], 2);
+        assert_eq!(draft["base_snapshot"]["last_progress_effective_sec"], 0);
+        db.write(|c| review_task(c, draft, false)).unwrap();
+        let d = snapshot(&db);
+        assert_eq!(d["tasks"][0]["split_event_count"], 2 + n);
+        assert_eq!(d["tasks"][0]["stalled_replan_streak"], i64::from(n > 0));
+    }
+}
+
+#[test]
+fn f2_overrun_requires_new_effort_after_timed_completion() {
+    for extra in [false, true] {
+        let db = setup();
+        db.write(|c| {
+            c.execute_batch("UPDATE tasks SET replan_baseline_at=1")?;
+            upsert(c, timer("a", 1))?;
+            let mut p = segment("done");
+            p.sessions[0].duration_sec = 1500;
+            p.completed_at = Some(9000);
+            settle(c, p)?;
+            if extra {
+                upsert(c, timer("b", 2))?;
+                let mut p = segment("more");
+                p.micro_step_id = "b".into();
+                p.sessions[0].micro_step_id = "b".into();
+                p.sessions[0].ended_at = 9500;
+                settle(c, p)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let draft = task_draft(&db);
+        assert_eq!(draft["base_snapshot"]["last_progress_effective_sec"], 1500);
+        assert_eq!(draft["base_snapshot"]["last_progress_at"], 9000);
+        let mut stale = draft.clone();
+        stale["base_snapshot"]["last_progress_effective_sec"] = Value::Null;
+        assert!(db.write(|c| review_task(c, stale, false)).is_err());
+        let before = snapshot(&db);
+        db.write(|c| review_task(c, draft, false)).unwrap();
+        let after = snapshot(&db);
+        assert_eq!(after["step_sessions"], before["step_sessions"]);
+        assert_eq!(after["tasks"][0]["stalled_replan_streak"], i64::from(extra));
+    }
+}
+
 #[test]
 fn reject_in_place_edits_and_execution_changes() {
     let db = goal_db();

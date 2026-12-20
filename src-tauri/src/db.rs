@@ -51,6 +51,8 @@ mod m3_tests {
         let db = setup();
         let d = snapshot(&db);
         assert_eq!(d["goals"][0]["horizon"], "八周");
+        assert_eq!(d["goals"][0]["split_event_count"], 0);
+        assert_eq!(d["goals"][0]["replan_baseline_splits"], 0);
         assert_eq!(d["goals"][0]["feasibility_note"], "每周五小时");
         assert_eq!(d["stages"][0]["timeframe"], "第一周");
         assert_eq!(d["stages"][0]["milestone"], "证据清单");
@@ -205,6 +207,11 @@ pub fn init(c: Connection) -> Result<Db> {
         ("tasks", "replan_baseline_at", "INTEGER"),
         ("tasks", "replan_baseline_splits", counter),
         ("tasks", "stalled_replan_streak", counter),
+        ("tasks", "last_progress_at", "INTEGER"),
+        ("tasks", "last_progress_splits", "INTEGER"),
+        ("tasks", "last_progress_effective_sec", "INTEGER"),
+        ("goals", "split_event_count", "INTEGER"),
+        ("goals", "replan_baseline_splits", "INTEGER"),
         (
             "goals",
             "weekly_budget_min",
@@ -476,7 +483,12 @@ fn settle(c: &Connection, p: Settlement) -> Result<()> {
             p.micro_step_id
         ],
     )?;
-    progress(c, &p.micro_step_id, p.completed_at.is_some(), now_ms())
+    progress(
+        c,
+        &p.micro_step_id,
+        p.completed_at.is_some(),
+        p.completed_at.unwrap_or_else(now_ms),
+    )
 }
 fn w2(c: &Connection, p: Split) -> Result<()> {
     require((2..=3).contains(&p.steps.len()))?;
@@ -515,6 +527,11 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
     }
     c.execute(
         "UPDATE tasks SET split_event_count=split_event_count+1 WHERE id=?",
+        [&task],
+    )?;
+    c.execute(
+        "UPDATE goals SET split_event_count=split_event_count+1
+         WHERE id=(SELECT goal_id FROM tasks WHERE id=?) AND split_event_count IS NOT NULL",
         [&task],
     )?;
     if let Some(patch) = p.background_patch {
@@ -588,7 +605,7 @@ fn db_commit_w1_long_term_goal(c: &Connection, p: GoalPlan) -> Result<()> {
             && p.background_summary.chars().count() <= 300,
     )?;
     c.execute(
-        "INSERT INTO goals(id,title,background_summary,created_at,horizon,feasibility_note,status,weekly_budget_min,replan_baseline_at) VALUES(?,?,?,?,?,?,'active',?,?)",
+        "INSERT INTO goals(id,title,background_summary,created_at,horizon,feasibility_note,status,weekly_budget_min,replan_baseline_at,split_event_count,replan_baseline_splits) VALUES(?,?,?,?,?,?,'active',?,?,0,0)",
         params![
             p.detail.goal_id,
             p.title,
@@ -687,7 +704,11 @@ const WEEK: i64 = 604800000;
 
 fn progress(c: &Connection, step: &str, completed: bool, now: i64) -> Result<()> {
     if completed {
-        c.execute("UPDATE tasks SET stalled_replan_streak=0 WHERE id=(SELECT task_id FROM micro_steps WHERE id=?)",[step])?;
+        c.execute("UPDATE tasks SET stalled_replan_streak=0,last_progress_at=?2,
+            last_progress_splits=split_event_count,last_progress_effective_sec=(
+              SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s
+              JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=tasks.id AND NOT s.deducted_for_distraction)
+            WHERE id=(SELECT task_id FROM micro_steps WHERE id=?1)", params![step,now])?;
     }
     c.execute("UPDATE goals SET stalled_replan_streak=0 WHERE id=(SELECT t.goal_id FROM tasks t JOIN micro_steps m ON m.task_id=t.id WHERE m.id=?1)
  AND stalled_replan_streak>0 AND (?2 OR (weekly_budget_min>0 AND coalesce(replan_baseline_at,created_at)<=?3 AND
@@ -699,6 +720,7 @@ fn progress(c: &Connection, step: &str, completed: bool, now: i64) -> Result<()>
 
 fn task_snapshot(c: &Connection, id: &str) -> Result<Value> {
     let mut v=select(c,"SELECT title,background_summary,replan_baseline_at,replan_baseline_splits,split_event_count,stalled_replan_streak,
+ last_progress_at,last_progress_splits,last_progress_effective_sec,
  (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=?1 AND NOT s.deducted_for_distraction) effective_total_sec
  FROM tasks WHERE id=?1 AND NOT is_deleted AND status='active'
  AND NOT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.task_id=?1)",[id])?.pop().ok_or(rusqlite::Error::InvalidQuery)?;
@@ -707,13 +729,28 @@ fn task_snapshot(c: &Connection, id: &str) -> Result<Value> {
     Ok(v)
 }
 
-fn goal_snapshot(c: &Connection, id: &str) -> Result<Value> {
+fn goal_snapshot(c: &Connection, id: &str, at: i64) -> Result<Value> {
     let mut v=select(c,"SELECT title,background_summary,horizon,weekly_budget_min,replan_baseline_at,stalled_replan_streak,
+ split_event_count,replan_baseline_splits,max(0,split_event_count-replan_baseline_splits) epoch_split_count,
  (SELECT count(*) FROM micro_steps m JOIN tasks t ON t.id=m.task_id WHERE t.goal_id=?1 AND NOT t.is_deleted AND NOT m.is_deleted AND m.status='completed') completed_step_count,
  (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id JOIN tasks t ON t.id=m.task_id WHERE t.goal_id=?1 AND NOT t.is_deleted AND NOT s.deducted_for_distraction) effective_total_sec,
  (SELECT coalesce(sum(split_event_count),0) FROM tasks WHERE goal_id=?1 AND NOT is_deleted) total_split_events
  FROM goals WHERE id=?1 AND NOT is_deleted AND status='active'
  AND NOT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id JOIN tasks t ON t.id=m.task_id WHERE t.goal_id=?1)",[id])?.pop().ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut recent = select(
+        c,
+        "SELECT m.title,m.completed_at,count(*) OVER () AS n
+        FROM micro_steps m JOIN tasks t ON t.id=m.task_id JOIN goals g ON g.id=t.goal_id
+        WHERE g.id=?1 AND NOT t.is_deleted AND NOT m.is_deleted AND m.status='completed'
+        AND m.completed_at>coalesce(g.replan_baseline_at,g.created_at) AND m.completed_at<=?2
+        ORDER BY m.completed_at DESC,m.id LIMIT 6",
+        params![id, at],
+    )?;
+    v["epoch_completed_step_count"] = recent.first().map_or(json!(0), |r| r["n"].clone());
+    for row in &mut recent {
+        row.as_object_mut().unwrap().remove("n");
+    }
+    v["recent_completed_steps"] = json!(recent);
     let mut other = vec![];
     let mut future = vec![];
     for mut row in select(c,"SELECT id,title,timeframe,milestone,rhythm,sort_order,
@@ -748,6 +785,9 @@ fn review_task(c: &Connection, p: Value, keep: bool) -> Result<()> {
     let mut stalled = false;
     if keep {
         require(p.get("expected_baseline_at") == Some(&base["replan_baseline_at"]))?;
+        if let Some(snapshot) = p.get("base_snapshot") {
+            require(snapshot == &base)?;
+        }
         if over {
             next = Some(
                 (total + 59) / 60
@@ -762,7 +802,17 @@ fn review_task(c: &Connection, p: Value, keep: bool) -> Result<()> {
         let steps: Vec<Step> = serde_json::from_value(p["steps"].clone())
             .map_err(|_| rusqlite::Error::InvalidQuery)?;
         require((2..=6).contains(&steps.len()))?;
-        stalled=c.query_row("SELECT split_event_count>replan_baseline_splits OR (?2 AND EXISTS(SELECT 1 FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=?1 AND NOT s.deducted_for_distraction AND s.duration_sec>0 AND s.ended_at>coalesce(tasks.replan_baseline_at,0))) FROM tasks WHERE id=?1",params![id,over],|r|r.get(0))?;
+        stalled = c.query_row(
+            "SELECT split_event_count>max(replan_baseline_splits,coalesce(last_progress_splits,0))
+             OR (?2 AND CASE WHEN last_progress_at>=coalesce(replan_baseline_at,0)
+               THEN ?3>coalesce(last_progress_effective_sec,0)
+               ELSE EXISTS(SELECT 1 FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id
+                 WHERE m.task_id=?1 AND NOT s.deducted_for_distraction AND s.duration_sec>0
+                 AND s.ended_at>coalesce(tasks.replan_baseline_at,0)) END)
+             FROM tasks WHERE id=?1",
+            params![id, over, total],
+            |r| r.get(0),
+        )?;
         c.execute("UPDATE micro_steps SET is_deleted=1 WHERE task_id=? AND status!='completed' AND NOT is_deleted",[id])?;
         let order:i64=c.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM micro_steps WHERE task_id=? AND NOT is_deleted",[id],|r|r.get(0))?;
         for (i, s) in steps.iter().enumerate() {
@@ -777,11 +827,15 @@ fn review_task(c: &Connection, p: Value, keep: bool) -> Result<()> {
 fn review_goal(c: &Connection, p: Value, keep: bool) -> Result<()> {
     let id = p["id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
     let now = p["now"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let at = p["reviewed_at"].as_i64().unwrap_or(now);
     if keep {
         require(p.get("expected_baseline_at").is_some())?;
-        return require(c.execute("UPDATE goals SET replan_baseline_at=?,weekly_budget_min=coalesce(?,weekly_budget_min) WHERE id=? AND NOT is_deleted AND status='active' AND replan_baseline_at IS ?",params![now,p["revised_weekly_budget_min"].as_i64(),id,p["expected_baseline_at"].as_i64()])?==1);
+        if let Some(snapshot) = p.get("base_snapshot") {
+            require(snapshot == &goal_snapshot(c, id, at)?)?;
+        }
+        return require(c.execute("UPDATE goals SET replan_baseline_at=?,split_event_count=coalesce(split_event_count,0),replan_baseline_splits=coalesce(split_event_count,0),weekly_budget_min=coalesce(?,weekly_budget_min) WHERE id=? AND NOT is_deleted AND status='active' AND replan_baseline_at IS ?",params![now,p["revised_weekly_budget_min"].as_i64(),id,p["expected_baseline_at"].as_i64()])?==1);
     }
-    let base = goal_snapshot(c, id)?;
+    let base = goal_snapshot(c, id, at)?;
     require(
         base == p["base_snapshot"] && !base["unexpanded_stages"].as_array().unwrap().is_empty(),
     )?;
@@ -803,7 +857,6 @@ fn review_goal(c: &Connection, p: Value, keep: bool) -> Result<()> {
         require(!s.title.trim().is_empty())?;
         c.execute("INSERT INTO stages(id,goal_id,title,sort_order,timeframe,milestone,rhythm,status) VALUES(?,?,?,?,?,?,?,'unexpanded')",params![s.id,id,s.title,order+i as i64,s.timeframe,s.milestone,s.rhythm])?;
     }
-    let at = p["reviewed_at"].as_i64().unwrap_or(now);
     let stalled:bool=c.query_row("SELECT coalesce(weekly_budget_min>0 AND coalesce(replan_baseline_at,created_at)<=?2 AND
  (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id JOIN tasks t ON t.id=m.task_id
  WHERE t.goal_id=?1 AND NOT t.is_deleted AND NOT s.deducted_for_distraction AND s.ended_at BETWEEN ?2 AND ?3) BETWEEN 1 AND weekly_budget_min*30-1,0)
@@ -811,6 +864,7 @@ fn review_goal(c: &Connection, p: Value, keep: bool) -> Result<()> {
     c.execute("UPDATE goals SET horizon=CASE WHEN json_type(?1,'$.horizon') IS NULL THEN horizon ELSE ?1->>'horizon' END,
  feasibility_note=CASE WHEN json_type(?1,'$.feasibility_note') IS NULL THEN feasibility_note ELSE ?1->>'feasibility_note' END,
  weekly_budget_min=CASE WHEN json_type(?1,'$.weekly_budget_min') IS NULL THEN weekly_budget_min ELSE ?1->>'weekly_budget_min' END,
+ split_event_count=coalesce(split_event_count,0),replan_baseline_splits=coalesce(split_event_count,0),
  replan_baseline_at=?2,replan_count=replan_count+1,stalled_replan_streak=stalled_replan_streak+?3 WHERE id=?4",params![p.to_string(),now,stalled,id])?;
     Ok(())
 }
@@ -1168,15 +1222,15 @@ pub fn db_clear_plaintext_api_key(db: State<Db>) -> Result<(), String> {
 
 fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
     for (table,columns) in [
-        ("goals","id,title,background_summary,status,created_at,is_deleted,horizon,feasibility_note,weekly_budget_min,replan_count,replan_baseline_at,stalled_replan_streak"),
+        ("goals","id,title,background_summary,status,created_at,is_deleted,horizon,feasibility_note,weekly_budget_min,replan_count,replan_baseline_at,stalled_replan_streak,split_event_count,replan_baseline_splits"),
         ("stages","id,goal_id,title,sort_order,status,is_deleted,timeframe,milestone,rhythm"),
-        ("tasks","id,goal_id,stage_id,title,background_summary,status,is_today_focus,is_deleted,expected_total_min,replan_count,split_event_count,replan_baseline_at,replan_baseline_splits,stalled_replan_streak"),
+        ("tasks","id,goal_id,stage_id,title,background_summary,status,is_today_focus,is_deleted,expected_total_min,replan_count,split_event_count,replan_baseline_at,replan_baseline_splits,stalled_replan_streak,last_progress_at,last_progress_splits,last_progress_effective_sec"),
         ("micro_steps","id,task_id,title,est_minutes,stuck_count,status,sort_order,is_deleted,completed_at,split_group_id"),
         ("schedule_blocks","id,task_id,local_date,sort_order"),
         ("step_sessions","id,micro_step_id,local_date,started_at,ended_at,duration_sec,carried_from_split,deducted_for_distraction")
     ]{
         require(p[table].is_array())?;
-        let fields=columns.split(',').map(|key|if matches!(key,"is_deleted"|"replan_count"|"split_event_count"|"replan_baseline_splits"|"stalled_replan_streak") {format!("coalesce(value->>'{key}',0)")} else {format!("value->>'{key}'")}).collect::<Vec<_>>().join(",");
+        let fields=columns.split(',').map(|key|if matches!(key,"is_deleted"|"replan_count"|"stalled_replan_streak") || (table=="tasks" && matches!(key,"split_event_count"|"replan_baseline_splits")) {format!("coalesce(value->>'{key}',0)")} else {format!("value->>'{key}'")}).collect::<Vec<_>>().join(",");
         c.execute(&format!("INSERT INTO {table}({columns}) SELECT {fields} FROM json_each(?)"),[p[table].to_string()])?;
     }
     if let Some(threads) = p.get("thought_threads") {

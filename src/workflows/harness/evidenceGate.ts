@@ -59,9 +59,14 @@ export const displayName = (name: string) =>
   redactContext(name)
     .replace(/[<>\r\n]/g, '')
     .slice(0, 60) || '资料'
-export function substantive(s: string, limit = s.length) {
-  // Mask before applying the tool budget so a clipped marker never counts as evidence.
-  return !!s.replace(/\[已隐去\]|\[本机路径\]/g, (m) => ' '.repeat(m.length)).slice(0, limit).trim()
+export function substantive(body: string) {
+  // Reads can start or end inside a redaction marker.
+  const text = body
+    .replace(/\[已隐去\]|\[本机路径\]/g, '')
+    .replace(/^\s*(?:已?隐?去|本?机?路?径)\]|\[(?:已(?:隐去?)?|本(?:机(?:路径?)?)?)\s*$/g, '')
+    .trim()
+  if (text && ('[已隐去]'.includes(text) || '[本机路径]'.includes(text))) return false
+  return /[\p{L}\p{N}✓✔✗∞±√≠≤≥→←]/u.test(text)
 }
 const covered = (state: EvidenceRecord['state']) =>
   state === 'read_full' || state === 'read_partial' || state === 'truncated'
