@@ -34,10 +34,31 @@ it('自定义区间钳制，上限覆盖旧模式，只有首步允许低于下�
   expect(validateFrame(card(9, 12), 'ultra_light', { stepBounds: custom(9, 12) }).type).toBe('action_card')
   const context = { stepBounds: custom(25, 40) }
   expect(validateFrame(card(2, 25), 'standard', context).type).toBe('action_card')
+  expect(custom(15, 40).firstMax).toBe(15)
+  expect(context.stepBounds.firstMax).toBe(40)
   for (const type of ['action_card', 'replan_task_card']) {
-    for (const input of [card(16, 25), card(2, 24), card(2, 41)])
+    for (const first of [16, 40])
+      expect(validateFrame({ ...card(first, 25), type }, 'standard', context).type).toBe(type)
+    for (const input of [card(41, 25), card(2, 24), card(2, 41)])
       expect(() => validateFrame({ ...input, type }, 'standard', context)).toThrow()
   }
+})
+
+it('仅当节奏与预算区间相交时强制预算，仍严格检查单步范围', () => {
+  const pomodoro = resolveStepBounds()
+  const custom = resolveStepBounds({ step_preset: 'custom', step_min_min: 45, step_max_min: 50 })
+  const check = (input: ReturnType<typeof card>, explicitBudgetMin: number, stepBounds = pomodoro) =>
+    validateFrame(input, 'standard', { explicitBudgetMin, stepBounds })
+  const full = card(10, 30)
+  full.steps.push(...Array(4).fill(full.steps[1]))
+  expect(check(full, 240).type).toBe('action_card')
+  expect(check(card(2, 45), 30, custom).type).toBe('action_card')
+  expect(() => check(card(2, 44), 30, custom)).toThrow(/第2步/)
+  expect(() => check(card(10, 30), 90)).toThrow(/预算/)
+  expect(() => check(full, 90)).toThrow(/预算/)
+  expect(check({ ...card(3, 30), steps: [...card(3, 30).steps, full.steps[1]] }, 90).type).toBe('action_card')
+  expect(() => check(card(10, 30), 228)).toThrow(/预算/)
+  expect(check(card(10, 30), 229).type).toBe('action_card')
 })
 
 it('画像卡点与记忆提炼有明确数量和长度上限', () => {

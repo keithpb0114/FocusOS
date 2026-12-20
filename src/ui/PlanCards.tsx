@@ -1121,7 +1121,7 @@ function SkeletonEditor({ value }: { value: Skeleton }) {
         </div>
       )}
 
-      <ProfileSuggestionBar compact />
+      <ProfileSuggestionBar compact scope={{ kind: 'planning' }} />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>
@@ -1388,7 +1388,7 @@ function CoachTurnView({
         )}
 
         {/* 对话顺手画像提议（轻量不抢主操作） */}
-        <ProfileSuggestionBar compact />
+        <ProfileSuggestionBar compact scope={{ kind: 'planning' }} />
 
         {/* 材料芯片条与资料库开关 */}
         <ContextMaterialsBar
@@ -1821,7 +1821,7 @@ export function DraftEditor({
         </div>
       )}
 
-      {!split && <ProfileSuggestionBar compact />}
+      {!split && <ProfileSuggestionBar compact scope={{ kind: 'planning' }} />}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={cancel}>
@@ -2897,7 +2897,7 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
         </fieldset>
       )}
 
-      <ProfileSuggestionBar compact />
+      <ProfileSuggestionBar compact scope={{ kind: 'planning' }} />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>
@@ -3144,7 +3144,7 @@ function ReplanTaskReviewCard({ draft }: { draft: ReplanTaskDraft }) {
         </fieldset>
       )}
 
-      <ProfileSuggestionBar compact />
+      <ProfileSuggestionBar compact scope={{ kind: 'planning' }} />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>

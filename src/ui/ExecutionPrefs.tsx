@@ -448,12 +448,38 @@ export function ProfileEditorFields({
   )
 }
 
+type DialogueProfileOrigin = { kind: 'planning' } | { kind: 'thought'; threadId: string }
+
+type DialogueProfileHintLike = {
+  reason: string
+  patch: ProfilePatch
+  origin?: DialogueProfileOrigin
+}
+
 /* ============================================================================
    对话顺手画像提议条（规划回复 / 确认卡 / 聊天室底部共用，轻量不抢主操作）
    ============================================================================ */
-export function ProfileSuggestionBar({ compact = false }: { compact?: boolean }) {
-  const { dialogueProfileHint: hint, applyProfileSuggestion, dismissProfileSuggestion } = useWorkspace()
+export function ProfileSuggestionBar({
+  compact = false,
+  scope,
+}: {
+  compact?: boolean
+  scope?: { kind: 'planning' } | { kind: 'thought'; threadId: string | null }
+}) {
+  const { dialogueProfileHint, applyProfileSuggestion, dismissProfileSuggestion } = useWorkspace()
   const [applying, setApplying] = useState(false)
+
+  const rawHint = dialogueProfileHint as DialogueProfileHintLike | null
+  const hint = (() => {
+    if (!rawHint) return null
+    if (!scope || !rawHint.origin) return rawHint
+    if (scope.kind === 'planning') {
+      return rawHint.origin.kind === 'planning' ? rawHint : null
+    }
+    return rawHint.origin.kind === 'thought' && rawHint.origin.threadId === scope.threadId
+      ? rawHint
+      : null
+  })()
 
   const chips = useMemo(() => (hint ? summarizePatchChips(hint.patch) : []), [hint])
 
@@ -536,12 +562,14 @@ function ConsolidationReviewCard({
   proposal,
   profile,
   memories,
+  blockedByEdit = false,
   onApply,
   onDismiss,
 }: {
   proposal: ProfileConsolidationProposal
   profile: UserProfile
   memories: AiMemoryEntry[]
+  blockedByEdit?: boolean
   onApply: (selection: {
     applyProfile: boolean
     applyMemories: boolean
@@ -581,7 +609,7 @@ function ConsolidationReviewCard({
   }
 
   async function handleConfirm() {
-    if (submitting || !willApplyAnything) return
+    if (submitting || blockedByEdit || !willApplyAnything) return
     setSubmitting(true)
     try {
       await onApply({
@@ -595,7 +623,7 @@ function ConsolidationReviewCard({
   }
 
   async function handleDismiss() {
-    if (submitting) return
+    if (submitting || blockedByEdit) return
     setSubmitting(true)
     try {
       await onDismiss()
@@ -636,7 +664,7 @@ function ConsolidationReviewCard({
             <input
               type="checkbox"
               checked={applyProfile}
-              disabled={submitting}
+              disabled={submitting || blockedByEdit}
               onChange={(e) => setApplyProfile(e.target.checked)}
               style={{ accentColor: 'var(--accent-solid)' }}
             />
@@ -665,7 +693,7 @@ function ConsolidationReviewCard({
             <input
               type="checkbox"
               checked={applyMemories}
-              disabled={submitting}
+              disabled={submitting || blockedByEdit}
               onChange={(e) => setApplyMemories(e.target.checked)}
               style={{ accentColor: 'var(--accent-solid)' }}
             />
@@ -696,7 +724,7 @@ function ConsolidationReviewCard({
                         <input
                           type="checkbox"
                           checked={kept}
-                          disabled={submitting || !applyMemories}
+                          disabled={submitting || blockedByEdit || !applyMemories}
                           onChange={() => toggleKeep(m.id)}
                           style={{ accentColor: 'var(--accent-solid)' }}
                         />
@@ -735,11 +763,17 @@ function ConsolidationReviewCard({
         </div>
       )}
 
+      {blockedByEdit && (
+        <span className="subtle-text" style={{ color: 'var(--warm-text)' }}>
+          请先保存或取消正在编辑的画像，再处理整理建议
+        </span>
+      )}
+
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         <button
           type="button"
           className="btn btn-ghost btn-sm"
-          disabled={submitting}
+          disabled={submitting || blockedByEdit}
           onClick={() => void handleDismiss()}
         >
           暂不修改
@@ -747,7 +781,7 @@ function ConsolidationReviewCard({
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          disabled={submitting || !willApplyAnything}
+          disabled={submitting || blockedByEdit || !willApplyAnything}
           onClick={() => void handleConfirm()}
         >
           <Check size={13} />
@@ -962,7 +996,6 @@ export function ExecutionPrefs() {
     consolidating,
     consolidationNotice,
     savePreferences,
-    clearPreferences,
     saveUserProfile,
     consolidateProfileAndMemories,
     applyConsolidation,
@@ -978,12 +1011,14 @@ export function ExecutionPrefs() {
   const [minText, setMinText] = useState(String(bounds.suggestedMin))
   const [maxText, setMaxText] = useState(String(bounds.suggestedMax))
 
-  // 个人画像编辑态
+  // 个人画像编辑态与整理提案应用互斥态
   const [editingProfile, setEditingProfile] = useState(false)
+  const [applyingConsolidation, setApplyingConsolidation] = useState(false)
   const [profileDraft, setProfileDraft] = useState<ProfileDraft>(() => profileToDraft(profile))
   const [savingProfile, setSavingProfile] = useState(false)
   const [confirmClearProfile, setConfirmClearProfile] = useState(false)
   const [migratingHabits, setMigratingHabits] = useState(false)
+  const [habitMigrateNotice, setHabitMigrateNotice] = useState('')
 
   // 清空全部记忆二次确认
   const [confirmClearMem, setConfirmClearMem] = useState(false)
@@ -996,6 +1031,10 @@ export function ExecutionPrefs() {
   useEffect(() => {
     if (!editingProfile) setProfileDraft(profileToDraft(profile))
   }, [profile, editingProfile])
+
+  useEffect(() => {
+    if (p.habits.length === 0) setHabitMigrateNotice('')
+  }, [p.habits.length])
 
   const activeResistance = Object.entries(p.resistance).filter(([, n]) => n > 0)
   const hasCustomPrefs = bounds.preset !== 'pomodoro' || activeResistance.length > 0
@@ -1098,18 +1137,46 @@ export function ExecutionPrefs() {
   }
 
   async function handleMergeLegacyHabits() {
-    if (migratingHabits || p.habits.length === 0) return
+    if (migratingHabits || editingProfile || p.habits.length === 0) return
     setMigratingHabits(true)
+    setHabitMigrateNotice('')
     try {
-      const legacyText = p.habits.map((h) => h.trim()).filter(Boolean).join('；')
-      const existing = profile.current_focus_note.trim()
-      const merged = [existing, legacyText].filter(Boolean).join('；').slice(0, 160)
+      let nextNote = profile.current_focus_note.trim()
+      let mergedCount = 0
+      const remaining: string[] = []
+
+      for (const rawHabit of p.habits) {
+        const trimmed = rawHabit.trim()
+        if (!trimmed) continue
+        const candidate = nextNote ? `${nextNote}；${trimmed}` : trimmed
+        if (candidate.length <= 160) {
+          nextNote = candidate
+          mergedCount++
+        } else {
+          remaining.push(rawHabit)
+        }
+      }
+
+      if (mergedCount === 0) {
+        if (remaining.length > 0) {
+          setHabitMigrateNotice('近期重点字数已接近上限，请先精简后再并入')
+        } else {
+          await savePreferences({ habits: [] })
+        }
+        return
+      }
+
       await saveUserProfile({
-        current_focus_note: merged,
+        current_focus_note: nextNote,
         completed_at: profile.completed_at ?? Date.now(),
       })
       if (!useWorkspace.getState().error) {
-        await savePreferences({ habits: [] })
+        await savePreferences({ habits: remaining })
+        if (remaining.length > 0) {
+          setHabitMigrateNotice(
+            `已并入 ${mergedCount} 条；其余 ${remaining.length} 条因近期重点字数已接近上限而保留，精简后可继续并入`,
+          )
+        }
       }
     } finally {
       setMigratingHabits(false)
@@ -1119,10 +1186,37 @@ export function ExecutionPrefs() {
   async function handleClearLegacyHabits() {
     if (migratingHabits) return
     setMigratingHabits(true)
+    setHabitMigrateNotice('')
     try {
       await savePreferences({ habits: [] })
     } finally {
       setMigratingHabits(false)
+    }
+  }
+
+  async function handleApplyConsolidation(selection: {
+    applyProfile: boolean
+    applyMemories: boolean
+    keepMemoryIds?: string[]
+  }) {
+    if (editingProfile || applyingConsolidation) return
+    setApplyingConsolidation(true)
+    try {
+      await applyConsolidation(selection)
+      setProfileDraft(profileToDraft(useWorkspace.getState().data.user_profile))
+    } finally {
+      setApplyingConsolidation(false)
+    }
+  }
+
+  async function handleDismissConsolidation() {
+    if (editingProfile || applyingConsolidation) return
+    setApplyingConsolidation(true)
+    try {
+      await dismissConsolidation()
+      setProfileDraft(profileToDraft(useWorkspace.getState().data.user_profile))
+    } finally {
+      setApplyingConsolidation(false)
     }
   }
 
@@ -1139,7 +1233,15 @@ export function ExecutionPrefs() {
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => void clearPreferences()}
+              onClick={() =>
+                void savePreferences({
+                  step_preset: 'pomodoro',
+                  step_mode: 'standard',
+                  step_min_min: undefined,
+                  step_max_min: undefined,
+                  resistance: {},
+                })
+              }
               title="恢复默认节奏并清空卡点记录"
             >
               <Trash2 size={13} />
@@ -1369,8 +1471,9 @@ export function ExecutionPrefs() {
               proposal={pendingProposal}
               profile={profile}
               memories={memories}
-              onApply={applyConsolidation}
-              onDismiss={dismissConsolidation}
+              blockedByEdit={editingProfile}
+              onApply={handleApplyConsolidation}
+              onDismiss={handleDismissConsolidation}
             />
           )}
         </AnimatePresence>
@@ -1385,6 +1488,7 @@ export function ExecutionPrefs() {
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
+                    disabled={applyingConsolidation}
                     onClick={() => setConfirmClearProfile(true)}
                     title="清空个人画像"
                   >
@@ -1395,8 +1499,9 @@ export function ExecutionPrefs() {
                 <button
                   type="button"
                   className="btn btn-glass btn-sm"
+                  disabled={applyingConsolidation}
                   onClick={() => {
-                    setProfileDraft(profileToDraft(profile))
+                    setProfileDraft(profileToDraft(useWorkspace.getState().data.user_profile))
                     setConfirmClearProfile(false)
                     setEditingProfile(true)
                   }}
@@ -1515,11 +1620,17 @@ export function ExecutionPrefs() {
                 </span>
                 <span className="subtle-text break-words">{p.habits.join('；')}</span>
               </div>
+              {habitMigrateNotice && (
+                <span className="text-[12px] leading-snug" style={{ color: 'var(--warm-text)' }}>
+                  {habitMigrateNotice}
+                </span>
+              )}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   className="btn btn-glass btn-sm"
-                  disabled={migratingHabits}
+                  disabled={migratingHabits || editingProfile}
+                  title={editingProfile ? '请先保存或取消正在编辑的画像' : undefined}
                   onClick={() => void handleMergeLegacyHabits()}
                 >
                   并入近期重点
@@ -1530,7 +1641,7 @@ export function ExecutionPrefs() {
                   disabled={migratingHabits}
                   onClick={() => void handleClearLegacyHabits()}
                 >
-                  清除
+                  清除旧备注
                 </button>
               </div>
             </div>

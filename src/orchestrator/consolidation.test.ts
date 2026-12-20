@@ -73,16 +73,92 @@ it('聊天和规划顺手提议，不额外联网，只有确认后改画像', a
   const profile_suggestion = { reason: '转行了', patch: { role_stage: '设计师' } }
   post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '好的', profile_suggestion }))
   await w.sendThoughtMessage('我现在做设计')
-  expect(state().dialogueProfileHint).toEqual(profile_suggestion)
+  expect(state().dialogueProfileHint).toEqual({
+    ...profile_suggestion, origin: { kind: 'thought', threadId: state().activeThreadId },
+  })
   expect(state().data.user_profile.role_stage).toBe('')
   w.dismissProfileSuggestion()
   expect(state().dialogueProfileHint).toBeNull()
   post.mockResolvedValueOnce(response({ type: 'coach_turn', reply: '想先做什么？', profile_suggestion }))
   await w.begin('long_term_goal', '我现在做设计')
+  expect(state().dialogueProfileHint?.origin).toEqual({ kind: 'planning' })
   await w.applyProfileSuggestion()
   expect(state().data.user_profile.role_stage).toBe('设计师')
   expect(state().dialogueProfileHint).toBeNull()
   expect(post).toHaveBeenCalledTimes(2)
+})
+
+it('新建、切换和删除会话清除旧提议，迟到回复不能给其他会话挂提示', async () => {
+  const { state, w, post } = await setup()
+  const reply = { type: 'thought_reply', reply: '好的', profile_suggestion: { reason: '转行', patch: { role_stage: '设计师' } } }
+  const send = async () => {
+    post.mockResolvedValueOnce(response(reply))
+    await w.sendThoughtMessage('换工作')
+    expect(state().dialogueProfileHint?.origin).toEqual({ kind: 'thought', threadId: state().activeThreadId })
+    return state().activeThreadId!
+  }
+  const first = await send()
+  w.newThoughtThread()
+  expect(state().dialogueProfileHint).toBeNull()
+  await w.applyProfileSuggestion()
+  const second = await send()
+  w.selectThoughtThread(first)
+  expect(state().dialogueProfileHint).toBeNull()
+  let finish!: (v: Response) => void
+  post.mockReturnValueOnce(new Promise<Response>((done) => { finish = done }))
+  const run = w.sendThoughtMessage('再聊聊')
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3))
+  w.selectThoughtThread(second)
+  finish(response(reply))
+  await run
+  expect(state().dialogueProfileHint).toBeNull()
+  await send()
+  await w.deleteThoughtThread(second)
+  expect(state().dialogueProfileHint).toBeNull()
+  await w.applyProfileSuggestion()
+  expect(state().data.user_profile.role_stage).toBe('')
+})
+
+it('回退和取消规划均清除规划提议', async () => {
+  const { state, w, post } = await setup()
+  const coach = { type: 'coach_turn', reply: '想做什么？', profile_suggestion: { reason: '转行', patch: { role_stage: '设计师' } } }
+  post.mockResolvedValueOnce(response(coach))
+  await w.begin('long_term_goal', '我现在做设计')
+  expect(state().dialogueProfileHint?.origin.kind).toBe('planning')
+  w.stepBackPlanning()
+  expect(state().dialogueProfileHint).toBeNull()
+  w.cancel()
+  post.mockResolvedValueOnce(response(coach))
+  await w.begin('long_term_goal', '我现在做设计')
+  expect(state().dialogueProfileHint?.origin.kind).toBe('planning')
+  w.cancel()
+  expect(state().dialogueProfileHint).toBeNull()
+})
+
+it('清除节奏和卡点保留旧习惯，仍可显式删除', async () => {
+  const { state, w } = await setup()
+  await w.savePreferences({ habits: ['早起'], step_preset: 'light', resistance: { 卡点: 3 } })
+  await w.clearPreferences()
+  expect(state().data.execution_preferences).toEqual({ step_mode: 'standard', habits: ['早起'], resistance: {} })
+  await w.savePreferences({ habits: [] })
+  expect(state().data.execution_preferences.habits).toEqual([])
+})
+
+it('自动整理首轮等待时启动计时，非法帧不触发修复请求或写入冷却', async () => {
+  const { state, w, post } = await setup()
+  let finish!: (v: Response) => void
+  post.mockReturnValueOnce(new Promise<Response>((done) => { finish = done }))
+  const run = w.consolidateProfileAndMemories('weekly_auto')
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  await w.quickStart('开工')
+  expect(state().data.active_timer_state).toBeTruthy()
+  finish(response({ type: 'invalid' }))
+  await run
+  expect(post).toHaveBeenCalledTimes(1)
+  expect(state().data.user_profile).toMatchObject({
+    last_consolidate_attempt_at: null, pending_consolidation: null, last_consolidated_at: null,
+  })
+  expect(state().consolidating).toBe(false)
 })
 
 it('凭据提案不得入库；撤回联网后迟到响应也不得写提案或发出修复请求', async () => {

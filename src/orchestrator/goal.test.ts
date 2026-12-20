@@ -129,7 +129,7 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     expect(backup.step_sessions.reduce((n, s) => n + s.duration_sec, 0)).toBe(36)
     expect(backup.execution_preferences).toEqual(data().execution_preferences)
     await w.clearPreferences()
-    expect(data().execution_preferences).toEqual({ step_mode: 'standard', resistance: {}, habits: [] })
+    expect(data().execution_preferences).toEqual({ step_mode: 'standard', resistance: {}, habits: ['复制标题'] })
   } finally {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()

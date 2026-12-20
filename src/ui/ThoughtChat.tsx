@@ -621,7 +621,7 @@ export function ThoughtChat() {
         )}
 
         {/* 对话顺手画像提议条 */}
-        <ProfileSuggestionBar compact />
+        <ProfileSuggestionBar compact scope={{ kind: 'thought', threadId: w.activeThreadId }} />
 
         {/* 多格式材料芯片条 + 资料库开关 */}
         <ContextMaterialsBar

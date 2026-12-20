@@ -257,7 +257,9 @@ export function resolveStepBounds(prefs: Partial<ExecutionPreferences> = {}) {
     : { light: 15, pomodoro: 30, deep: 50 }[preset]
   const suggestedMin = preset === 'custom' ? Math.min(max, clamp(prefs.step_min_min, 2))
     : { light: 5, pomodoro: 15, deep: 30 }[preset]
-  const firstMax = preset === 'light' ? 5 : preset === 'pomodoro' ? 10 : Math.min(max, 15)
+  const firstMax = preset === 'custom' && suggestedMin > 15
+    ? max
+    : preset === 'light' ? 5 : preset === 'pomodoro' ? 10 : Math.min(max, 15)
   return { preset, min: 2, max, firstMax, suggestedMin, suggestedMax: max,
     subsequentMin: preset === 'custom' ? suggestedMin : 2 }
 }

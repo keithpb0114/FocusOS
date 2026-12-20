@@ -126,8 +126,13 @@ export function validateFrame(
       budget >= 30 &&
       budget <= 240
     ) {
+      const minPossible = bounds.min + (PLAN_STEP_LIMITS.minSteps - 1) * bounds.subsequentMin
+      const maxPossible = bounds.firstMax + (PLAN_STEP_LIMITS.maxSteps - 1) * bounds.max
+      const lower = Math.ceil(budget * 70 / 100)
+      const upper = Math.floor(budget * 125 / 100)
+      const feasible = lower <= maxPossible && upper >= minPossible
       const sum = steps.reduce((total, step) => total + step.est_minutes, 0)
-      if (sum * 100 < budget * 70 || sum * 100 > budget * 125)
+      if (feasible && (sum < lower || sum > upper))
         throw new Error('总时长应为' + budget + '分钟预算的70%–125%，当前' + sum + '分钟')
     }
   }

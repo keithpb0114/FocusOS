@@ -203,8 +203,10 @@ function cleanSuggestion<T>(value: T): T {
   return JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'string' ? redactLocalPaths(v) : v))
 }
 
+type HintOrigin = { kind: 'planning' } | { kind: 'thought'; threadId: string }
+
 const initial = {
-  dialogueProfileHint: null as { reason: string; patch: ProfilePatch } | null,
+  dialogueProfileHint: null as { reason: string; patch: ProfilePatch; origin: HintOrigin } | null,
   consolidating: false,
   consolidationNotice: '',
   data: emptyData(),
@@ -300,6 +302,9 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     const before = get()
     if (timer?.current && !timer.waiting && before.healthSignals.length) patch.healthSignals = []
     const after = { ...before, ...patch }
+    const origin = after.dialogueProfileHint?.origin
+    if (origin?.kind === 'thought' && origin.threadId !== after.activeThreadId)
+      patch.dialogueProfileHint = null
     const target = targetFor(after)
     const current = before.activeContextTarget
     if (
@@ -683,7 +688,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     mainAbort?.abort()
     mainAbort = null
     releaseBorrow()
-    set({ activity: null })
+    set({ activity: null, ...clearPlanningHint() })
   }
   function cancelRefine() {
     if (!get().refining) return
@@ -825,12 +830,12 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         },
       )
       if (token !== generation) return
-      receiveHint(frame)
+      const hint = hintPatch(frame, { kind: 'planning' })
       if (review) {
         if (review.entity === 'goal' && frame.type === 'replan_skeleton_card')
-          set({ replanDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
+          set({ ...hint, replanDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
         if (review.entity === 'task' && frame.type === 'replan_task_card')
-          set({ replanTaskDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
+          set({ ...hint, replanTaskDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
         return
       }
       if (flow && checkpoint) {
@@ -851,6 +856,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
             }
           : null
       const result = {
+        ...hint,
         frame,
         draft,
         flow,
@@ -937,6 +943,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     const { previousDraft, previousFlow, loading } = get()
     if (!previousDraft || loading || get().pending) return
     set({
+      ...clearPlanningHint(),
       draft: { ...previousDraft, id: crypto.randomUUID() },
       frame: previousDraft.card,
       flow: previousFlow && get().flow ? restoreCorrections(previousFlow, get().flow!) : previousFlow,
@@ -1078,9 +1085,15 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     if (!key?.trim()) throw new Error('请先在设置中心保存 DeepSeek API Key')
     return key
   }
-  function receiveHint(frame: Frame) {
+  function clearPlanningHint() {
+    return get().dialogueProfileHint?.origin.kind === 'planning' ? { dialogueProfileHint: null } : {}
+  }
+  function hintPatch(frame: Frame, origin: HintOrigin) {
+    if (origin.kind === 'thought' && origin.threadId !== get().activeThreadId) return {}
     const hint = 'profile_suggestion' in frame ? frame.profile_suggestion : null
-    set({ dialogueProfileHint: hint && !hasSensitiveCredential(hint) ? cleanSuggestion(hint) : null })
+    if (hint && !hasSensitiveCredential(hint))
+      return { dialogueProfileHint: { ...cleanSuggestion(hint), origin } }
+    return get().dialogueProfileHint?.origin.kind === origin.kind ? { dialogueProfileHint: null } : {}
   }
 
   async function writeProfile(patch: Partial<UserProfile>) {
@@ -1098,11 +1111,11 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     if (auto && (!online() || !idle() || !weeklyConsolidationDue(state.data, Date.now()))) return
     const epoch = consolidationEpoch
     const current = () => epoch === consolidationEpoch && online() &&
-      (!auto || get().data.user_profile.auto_consolidate_weekly !== false)
+      (!auto || (idle() && get().data.user_profile.auto_consolidate_weekly !== false))
     set({ consolidating: true, consolidationNotice: '' })
     try {
       const key = await chatKey(state.data.settings.disclosure_accepted)
-      if (!current() || (auto && !idle())) return
+      if (!current()) return
       // No host, attachments or tools. The client queues its own log writes.
       const frame = await client.run(requestConsolidation(state.data), key, current)
       const card = consolidationCardSchema.parse(cleanSuggestion(frame))
@@ -1121,10 +1134,10 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         await refresh()
       })
     } catch {
-      if (epoch !== consolidationEpoch) return
+      if (epoch !== consolidationEpoch || (auto && !current())) return
       if (!auto) set({ consolidationNotice: online() ? '这次没能整理好，请稍后再试' : '请先保存 Key 并开启 AI 联网' })
       await enqueueResult(async () => {
-        if (epoch !== consolidationEpoch) return
+        if (epoch !== consolidationEpoch || (auto && !current())) return
         await writeProfile({ last_consolidate_attempt_at: Date.now() })
         await refresh()
       }).catch(() => {
@@ -1289,8 +1302,10 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         const traces = Object.fromEntries(
           Object.entries(get().thoughtTraces).filter(([id]) => liveMessages.has(id)),
         )
-        receiveHint(frame)
-        set({ thoughtTraces: { ...traces, [prepared.assistantId]: { traceSteps, evidenceWarning } } })
+        set({
+          ...hintPatch(frame, { kind: 'thought', threadId: id }),
+          thoughtTraces: { ...traces, [prepared.assistantId]: { traceSteps, evidenceWarning } },
+        })
         if (get().thoughtDraft === text) set({ thoughtDraft: '' })
         const note = frame.memory_note
         if (note && note.scope !== 'goal') {
@@ -1509,6 +1524,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         ? { id: crypto.randomUUID(), card: frame, skeleton: previous?.skeleton, mode: flow.pace }
         : null
     set({
+      ...clearPlanningHint(),
       flow: previous,
       frame,
       draft: restored,
@@ -1849,7 +1865,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     clearMemories: (scope?: MemoryScope) => mutate(() => db.write('clear_ai_memories', { scope }), true),
     savePreferences: (patch: Partial<ExecutionPreferences>) =>
       mutate(() => savePreferences({ ...prefs(), ...patch }), true),
-    clearPreferences: () => mutate(() => savePreferences(emptyData().execution_preferences), true),
+    clearPreferences: () =>
+      mutate(() => savePreferences({ ...emptyData().execution_preferences, habits: prefs().habits }), true),
     listProcesses: () => enqueue(async () => set({ processes: await bridge.processes() })),
     completeOnboarding,
     openTour() {
