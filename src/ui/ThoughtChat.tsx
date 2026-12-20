@@ -23,6 +23,7 @@ import { useWorkspace, type ContextSourceMeta } from '../orchestrator/useFocusSt
 import type { HandoffProposal } from '../domain/widgets'
 import type { ThoughtThread } from '../domain/entities'
 import { DynamicCanvas } from './DynamicCanvas'
+import { ProfileSuggestionBar } from './ExecutionPrefs'
 import { AiThinkingCard, ContextMaterialsBar } from './PlanCards'
 import { MaterialPreviewModal } from './MaterialLibrary'
 
@@ -618,6 +619,9 @@ export function ThoughtChat() {
             </button>
           </div>
         )}
+
+        {/* 对话顺手画像提议条 */}
+        <ProfileSuggestionBar compact />
 
         {/* 多格式材料芯片条 + 资料库开关 */}
         <ContextMaterialsBar

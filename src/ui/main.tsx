@@ -862,6 +862,7 @@ function FocusStage() {
 function SettingsDrawer() {
   const w = useWorkspace()
   const [keyInput, setKeyInput] = useState('')
+  const [disclosureDetailOpen, setDisclosureDetailOpen] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
 
@@ -967,24 +968,51 @@ function SettingsDrawer() {
                 </div>
               </div>
 
-              {/* 2. DeepSeek API Key 与联网披露 */}
+              {/* 2. DeepSeek API Key 与极简联网开关 */}
               <div className="drawer-section">
-                <h3 className="drawer-section-title">
-                  <KeyRound size={15} />
-                  AI 服务设置（DeepSeek）
-                </h3>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="drawer-section-title">
+                    <KeyRound size={15} />
+                    AI 服务设置（DeepSeek）
+                  </h3>
+                  {w.hasKey && (
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={accepted}
+                      aria-label="AI 联网"
+                      className={`drawer-inline-switch ${accepted ? 'on' : ''}`}
+                      title={accepted ? '已开启 AI 联网（点击可临时暂停）' : '已暂停 AI 联网（点击开启）'}
+                      onClick={() => w.consent(!accepted)}
+                    >
+                      <span>AI 联网</span>
+                      <span className="topbar-switch-track" aria-hidden="true">
+                        <span className="topbar-switch-thumb" />
+                      </span>
+                    </button>
+                  )}
+                </div>
+
                 <p className="subtle-text m-0">
                   {w.encrypted ? '已由 Windows 凭据管理器加密存储' : '浏览器开发模式，无加密'}
                 </p>
+
                 <div className="flex items-center gap-2">
                   <input
                     type="password"
                     autoComplete="off"
                     aria-label="DeepSeek API Key"
                     className="field-input flex-1"
-                    placeholder={w.hasKey ? '已配置 · 输入新 Key 替换' : '输入 DeepSeek API Key'}
+                    placeholder={w.hasKey ? '已配置 · 输入新 Key 替换' : '输入 DeepSeek API Key，保存即启用'}
                     value={keyInput}
                     onChange={(e) => setKeyInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing && keyInput.trim()) {
+                        e.preventDefault()
+                        w.saveKey(keyInput.trim())
+                        setKeyInput('')
+                      }
+                    }}
                   />
                   <button
                     type="button"
@@ -1004,16 +1032,45 @@ function SettingsDrawer() {
                   )}
                 </div>
 
-                <p className="subtle-text m-0 pt-1 leading-relaxed">
-                  开启 AI 联网并主动调用 AI 时，个人档案摘要、本次附加的材料，以及开启「允许 AI 查阅资料库」后按需翻阅到的本地资料库节选（图片仅做压缩，不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥）会发往你配置的 DeepSeek API（可能产生费用）。基于资料生成的回复、计划与 AI 记忆会保存在本地历史记录中，并可能随后续对话引用或随备份导出，你可随时在界面单独编辑或删除。关闭后立刻停止外发，本地计时照常使用。
-                </p>
-                <button
-                  type="button"
-                  className={`btn btn-sm self-start ${accepted ? 'btn-glass' : 'btn-primary'}`}
-                  onClick={() => w.consent(!accepted)}
-                >
-                  {accepted ? '已开启 AI 联网 · 点击关闭' : '同意并开启 AI 联网'}
-                </button>
+                {w.hasKey && !accepted && (
+                  <div className="ai-offline-note">
+                    已暂停 AI 联网，本地计时照常使用
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  <p className="subtle-text m-0 leading-relaxed">
+                    仅在你主动使用 AI 时，向 DeepSeek 发送所需上下文与所选资料节选{' '}
+                    <button
+                      type="button"
+                      className="inline-detail-link"
+                      aria-expanded={disclosureDetailOpen}
+                      onClick={() => setDisclosureDetailOpen((v) => !v)}
+                    >
+                      {disclosureDetailOpen ? '收起详情' : '了解详情'}
+                    </button>
+                  </p>
+
+                  <AnimatePresence initial={false}>
+                    {disclosureDetailOpen && (
+                      <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        className="overflow-hidden"
+                      >
+                        <div className="disclosure-detail-box">
+                          <p className="m-0">
+                            开启 AI 联网并主动调用时，会向你配置的 DeepSeek API 发送精简后的个人画像、本次附加材料，以及开启「允许 AI 查阅资料库」后按需翻阅到的节选（可能产生 API 费用）。
+                          </p>
+                          <p className="m-0">
+                            图片仅做压缩处理，不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥。基于资料生成的回复、计划与沉淀经验仅保存在本机并可能随后续对话引用或随备份导出，随时可编辑或删除；关闭 AI 联网后立刻停止外发。
+                          </p>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
               </div>
 
               {/* 3. 轻提醒 */}
@@ -1145,6 +1202,7 @@ function Dashboard() {
 
   const guardOn = w.data.settings.guard_enabled_default
   const guardWatching = w.guardState === 'watching' && guardOn
+  const hasPendingConsolidation = !!w.data.user_profile.pending_consolidation
   const activeTab = w.page === '目标清单' ? '目标清单' : '今日焦点'
   const fullBleed = !desktop || w.windowMaximized
 
@@ -1211,12 +1269,13 @@ function Dashboard() {
           <button
             type="button"
             data-tour-target="topbar-settings"
-            className="icon-btn"
-            aria-label="打开设置"
-            title="设置"
+            className="icon-btn relative"
+            aria-label={hasPendingConsolidation ? '打开设置（有新的画像与记忆整理建议）' : '打开设置'}
+            title={hasPendingConsolidation ? '设置 · 有新的画像与记忆整理建议' : '设置'}
             onClick={() => w.setSettingsOpen(!w.settingsOpen)}
           >
             <Settings2 size={15} />
+            {hasPendingConsolidation && <span className="settings-dot-badge" aria-hidden="true" />}
           </button>
 
           {desktop && (

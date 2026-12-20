@@ -14,7 +14,12 @@ import {
   X,
 } from 'lucide-react'
 import { useWorkspace } from '../orchestrator/useFocusStore'
-import { ProfileEditorFields, profileToDraft, type ProfileDraft } from './ExecutionPrefs'
+import {
+  MAX_COMMON_BLOCKERS,
+  ProfileEditorFields,
+  profileToDraft,
+  type ProfileDraft,
+} from './ExecutionPrefs'
 
 interface HoleRect {
   x: number
@@ -198,7 +203,7 @@ export function OnboardingTour({
       await w.saveUserProfile({
         role_stage: profileDraft.role_stage.trim().slice(0, 40),
         peak_periods: profileDraft.peak_periods.slice(0, 5),
-        common_blockers: profileDraft.common_blockers.slice(0, 5),
+        common_blockers: profileDraft.common_blockers.slice(0, MAX_COMMON_BLOCKERS),
         current_focus_note: profileDraft.current_focus_note.trim().slice(0, 160),
         coach_tone: profileDraft.coach_tone,
         completed_at: Date.now(),

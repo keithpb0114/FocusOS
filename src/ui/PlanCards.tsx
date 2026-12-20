@@ -58,6 +58,7 @@ import {
 } from '../orchestrator/useFocusStore'
 import type { BeliefItem, ReactStep } from '../domain/widgets'
 import { DynamicCanvas, type CanvasDraftState } from './DynamicCanvas'
+import { ProfileSuggestionBar } from './ExecutionPrefs'
 import { MaterialPreviewModal, SourceKindIcon } from './MaterialLibrary'
 
 type CoachTurnFrame = Extract<
@@ -1120,6 +1121,8 @@ function SkeletonEditor({ value }: { value: Skeleton }) {
         </div>
       )}
 
+      <ProfileSuggestionBar compact />
+
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>
           放弃
@@ -1383,6 +1386,9 @@ function CoachTurnView({
             </div>
           )
         )}
+
+        {/* 对话顺手画像提议（轻量不抢主操作） */}
+        <ProfileSuggestionBar compact />
 
         {/* 材料芯片条与资料库开关 */}
         <ContextMaterialsBar
@@ -1814,6 +1820,8 @@ export function DraftEditor({
           )}
         </div>
       )}
+
+      {!split && <ProfileSuggestionBar compact />}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={cancel}>
@@ -2889,6 +2897,8 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
         </fieldset>
       )}
 
+      <ProfileSuggestionBar compact />
+
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>
           取消
@@ -3133,6 +3143,8 @@ function ReplanTaskReviewCard({ draft }: { draft: ReplanTaskDraft }) {
           )}
         </fieldset>
       )}
+
+      <ProfileSuggestionBar compact />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={w.cancel}>

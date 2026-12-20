@@ -3049,13 +3049,14 @@ select:focus-visible {
 /* 1. 个人档案与引导第 5 步 */
 .tour-popover.is-profile {
   overflow: hidden;
+  padding: 18px 20px 16px;
   gap: 12px;
 }
 
 .tour-profile-scroll {
   flex: 1;
   min-height: 0;
-  padding-right: 4px;
+  padding: 2px 6px 24px 2px;
 }
 
 .profile-field-label {
@@ -4439,4 +4440,370 @@ select:focus-visible {
 
 .health-banner-icon.is-thought {
   background: var(--accent-soft-strong);
+}
+
+/* ==========================================================================
+   v0.3.1 设置页减负 · 3 档节奏预设 · 我的画像与记忆融合 · 整理对比卡 · 对话画像提议
+   ========================================================================== */
+
+/* 1. 顶栏设置图标柔和整理提醒点 */
+.settings-dot-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent-solid);
+  box-shadow:
+    0 0 0 2px var(--bg-canvas),
+    0 0 0 4px var(--accent-soft-strong);
+  pointer-events: none;
+}
+
+/* 2. AI 服务设置内联「AI 联网」轻开关、离线提示与展开详情 */
+.drawer-inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 6px 3px 9px;
+  border-radius: 999px;
+  background: var(--drawer-subpanel-bg);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+  transition:
+    background 0.16s ease,
+    color 0.16s ease;
+}
+
+.drawer-inline-switch:hover {
+  background: var(--surface-hover);
+  color: var(--text-1);
+}
+
+.drawer-inline-switch.on {
+  color: var(--text-1);
+}
+
+.drawer-inline-switch.on .topbar-switch-track {
+  background: var(--accent-solid);
+}
+
+.drawer-inline-switch.on .topbar-switch-thumb {
+  transform: translateX(13px);
+}
+
+.ai-offline-note {
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: var(--warm-bg);
+  color: var(--warm-text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.inline-detail-link {
+  display: inline;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-solid);
+  font-size: 12px;
+  font-weight: 500;
+  text-underline-offset: 2px;
+}
+
+.inline-detail-link:hover {
+  text-decoration: underline;
+}
+
+.disclosure-detail-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--drawer-subpanel-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.58;
+}
+
+/* 3. 执行偏好：3 档节奏预设 + 自定义区间 */
+.step-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.step-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: 14px;
+  text-align: left;
+  background: var(--drawer-subpanel-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+  transition:
+    background 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.12s ease;
+}
+
+.step-preset-card:hover {
+  background: var(--surface-hover);
+}
+
+.step-preset-card:active {
+  transform: scale(0.985);
+}
+
+.step-preset-card.active {
+  background: var(--accent-soft);
+  box-shadow:
+    inset 0 1px 0 var(--hairline-soft),
+    inset 0 0 0 1.5px var(--accent-solid);
+}
+
+.step-preset-range {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.step-preset-card.active .step-preset-range {
+  background: var(--drawer-card-bg);
+  color: var(--accent-solid);
+  font-weight: 600;
+}
+
+.custom-bounds-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: var(--drawer-subpanel-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-subpanel-ring);
+}
+
+.custom-bound-input {
+  width: 60px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 4. 我的画像与记忆：每周自动整理状态行 + 整理对比预览卡 + 旧习惯过渡 + 单条删除确认 */
+.consolidation-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.consolidation-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 13px;
+  background: var(--accent-soft);
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.consolidation-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: linear-gradient(155deg, var(--accent-soft) 0%, var(--drawer-subpanel-bg) 78%);
+  box-shadow:
+    inset 0 1px 0 var(--hairline-soft),
+    inset 0 0 0 1.2px var(--accent-soft-strong);
+}
+
+.consolidation-source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--drawer-card-bg);
+  color: var(--accent-solid);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.consolidation-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 13px;
+  background: var(--drawer-card-bg);
+  box-shadow: inset 0 0 0 1px var(--drawer-card-ring);
+}
+
+.consolidation-check-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.consolidation-diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--drawer-subpanel-bg);
+}
+
+.consolidation-diff-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.consolidation-diff-values {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  word-break: break-word;
+}
+
+.consolidation-diff-before {
+  color: var(--text-3);
+}
+
+.consolidation-diff-after {
+  color: var(--accent-solid);
+  font-weight: 600;
+}
+
+.consolidation-mem-old {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--drawer-subpanel-bg);
+  color: var(--text-2);
+  transition: background 0.15s ease;
+}
+
+.consolidation-mem-old.is-kept {
+  background: var(--accent-soft);
+  color: var(--text-1);
+}
+
+.consolidation-keep-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+  padding-top: 1px;
+}
+
+.consolidation-mem-new {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-soft-strong);
+}
+
+.legacy-habits-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--warm-bg);
+}
+
+.memory-card.confirming-delete {
+  box-shadow: inset 0 0 0 1.2px color-mix(in srgb, var(--danger-text) 40%, transparent);
+}
+
+/* 5. 对话顺手画像提议条（规划回复 / 确认卡 / 聊天室底部） */
+.profile-hint-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--surface-glass) 82%);
+  box-shadow:
+    inset 0 1px 0 var(--hairline-soft),
+    inset 0 0 0 1px var(--accent-soft-strong);
+}
+
+.profile-hint-bar.is-compact {
+  padding: 8px 11px;
+}
+
+.profile-hint-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft-strong);
+  color: var(--accent-solid);
+}
+
+.profile-hint-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-glass-strong);
+  color: var(--text-1);
+  font-size: 11px;
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px var(--hairline-soft);
 }
