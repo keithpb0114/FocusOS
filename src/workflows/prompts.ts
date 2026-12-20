@@ -9,7 +9,7 @@ import { domainPlaybooks } from './skills/domainPlaybooks'
 import { singleTask } from './skills/singleTask'
 import { longTermGoal } from './skills/longTermGoal'
 import { brainDump } from './skills/brainDump'
-import { grounding, behavior } from './skills/grounding'
+import { grounding, behavior, screenshotClarification } from './skills/grounding'
 import { replanning } from './skills/replanning'
 import { evidenceRubric, rubric } from './skills/rubric'
 
@@ -53,7 +53,7 @@ const choices = `【声明式积木】只给数据，不写 HTML、脚本、样�
 chip_matrix 用于低成本辨别情境。groups 为1–3组 {id,label,multi?,options,allow_custom?}，默认单选，选项为2–6个各≤24字的字符串；存在其他可能就允许补充。不要把推荐答案放成唯一体面选项。
 tradeoff_cards 用于真正的两难。options 为2–3张 {id,title,badge?,summary,commitment,outcome,risk?}，概括和结果各≤80字，风险≤60字。写明投入、能达到的边界和机会成本；只改文案不改代价不算两条路线。`
 const coach = `${choices}
-slider_group 用来校准可用时间。sliders 为1–3条 {id,label,min,max,step,default_value,unit}，数字须满足最小值小于最大值、步长为正、默认值在闭区间内；summary_hint 可注明折算周期。默认仅是试算，不是已确认投入。
+slider_group 用来校准可用时间。sliders 为1–3条 {id,label,min,max,step,default_value,unit}，数字须满足最小值小于最大值、步长为正、默认值在闭区间内；summary_hint 可注明折算周期。默认仅是试算，不是已确认投入。按个人档案阶段和用户实际限制设定每日可用时间上限；全职学习、学生、备考冲刺等场景应给到 8–10 小时/天（480–600 分钟/天），不要刻板卡在 240 分钟/天。每日时长跨度超过 2 小时时优先用「小时/天」，如 1–10 小时/天，步长 0.5 或 1。
 coach_turn 给 reply≤240字，先回应再聚焦一个判断点。可附 known_facts、widgets（上述三种共0–1个，有积木就不再给 quick_replies）、quick_replies（最多4句各≤24字）、can_generate_plan（信息够时为真）。长期目标诊断缺至少两槽时必须先用 coach_turn 搭配合适积木，最多5轮，跳过或达到上限按指定类型收敛。讨论骨架遇冲突可先给取舍，得到答复就更新骨架。单任务模糊或大块时可用一次轻对话，已明确的小事不问。`
 const thought = `${choices}
 只返回 thought_reply，reply≤400字。可选 widgets 总计0–1个。除上述两种，还可用 thought_map:{title,center,branches:[{kind:core|worry|defer|outlet,label}]} 梳理2–4条思绪，或 resistance_meter:{title,level:0–10整数,blocker_name,reframe,tiny_options:[{title,est_minutes}]} 给2–3个1–5分钟试探动作，均以 kind 指明类型；谈感受时优先留白。自然收敛后可附 handoff_proposal:{target_mode:"single_task"或"long_term_goal",title:≤40字,summary:≤180字,carried_context:≤600字,reason:≤80字}。carried_context 是一个字符串，按“目的｜事实｜限制｜已尝试｜仍待确认”整理，可直接交给下一位教练。不要代用户确认。只有明确可复用的困扰或有效解法才附 reflection 或 coping 记忆。`
@@ -99,6 +99,7 @@ function compose(
     split ? '' : domainPlaybooks,
     guides[scene],
     split ? '' : grounding,
+    allowed.includes('coach_turn') ? screenshotClarification : '',
     allowed.some((k) => k.startsWith('replan_')) ? replanning : '',
     evidenceRubric,
     '按阻力选用，不展示学术名词：' + JSON.stringify(strategies),

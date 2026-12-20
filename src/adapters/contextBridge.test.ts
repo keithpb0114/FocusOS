@@ -65,6 +65,7 @@ it('资料库独立白名单、旧档案兼容、导入清空路径和同 ID 内
     source_path: 'raw',
     managed_rel_path: 'raw',
     image_data_url: 'binary',
+    image_data_urls: ['binary', 'binary'],
     preview_text: 'preview',
     summary: '/home/alice/key',
   })
@@ -318,12 +319,52 @@ it('Office 流式回调读取、超限拒绝；图片头在解码前拦截', asy
   } finally {
     vi.unstubAllGlobals()
   }
+  expect(imageSize(pngHead(5000, 5000))).toEqual([5000, 5000])
+  expect(() => imageSize(pngHead(5000, 5001))).toThrow()
+})
+
+function pngHead(width: number, height: number) {
   const head = new Uint8Array(24)
   head.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
   const v = new DataView(head.buffer)
-  v.setUint32(16, 5000)
-  v.setUint32(20, 5000)
-  expect(imageSize(head)).toEqual([5000, 5000])
-  v.setUint32(20, 5001)
-  expect(() => imageSize(head)).toThrow()
+  v.setUint32(16, width)
+  v.setUint32(20, height)
+  return head
+}
+
+it.each([
+  [800, 600, 1], [450, 3800, 3], [3800, 450, 3], [450, 7000, 4],
+])('浏览器保留清晰原图或按原短边切片 %i × %i', async (width, height, count) => {
+  const head = pngHead(width, height)
+  const draws: number[][] = []
+  const canvas = {
+    width: 0, height: 0,
+    getContext: () => ({
+      drawImage(_: unknown, x: number, y: number) {
+        draws.push([canvas.width, canvas.height, Math.abs(x), Math.abs(y)])
+      },
+    }),
+    toDataURL: (mime: string) => 'data:' + mime + ';base64,' + btoa(String(draws.length)),
+  }
+  vi.stubGlobal('createImageBitmap', async () => ({ width, height, close() {} }))
+  vi.stubGlobal('document', { createElement: () => canvas })
+  try {
+    const m = await context.registerImage(new File([head], 'test.png'))
+    if (count === 1) {
+      expect(m.image_data_url).toBe('data:image/png;base64,' + btoa(String.fromCharCode(...head)))
+      expect(draws).toEqual([])
+      return
+    }
+    expect(m.image_data_urls).toHaveLength(count)
+    expect(m.image_data_url).toBe(m.image_data_urls![0])
+    expect((await context.readExcerpt(m.id)).image_data_urls).toEqual(m.image_data_urls)
+    expect(m.truncated).toBe(height === 7000)
+    expect(!!m.parse_warning).toBe(height === 7000)
+    expect(draws).toEqual(Array.from({ length: count }, (_, i) => {
+      const start = i * 1280, size = Math.min(1400, Math.max(width, height) - start)
+      return width > height ? [size, 450, start, 0] : [450, size, 0, start]
+    }))
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

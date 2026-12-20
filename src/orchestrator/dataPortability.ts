@@ -256,10 +256,12 @@ export function exportData(data: DataState, seconds = data.active_timer_state?.a
   )
   return JSON.stringify(
     d,
-    (_, value) =>
-      typeof value === 'string'
+    (key, value) => {
+      if (key === 'image_data_url' || key === 'image_data_urls') return undefined
+      return typeof value === 'string'
         ? redactLocalPaths(value.replace(/data:image\/[\w.+-]+;base64,[\w+/=]+/gi, '[图片]'))
-        : value,
+        : value
+    },
     2,
   )
 }

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { redactContext } from '../../domain/memoryPrivacy'
 import { strategies } from '../skills/cognitive'
-import { displayName, substantive, type EvidenceLedger } from './evidenceGate'
+import { directContent, displayName, substantive, validatedImages, type EvidenceLedger } from './evidenceGate'
 import type { HarnessToolHost, HarnessScope, HarnessActivity, HarnessTraceEntry, ToolCall } from './types'
 
 const source_id = z.string().min(1).max(128)
@@ -58,7 +58,7 @@ const labels: Record<Name, [HarnessActivity['kind'], string, string]> = {
   read_attached_excerpt: [
     'reading_file',
     '正在翻阅资料…',
-    '读取某份资料正文，目录和压缩包须指定相对路径 subpath',
+    '读取某份资料正文或查看图片，目录和压缩包须指定相对路径 subpath',
   ],
   search_attached_content: ['searching_files', '正在资料里查找相关内容…', '检索授权范围的正文，返回命中节选'],
   inspect_workspace_state: [
@@ -82,6 +82,7 @@ interface Part {
 }
 export interface ToolResult {
   parts: Part[]
+  images?: string[]
   trace: HarnessTraceEntry
   error?: string
 }
@@ -201,13 +202,13 @@ export async function executeTool(
   }
   const parsed = schemas[name].safeParse(raw)
   if (!parsed.success) return failedTool('请核对参数和范围')
-  const key = name + JSON.stringify(parsed.data)
-  if (seen.has(key)) return failedTool('本轮已经查过相同内容')
-  seen.add(key)
   const id = 'source_id' in parsed.data ? parsed.data.source_id : undefined
   const source = scope.sources.find((s) => s.id === id)
   if (id && (!scope.allowedSourceIds.has(id) || !source || source.availability === 'missing'))
     return failedTool('这份资料当前不可用', id)
+  const key = name + JSON.stringify(name === 'read_attached_excerpt' && source?.kind === 'image' ? { source_id: id } : parsed.data)
+  if (seen.has(key)) return failedTool('本轮已经查过相同内容')
+  seen.add(key)
   const [kind, message] = labels[name]
   const subject = source ? '「' + displayName(source.name) + '」' : '相关资料'
   const label = {
@@ -265,6 +266,13 @@ export async function executeTool(
         const a = schemas[name].parse(raw)
         const directory = source?.kind === 'folder' || source?.kind === 'archive'
         if (directory !== !!a.subpath) return failedTool('请核对文件位置，目录需要指定其中的文件', id)
+        if (source?.kind === 'image' && scope.attachedSourceIds.has(a.source_id) && !scope.requiredSourceIds.has(a.source_id)) {
+          const images = directContent(source)?.images
+          if (images) return done([{
+            id, mode: 'full',
+            text: `该图片（共 ${images.length} 段高清图）已直接附在用户消息中，请直接查看图片内容`,
+          }])
+        }
         const r = await host.readExcerpt(
           a.source_id,
           a.subpath,
@@ -272,6 +280,17 @@ export async function executeTool(
           a.max_chars ?? 3500,
           signal,
         )
+        if (source?.kind === 'image') {
+          const images = validatedImages(r)
+          if (!images) return failedTool('未能读取图片，请补充清晰截图或文字', id)
+          return {
+            trace, images,
+            parts: [{
+              id, mode: 'full', truncated: r.truncated,
+              text: `该图片（共 ${images.length} 段高清图）附在随后的用户消息中。${r.parse_warning ?? ''}`,
+            }],
+          }
+        }
         if (!r.text.trim() && r.parse_warning) return failedTool('这份资料暂时无法读取，请补充文字', id)
         return done([
           {

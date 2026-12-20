@@ -3,21 +3,26 @@ import { redactContext } from '../../domain/memoryPrivacy'
 import type { Frame, RequestSpec } from '../schemas'
 import type { EvidenceRecord, HarnessScope } from './types'
 
+export function validatedImages(source: Pick<ContextSourceMeta, 'image_data_urls' | 'image_data_url'>) {
+  const urls = source.image_data_urls ?? (source.image_data_url ? [source.image_data_url] : [])
+  if (!Array.isArray(urls) || !urls.length || urls.length > 4) return
+  const limit = Math.ceil((2 * 1024 * 1024) / 3) * 4
+  for (const url of urls) {
+    if (typeof url !== 'string' || url.length > limit + 24 ||
+        !/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) return
+  }
+  return urls
+}
+
 export function directContent(s: ContextSourceMeta) {
-  if (
-    s.availability === 'missing' ||
-    s.parse_warning ||
-    s.truncated ||
-    s.kind === 'folder' ||
-    s.kind === 'archive'
-  )
-    return
-  if (s.kind === 'image')
-    return s.image_data_url &&
-      /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(s.image_data_url) &&
-      s.image_data_url.length <= 2 * 1024 * 1024 + 32
-      ? { image: s.image_data_url }
-      : undefined
+  if (s.availability === 'missing') return
+  if (s.kind === 'image') {
+    // A persisted long-image preview may carry only its first tile. Require a full bridge read.
+    if (s.persisted && !s.image_data_urls && s.summary.startsWith('长图已自动切为')) return
+    const images = validatedImages(s)
+    return images ? { images } : undefined
+  }
+  if (s.parse_warning || s.truncated || s.kind === 'folder' || s.kind === 'archive') return
   const text = s.note_text ?? s.preview_text
   // A 2000-character preview alone cannot prove that the whole file was read.
   if (
@@ -82,7 +87,7 @@ export class EvidenceLedger {
         name: displayName(s.name),
         kind: s.kind,
         direct_injected,
-        state: direct_injected ? 'read_full' : 'unread',
+        state: !direct_injected ? 'unread' : s.truncated ? 'truncated' : 'read_full',
       })
     }
     for (const id of scope.requiredSourceIds)

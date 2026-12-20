@@ -14,6 +14,7 @@ export interface ContextSourceMeta {
   summary: string
   preview_text?: string
   image_data_url?: string
+  image_data_urls?: string[]
   byte_size?: number
   entry_count?: number
   truncated?: boolean
@@ -49,6 +50,7 @@ export interface ContextDrop {
 export interface ContextExcerpt {
   text: string
   image_data_url?: string
+  image_data_urls?: string[]
   truncated: boolean
   subpath?: string
   parse_warning?: string

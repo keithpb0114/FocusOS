@@ -68,6 +68,14 @@ type Message = {
   tool_call_id?: string
 }
 
+function imageBlocks(urls: string[], images: Set<object>) {
+  return urls.map((url) => {
+    const block = { type: 'image_url', image_url: { url } }
+    images.add(block)
+    return block
+  })
+}
+
 function initialMessages(
   spec: RequestSpec,
   options: HarnessRunOptions,
@@ -89,13 +97,10 @@ function initialMessages(
       kind: source.kind,
       required: scope.requiredSourceIds.has(source.id),
       text: direct?.text,
+      ...(direct?.images && { segments: direct.images.length, truncated: source.truncated, warning: source.parse_warning }),
     }
     blocks.push({ type: 'text', text: dataBlock(JSON.stringify(info)) })
-    if (direct?.image) {
-      const image = { type: 'image_url', image_url: { url: direct.image } }
-      images.add(image)
-      blocks.push(image)
-    }
+    if (direct?.images) blocks.push(...imageBlocks(direct.images, images))
   }
   const messages: Message[] = [
     {
@@ -177,11 +182,20 @@ export async function runHarnessLoop(
       }),
     )
     check()
+    const attachments: object[] = []
     for (const [i, result] of results.entries()) {
       const content = budget.render(result, ledger, results.length - i - 1)
       messages.push({ role: 'tool', tool_call_id: calls[i].id, content })
       traceSteps.push(result.trace)
+      if (result.images && (result.trace.status === 'ok' || result.trace.status === 'partial')) {
+        attachments.push(
+          { type: 'text', text: dataBlock(JSON.stringify({ source_id: result.parts[0].id })) },
+          ...imageBlocks(result.images, images),
+        )
+      }
     }
+    // Complete all tool replies before the next user message, including parallel reads.
+    if (attachments.length) messages.push({ role: 'user', content: attachments })
     if (budget.exhausted) converge = true
   }
   while (true) {

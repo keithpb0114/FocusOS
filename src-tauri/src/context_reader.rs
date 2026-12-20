@@ -241,14 +241,44 @@ mod tests {
         assert!(office(&bomb).is_err());
     }
     #[test]
-    fn compressed_images_have_bounded_dimensions() {
-        let img = image::RgbImage::new(2048, 100);
-        let mut bytes = Cursor::new(Vec::new());
-        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-        let output = jpeg(bytes.get_ref()).unwrap();
-        assert!(output.len() <= 1536 * 1024);
-        assert_eq!(image::load_from_memory(&output).unwrap().width(), 1536);
-        assert!(jpeg(b"bad").is_err());
+    fn images_keep_png_and_slice_with_overlap() {
+        for (w, h, count) in [
+            (800, 600, 1),
+            (450, 3800, 3),
+            (3800, 450, 3),
+            (450, 7000, 4),
+        ] {
+            let img =
+                image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x.max(y) / 128) as u8, 0, 0]));
+            let mut bytes = Cursor::new(Vec::new());
+            img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            let s = Source::image("test.png", bytes.get_ref()).unwrap();
+            assert_eq!(s.image, *bytes.get_ref());
+            if count == 1 {
+                assert_eq!(s.meta["image_data_url"], image_url("png", bytes.get_ref()));
+                continue;
+            }
+            let urls = s.meta["image_data_urls"].as_array().unwrap();
+            assert_eq!(urls.len(), count);
+            assert_eq!(s.meta["image_data_url"], urls[0]);
+            assert_eq!(s.meta["truncated"], h == 7000);
+            assert_eq!(s.meta["parse_warning"].is_string(), h == 7000);
+            for (i, url) in urls.iter().enumerate() {
+                let data = STANDARD
+                    .decode(
+                        url.as_str()
+                            .unwrap()
+                            .strip_prefix("data:image/png;base64,")
+                            .unwrap(),
+                    )
+                    .unwrap();
+                let part = image::load_from_memory(&data).unwrap().to_rgb8();
+                let len = (w.max(h) - i as u32 * 1280).min(1400);
+                assert_eq!(part.dimensions(), if w > h { (len, h) } else { (w, len) });
+                assert_eq!(part.get_pixel(0, 0)[0], i as u8 * 10);
+            }
+        }
+        assert!(Source::image("bad", b"bad").is_err());
     }
     #[test]
     fn large_repo_and_lazy_folder() {
@@ -836,25 +866,25 @@ fn office(path: &Path) -> Out<String> {
     Ok(out)
 }
 
-fn jpeg(bytes: &[u8]) -> Out<Vec<u8>> {
-    use image::{codecs::jpeg::JpegEncoder, ImageReader};
-    if bytes.len() > 20 * M as usize {
-        return Err(IMAGE_LIMIT.into());
+fn image_url(format: &str, bytes: &[u8]) -> String {
+    format!("data:image/{format};base64,{}", STANDARD.encode(bytes))
+}
+
+fn encode_image(img: &image::DynamicImage, limit: usize) -> Out<String> {
+    let mut png = Cursor::new(Vec::new());
+    safe(img.write_to(&mut png, image::ImageFormat::Png))?;
+    if png.get_ref().len() <= limit {
+        return Ok(image_url("png", png.get_ref()));
     }
-    let reader = safe(ImageReader::new(Cursor::new(bytes)).with_guessed_format())?;
-    let (w, h) = safe(reader.into_dimensions())?;
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 25_000_000 {
-        return Err("图片尺寸过大或无法识别".into());
-    }
-    let mut img = safe(image::load_from_memory(bytes))?;
-    for edge in [1536, 1024, 768, 384] {
-        if img.width().max(img.height()) > edge {
-            img = img.thumbnail(edge, edge)
-        }
+    let rgb = img.to_rgb8();
+    for quality in [90, 85, 75, 60, 40, 25, 10] {
         let mut data = vec![];
-        safe(JpegEncoder::new_with_quality(&mut data, 82).encode_image(&img.to_rgb8()))?;
-        if data.len() <= 1536 * K as usize {
-            return Ok(data);
+        safe(
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, quality)
+                .encode_image(&rgb),
+        )?;
+        if data.len() <= limit {
+            return Ok(image_url("jpeg", &data));
         }
     }
     Err(WARNING.into())
@@ -1450,13 +1480,67 @@ impl Source {
     }
     fn image(name: &str, bytes: &[u8]) -> Out<Self> {
         let mut s = Self::new(name, "image");
-        s.image = jpeg(bytes)?;
-        s.meta["image_data_url"] = json!(format!(
-            "data:image/jpeg;base64,{}",
-            STANDARD.encode(&s.image)
-        ));
-        s.meta["mime"] = json!("image/jpeg");
-        s.meta["summary"] = json!("图片");
+        use image::{imageops::FilterType, ImageFormat, ImageReader};
+        if bytes.len() > 20 * M as usize {
+            return Err(IMAGE_LIMIT.into());
+        }
+        let reader = safe(ImageReader::new(Cursor::new(bytes)).with_guessed_format())?;
+        let format = reader.format().ok_or(WARNING)?;
+        let (w, h) = safe(reader.into_dimensions())?;
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 25_000_000 {
+            return Err("图片尺寸过大或无法识别".into());
+        }
+        let mut img = safe(image::load_from_memory_with_format(bytes, format))?;
+        let (short, long) = (w.min(h), w.max(h));
+        if long > 1600 && long * 5 >= short * 11 {
+            if short > 1400 {
+                let scaled = |n| (1400 * n + short / 2) / short;
+                img = img.resize_exact(scaled(w), scaled(h), FilterType::Lanczos3);
+            }
+            let length = img.width().max(img.height());
+            let mut urls = Vec::new();
+            let mut end = 0;
+            for start in [0, 1280, 2560, 3840] {
+                end = (start + 1400).min(length);
+                let part = if h > w {
+                    img.crop_imm(0, start, img.width(), end - start)
+                } else {
+                    img.crop_imm(start, 0, end - start, img.height())
+                };
+                urls.push(encode_image(&part, 1536 * K as usize)?);
+                if end == length {
+                    break;
+                }
+            }
+            s.meta["summary"] = json!(format!("长图已自动切为 {} 段高清发送", urls.len()));
+            s.meta["image_data_url"] = json!(urls[0]);
+            s.meta["image_data_urls"] = json!(urls);
+            s.meta["truncated"] = json!(end < length);
+            if end < length {
+                s.meta["parse_warning"] = json!(
+                    "这张长图较长，已自动截取前 4 段高清发送，后面部分如重要可补充截图或文字"
+                );
+            }
+        } else {
+            let limit = 2 * M as usize;
+            let url = if long <= 2048
+                && bytes.len() <= limit
+                && matches!(
+                    format,
+                    ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP
+                ) {
+                image_url(format.to_mime_type().trim_start_matches("image/"), bytes)
+            } else {
+                if long > 2048 {
+                    img = img.resize(2048, 2048, FilterType::Lanczos3);
+                }
+                encode_image(&img, limit)?
+            };
+            s.meta["image_data_url"] = json!(url);
+            s.meta["summary"] = json!("图片");
+        }
+        s.image = bytes.to_vec();
+        s.meta["mime"] = json!(format.to_mime_type());
         s.meta["byte_size"] = json!(s.image.len());
         Ok(s)
     }
@@ -1579,13 +1663,9 @@ fn resolve(app: &AppHandle, id: &str) -> Out<Arc<Source>> {
             },
             Some("image") => {
                 let rel = meta["managed_rel_path"].as_str().ok_or(MISSING)?;
-                check(rel == managed(id)?)?;
+                check(rel == managed(id, meta["mime"].as_str())?)?;
                 let path = safe(app.path().app_data_dir())?.join(rel);
-                let bytes = bounded(open(&path, 1536 * K)?, 1536 * K)?;
-                let mut s = Source::new("图片", "image");
-                s.meta["image_data_url"] =
-                    json!(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)));
-                s
+                Source::image("图片", &bounded(open(&path, 20 * M)?, 20 * M)?)?
             }
             _ => {
                 let path = Path::new(meta["source_path"].as_str().ok_or(MISSING)?);
@@ -1612,9 +1692,16 @@ fn resolve(app: &AppHandle, id: &str) -> Out<Arc<Source>> {
         .ok_or(MISSING.into())
 }
 
-fn managed(id: &str) -> Out<String> {
+fn managed(id: &str, mime: Option<&str>) -> Out<String> {
     check(Uuid::parse_str(id).is_ok())?;
-    Ok(format!("materials/{id}.jpg"))
+    let ext = match mime {
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        Some("image/gif") => "gif",
+        Some("image/bmp") => "bmp",
+        _ => "jpg",
+    };
+    Ok(format!("materials/{id}.{ext}"))
 }
 
 fn forget(app: &AppHandle, id: &str) {
@@ -1660,7 +1747,7 @@ pub(crate) fn save(app: &AppHandle, edit: Value, relink: Option<Source>) -> Out<
             row["source_path"] = json!(path)
         }
         if !s.image.is_empty() {
-            let rel = managed(id)?;
+            let rel = managed(id, row["mime"].as_str())?;
             let path = safe(app.path().app_data_dir())?.join(&rel);
             safe(fs::create_dir_all(path.parent().unwrap()))?;
             let tmp = path.with_extension("tmp");
@@ -1706,21 +1793,32 @@ pub(crate) fn save(app: &AppHandle, edit: Value, relink: Option<Source>) -> Out<
         let _ = fs::remove_file(tmp);
     }
     result?;
+    if let Some(previous) = old {
+        if previous["managed_rel_path"].is_string()
+            && previous["managed_rel_path"] != row["managed_rel_path"]
+        {
+            let _ = fs::remove_file(
+                safe(app.path().app_data_dir())?.join(managed(id, previous["mime"].as_str())?),
+            );
+        }
+    }
     forget(app, id);
     Ok(())
 }
 pub(crate) fn delete(app: &AppHandle, id: &str) -> Out<()> {
     let db = app.state::<Db>();
-    let mut image = false;
+    let mut image = None;
     db.write(|c| {
         let row = db::material(c, id)?.ok_or(rusqlite::Error::InvalidQuery)?;
-        image = row["managed_rel_path"].is_string();
+        if row["managed_rel_path"].is_string() {
+            image = Some(row);
+        }
         c.execute("DELETE FROM material_library WHERE id=?", [id])?;
         Ok(())
     })?;
     forget(app, id);
-    if image {
-        let path = safe(app.path().app_data_dir())?.join(managed(id)?);
+    if let Some(row) = image {
+        let path = safe(app.path().app_data_dir())?.join(managed(id, row["mime"].as_str())?);
         if path.exists() {
             safe(fs::remove_file(path))?
         }
@@ -1734,8 +1832,10 @@ pub(crate) fn reset(
     let mut images = Vec::new();
     app.state::<Db>().write(|c| {
         images = c
-            .prepare("SELECT id FROM material_library WHERE managed_rel_path IS NOT NULL")?
-            .query_map([], |r| r.get::<_, String>(0))?
+            .prepare("SELECT id, mime FROM material_library WHERE managed_rel_path IS NOT NULL")?
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         action(c)
     })?;
@@ -1743,8 +1843,8 @@ pub(crate) fn reset(
     safe(registry.sources.lock())?.clear();
     safe(registry.budgets.lock())?.clear();
     let dir = safe(app.path().app_data_dir())?;
-    for id in images {
-        if let Ok(rel) = managed(&id) {
+    for (id, mime) in images {
+        if let Ok(rel) = managed(&id, mime.as_deref()) {
             let _ = fs::remove_file(dir.join(rel));
         }
     }
@@ -1916,7 +2016,7 @@ pub async fn read_context_excerpt(
         if let Some(path) = subpath {
             result["subpath"] = json!(path)
         }
-        for key in ["image_data_url", "parse_warning"] {
+        for key in ["image_data_url", "image_data_urls", "parse_warning"] {
             if let Some(value) = s.meta.get(key) {
                 result[key] = value.clone()
             }

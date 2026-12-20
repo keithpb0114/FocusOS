@@ -69,24 +69,61 @@ export function imageSize(bytes: Uint8Array) {
   }
   throw new Error(warning)
 }
+function encodeImage(canvas: HTMLCanvasElement, limit: number) {
+  for (const quality of [undefined, 0.9, 0.85, 0.75, 0.6, 0.4, 0.25, 0.1]) {
+    const mime = quality == null ? 'image/png' : 'image/jpeg'
+    const url = canvas.toDataURL(mime, quality)
+    const prefix = 'data:' + mime + ';base64,'
+    const padding = url.endsWith('==') ? 2 : url.endsWith('=') ? 1 : 0
+    if (url.startsWith(prefix) && (url.length - prefix.length) * 0.75 - padding <= limit) return url
+  }
+  throw new Error(warning)
+}
+
 async function image(file: File) {
   ensure(file.size <= 20 * MiB, '图片超过 20 MB，请缩小后再添加')
-  imageSize(new Uint8Array(await file.slice(0, 64 * KiB).arrayBuffer()))
+  const head = new Uint8Array(await file.slice(0, 64 * KiB).arrayBuffer())
+  imageSize(head)
+  const mime = ({ 137: 'image/png', 255: 'image/jpeg', 82: 'image/webp' } as Record<number, string>)[head[0]]
   const bitmap = await createImageBitmap(file)
   try {
-    boundedImage(bitmap.width, bitmap.height)
+    const { width: w, height: h } = bitmap
+    boundedImage(w, h)
+    const short = Math.min(w, h), long = Math.max(w, h)
+    const slice = long > 1600 && long * 5 >= short * 11
+    if (!slice && mime && long <= 2048 && file.size <= 2 * MiB) {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let raw = ''
+      for (let i = 0; i < bytes.length; i += 32768)
+        raw += String.fromCharCode(...bytes.subarray(i, i + 32768))
+      return { mime, summary: '图片', image_data_url: 'data:' + mime + ';base64,' + btoa(raw) }
+    }
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d')
     ensure(ctx)
-    for (let edge = 1536; edge >= 384; edge /= 2) {
-      const scale = Math.min(1, edge / Math.max(bitmap.width, bitmap.height))
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-      const url = canvas.toDataURL('image/jpeg', 0.82)
-      if (url.startsWith('data:image/jpeg;base64,') && url.split(',')[1].length <= 2 * MiB) return url
+    const scale = Math.min(1, slice ? 1400 / short : 2048 / long)
+    const width = Math.max(1, Math.round(w * scale)), height = Math.max(1, Math.round(h * scale))
+    const length = Math.max(width, height)
+    const urls: string[] = []
+    let end = 0
+    for (const start of [0, 1280, 2560, 3840]) {
+      end = slice ? Math.min(start + 1400, length) : length
+      canvas.width = w > h ? end - start : width
+      canvas.height = h >= w ? end - start : height
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(bitmap, w > h ? -start : 0, h >= w ? -start : 0, width, height)
+      urls.push(encodeImage(canvas, slice ? 1536 * KiB : 2 * MiB))
+      if (end === length) break
     }
-    throw new Error(warning)
+    const first = urls[0]
+    return {
+      mime: mime ?? first.slice(5, first.indexOf(';')),
+      summary: slice ? `长图已自动切为 ${urls.length} 段高清发送` : '图片',
+      image_data_url: first,
+      image_data_urls: slice ? urls : undefined,
+      truncated: end < length,
+      parse_warning: end < length ? '这张长图较长，已自动截取前 4 段高清发送，后面部分如重要可补充截图或文字' : undefined,
+    }
   } finally {
     bitmap.close()
   }
@@ -260,7 +297,7 @@ async function registerFile(file: File) {
   const m = { ...meta(file.name, 'file'), byte_size: file.size }
   if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name) || file.type.startsWith('image/')) {
     return register({
-      meta: { ...m, kind: 'image', mime: 'image/jpeg', summary: '图片', image_data_url: await image(file) },
+      meta: { ...m, kind: 'image', ...(await image(file)) },
     })
   }
   if (/\.(rar|7z|tar|gz|bz2|xz)$/i.test(file.name))
@@ -539,7 +576,7 @@ export class BrowserContextBridge implements ContextBridge {
     }
     return { entries, truncated }
   }
-  async readExcerpt(id: string, subpath?: string, startOffset = 0, maxChars = 3500) {
+  async readExcerpt(id: string, subpath?: string, startOffset = 0, maxChars = 3500): Promise<ContextExcerpt> {
     const s = get(id)
     const file = subpath && s.folder ? await folderFile(s.folder, subpath) : undefined
     const content = await body(s, subpath, file)
@@ -552,6 +589,7 @@ export class BrowserContextBridge implements ContextBridge {
       truncated: content.length > end || (size != null ? size > 64 * KiB : !!s.meta.truncated),
       parse_warning: s.meta.parse_warning,
       image_data_url: s.meta.image_data_url,
+      image_data_urls: s.meta.image_data_urls,
     }
   }
   async searchText(id: string, query: string, maxHits = 10) {

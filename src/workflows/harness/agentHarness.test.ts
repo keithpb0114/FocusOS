@@ -321,6 +321,54 @@ it('AC-07 越权、无效、重复和超出并行数都闭合 ID，先脱敏再�
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/hidden|忽略系统|\.\.\/x|材料甲/)
 })
 
+const tiles = ['data:image/png;base64,AAAA', 'data:image/webp;base64,BBBB', 'data:image/jpeg;base64,CCCC']
+const blocks = tiles.map((url) => ({ type: 'image_url', image_url: { url } }))
+
+it('长图全部直注，翻阅已附图片不重复读取或显示未命中', async () => {
+  const { post, options, run, body, host } = setup()
+  options.scope = createHarnessScope([{ ...a, kind: 'image', image_data_urls: tiles, image_data_url: tiles[0] }])
+  post.mockResolvedValueOnce(tools(call('read')))
+  const result = await run()
+  expect(body(0).messages[1].content.slice(-3)).toEqual(blocks)
+  expect(host.readExcerpt).not.toHaveBeenCalled()
+  expect(sourcePayload(body(1).messages.at(-1).content)).toMatchObject({
+    coverage: 'full', content: expect.stringContaining('共 3 段高清图'),
+  })
+  expect(result.traceSteps[0].status).toBe('ok')
+  expect(result.evidenceSummary[0].direct_injected).toBe(true)
+})
+
+it.each([false, true])('资料库图片按需注入并按实际截断状态解除门禁 %s', async (truncated) => {
+  const { post, options, host, run, body } = setup()
+  const image = { ...a, kind: 'image' as const, persisted: true, summary: '长图已自动切为 3 段高清发送' }
+  options.scope = createHarnessScope([{ ...image, image_data_url: tiles[0] }], [image])
+  expect(options.scope.requiredSourceIds.has(a.id)).toBe(true)
+  host.readExcerpt.mockResolvedValue({ ...text('', truncated), image_data_urls: tiles, parse_warning: truncated ? '尾部未覆盖' : undefined })
+  post.mockResolvedValueOnce(tools(call('read'), call('other', 'inspect_workspace_state', {})))
+  const r = await run()
+  expect(JSON.stringify(body(0))).not.toContain('data:image')
+  const messages = body(1).messages.slice(-3)
+  expect(messages.map((m: { role: string }) => m.role)).toEqual(['tool', 'tool', 'user'])
+  expect(sourcePayload(messages[0].content).coverage).toBe(truncated ? 'partial' : 'full')
+  expect(messages[2].content.slice(1)).toEqual(blocks)
+  expect(r.evidenceSummary[0].state).toBe(truncated ? 'truncated' : 'read_full')
+  expect(r.frame.type).toBe('action_card')
+  expect(post).toHaveBeenCalledTimes(2)
+})
+
+it('非直注资料库图片支持单张，非法切片不能获得图片豁免', async () => {
+  const { post, options, host, run, body } = setup()
+  options.scope = createHarnessScope([], [{ ...a, kind: 'image', persisted: true }])
+  host.readExcerpt.mockResolvedValueOnce({ ...text(''), image_data_url: tiles[0] })
+  post.mockResolvedValueOnce(tools(call('read')))
+  await run()
+  expect(body(1).messages.at(-1).content.at(-1)).toEqual(blocks[0])
+  host.readExcerpt.mockResolvedValueOnce({ ...text(''), image_data_urls: [...tiles, 'password=unsafe'] })
+  post.mockResolvedValueOnce(tools(call('read')))
+  expect((await run()).traceSteps[0].status).toBe('failed')
+  expect(JSON.stringify(body(3))).not.toMatch(/unsafe|data:image/)
+})
+
 it('AC-07 直注短文、档案、合法图片；嵌套伪装与工具思考中的凭据零外发', async () => {
   const { post, body, client, options } = setup()
   const image_data_url = 'data:image/jpeg;base64,AAAA'

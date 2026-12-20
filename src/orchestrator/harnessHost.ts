@@ -159,6 +159,7 @@ export async function harnessOptions(
       return {
         ...s,
         image_data_url: excerpt.image_data_url,
+        image_data_urls: excerpt.image_data_urls,
         preview_text: excerpt.text,
         truncated: excerpt.truncated || excerpt.text.length > 2000,
         parse_warning: excerpt.parse_warning,
