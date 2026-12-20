@@ -1,4 +1,4 @@
-// FocusOS — 面向用户体验师与产品设计者的交互式体验地图 (LikeC4)
+// FocusOS v0.3.1 — 面向用户体验师与产品设计者的交互式体验地图 (LikeC4)
 // 浏览方式：VS Code 安装 LikeC4 插件点右上角预览，或在根目录运行 npx likec4 start docs/architecture
 
 specification {
@@ -52,265 +52,277 @@ model {
     description '希望低压力起步、理清思绪、推进长期目标，并在执行时减少分心与卡壳'
   }
 
-  deepseek = space 'DeepSeek · deepseek-flash 思考模式' {
-    description '用户配置的外部模型服务；只响应主动请求，不直接访问本机文件或改写计划'
+  deepseek = space '外部 AI 思考服务 (DeepSeek)' {
+    description '由用户填入密钥后按需调用；只在主动请求时联网，绝不直接改写本地文件或计划'
   }
 
-  focusos = space 'FocusOS v0.3 · 双环执行护航' {
+  focusos = space 'FocusOS v0.3.1 · 双环执行护航' {
     description '设计哲学：规划期厚重懂人，执行期极简安静'
 
     workspace = space '用户可见界面与窗口' {
-      description '主窗负责规划整理，悬浮微条与拉回卡负责执行期的轻量陪伴'
+      description '主窗负责规划整理与资料管理，悬浮微条与拉回卡负责执行期的轻量陪伴'
 
-      onboarding = surface '首次运行 · 认识一下你' {
-        description '30 秒轻建档，可跳过'
+      onboarding = surface '首次引导 · 认识一下你' {
+        description '30 秒轻建档（角色、精力时段、常见卡点含自定义输入、近期重点与陪伴风格），可一键跳过'
       }
       library = surface '规划箱 · 本地资料库' {
-        description '管理文件、目录、压缩包、图片和文字备忘；可编辑备注、关联目标和重连缺失路径'
+        description '集中管理文档、项目文件夹、压缩包、图片与文字备忘；支持备注、目标关联与缺失路径重连'
       }
-      health = surface '自然断点 · 健康建议' {
-        description '先不用、复核剩余计划或先理清思绪。永不自动调用 AI'
+      health = surface '自然断点 · 轻健康提醒' {
+        description '计时中绝不打扰；停下来后客观呈现真实时间账，支持忽略、顺手复核或先去理清思绪'
       }
       tray = surface '系统托盘' {
-        description '隐藏主窗后仍可唤回；只在运行计时时显示运行态'
+        description '关闭主窗仅隐藏进托盘不中断计时；只在真正计时运行时显示专注状态'
       }
       nowHome = surface '「此刻」首页' {
         #planning, #execution
-        description '空闲时提供三模式分类输入；专注时展示当前一步与醒目的「新建规划」入口'
+        description '空闲时提供三模式输入与材料挂载；专注时展示当前一步与醒目的「新建规划」入口'
       }
       plannerTasks = surface '规划箱 · 眼前的事' {
         #planning
-        description '存放独立的短期任务，支持星标放进此刻、展开步骤与一键新建'
+        description '管理独立短期任务，支持星标加入此刻、展开步骤、中途复核剩余步骤与一键新建'
       }
       plannerGoals = surface '规划箱 · 长期目标' {
         #planning
-        description '展示跨周/跨月多尺度路线图（总周期、现实校准、各阶段时间跨度/过关标准/节奏），按需局部展开'
+        description '展示多尺度路线图（总周期、周预算、现实校准、各阶段跨度/过关标准/节奏），支持按需展开与滚动调整路线'
       }
       plannerChat = surface '规划箱 · 理清思绪聊天室' {
         #planning, #coach
-        description '常驻 AI 解压聊天室，支持多轮自由倾诉、多话题切换，聊透后一键携带上下文转入规划'
+        description '常驻 AI 解压聊天室，支持分话题挂资料、思绪关系图与阻力温度卡，聊透后一键带前情转入规划'
       }
       settingsDrawer = surface '设置抽屉' {
         #guardrail
-        description '护航轻提醒规则、无操作自动暂停、步幅偏好、透明可编辑的 AI 记忆管理与备份导入导出'
+        description 'AI 服务（填密钥即用 + 联网轻开关）、3 档步幅节奏/自定义区间、我的画像与记忆（含每周整理）、护航与备份'
       }
-      focusPill = surface '悬浮微条 (桌面陪伴)' {
+      focusPill = surface '悬浮微条 (桌面轻陪伴)' {
         #execution
-        description '运行 → 下一步提示或全部完成；宽 620、逻辑高 64–132，按当前屏幕 DPI 原地调高，不抢焦点'
+        description '不抢焦点、长步骤最多 3 行换行并自动贴合高度；做完当前一步后原地询问是否继续下一步'
       }
       pullbackCard = surface '拉回卡 (温柔拉回与现场拆小)' {
         #execution
-        description '分心超时、离开回归或点「卡住了」时浮出：提供回去继续/歇5分钟/本次放行/现场拆小'
+        description '分心超时、离开回归或点「卡住了」时浮出：提供回去继续 / 歇 5 分钟 / 本次放行 / 现场拆小'
       }
     }
 
     knowledge = space '本地个人认知底座' {
-      description '个人档案、资料库和记忆驻留本机；显式挂载不等于永久保存'
-      profile = memory '个人档案' {
-        description '初次运行可跳过，随时可改。角色、精力时段、卡点、近期重点和语气偏好'
+      description '画像、资料库与记忆全部保存在本机；临时挂载与长期资料库清晰分离'
+
+      profile = memory '我的画像 (个人档案)' {
+        description '角色、精力高峰、常见卡点（支持自定义）、近期重点与陪伴语气；对话顺手提议更新，绝不静默改写'
       }
       materials = memory '本地资料库' {
-        description '文件、文件夹和压缩包保存引用；图片压缩托管；备忘先脱敏。失效时须显式重连'
+        description '大文件/目录/压缩包只存本机引用与摘要不拷贝占空间；图片压缩托管；备忘脱敏保存'
       }
-      memoryBank = memory '可编辑的 AI 记忆' {
-        description '记录目标经验、思绪与应对方法。目标记忆按绑定隔离；用户最新更正优先'
+      memoryBank = memory '透明 AI 记忆' {
+        description '沉淀通用习惯、目标卡点与减压破局法；随时可改可删（单条删前二次确认），最新更正永远优先'
       }
-      attachments = safeguard '本轮可读范围' {
-        description '规划、空白聊天和各聊天线程独立挂载。显式必查源与可选库分离；导入不恢复本机文件授权'
+      consolidation = experience '每周自动 / 手动整理' {
+        #coach
+        description '每满 7 天在空闲时自动回顾画像、记忆与近期成果（也可随时点「立即整理」），出「旧 vs 新」对比卡由用户勾选应用'
       }
-    }
-
-    outer = space '外环 · Plan → Execute → Observe → Replan' {
-      description '依赖已确认的计划与本地执行账本。计时中隐藏建议，不在后台请求模型'
-      baseline = memory 'Plan · 周期基线' {
-        description '任务按预计总时长和累计拆细快照观察；目标按周预算观察。确认调整或保持后刷新周期起点'
-      }
-      execution = experience 'Execute · 执行反馈' {
-        description '只统计有效计时；每次成功拆细仅记一次。完成一步就清零任务及所属目标的连续卡滞次数'
-      }
-      observer = safeguard 'Observe · 本地偏差观测' {
-        description '任务看总投入和 split_event_count 减去基线快照；目标满 7 天才比对周预算的一半。零投入不计连续失败'
-      }
-      review = experience 'Replan · 用户发起复核' {
-        description '只调整剩余步骤，或仅调整未展开且无任务的阶段。支持保持原计划；连续卡滞时可先理清思绪'
-      }
-      commit = safeguard '双侧确认与事务' {
-        description '调整比对结构和执行联合快照，冲突则回滚；保持只校验基线并刷新周期。保留已完成历史与计时账本'
+      attachments = safeguard '本轮材料授权范围' {
+        description '规划与各聊天话题独立挂载；区分本次必查材料与可选资料库；备份导入不恢复本机文件授权'
       }
     }
 
-    inner = space '内环 · ReAct 受控查证' {
-      description '一次调用一个独立回合；不持有存储写队列，不向外层传递内部推理或工具原文'
+    outer = space '外环 · 安静记录与按需复核' {
+      description '纯本机运行、零后台耗额度；计时中绝不打扰，只在自然断点温和提醒'
+
+      baseline = memory '立项与周期基准' {
+        description '记录估时、周预算与评估起点；每次确认调整或保持原计划后刷新观察起点'
+      }
+      execution = experience '真实执行反馈' {
+        description '统计有效专注投入与成功拆细次数；完成任意一步立即清零连续卡滞状态'
+      }
+      observer = safeguard '本机轻观察' {
+        description '任务看超支与本周期新增拆细；目标满完整 7 天再比对近一周投入是否低于周预算一半'
+      }
+      review = experience '双尺度按需复核' {
+        description '任务只重排剩余步骤，目标只重评未展开阶段；均支持「保持原计划不变」；连续卡滞可转去理清思绪'
+      }
+      commit = safeguard '防覆盖确认门' {
+        description '确认调整前核对期间有没有新改内容或新完成步骤，有变化就安全撤回重评，绝不覆盖最新进展与历史账本'
+      }
+    }
+
+    inner = space '内环 · 主动思考与查证引擎' {
+      description '只在用户主动发起请求时唤醒；翻阅资料全程只读，回合结束清理临时草稿防上下文杂乱'
+
       context = experience '直注必看事实' {
-        description '精简档案、绑定任务或目标的事实、当次图片与完整短文；其余显式材料标为必查'
+        description '首轮直接带上精简个人画像、当前绑定任务/目标的真实进度、截图与短文；长资料标为必须翻阅'
       }
-      loop = experience '思考、查阅、收敛' {
-        description '最多 8 步，每步至多并行 4 次查阅。115 秒中止探索，150 秒结束全轮；取消后丢弃迟到结果'
+      loop = experience '多步翻阅与收口' {
+        description '按需分步查阅授权资料与经验，实时展示温润进度文案，触及时间上限自动收口总结绝不卡死'
       }
-      outbound = safeguard '每次外发都重新检查' {
-        description '检查取消、联网披露、密钥和敏感凭据，补查和修复也不例外。同轮原样回传思考和调用，跨轮丢弃'
+      outbound = safeguard '外发前安全门禁' {
+        description '每次发往外部模型前实时确认未取消、允许联网、已配密钥且不含敏感凭据'
       }
-      tools = experience '6 个只读工具' {
-        description '列目录或库索引、读节选、搜正文、看执行账、查历史记忆、查认知策略。每次最多 3500 字，全轮 18000 字'
+      tools = experience '6 项受控只读能力' {
+        description '看目录/资料库索引、翻阅正文节选、搜索内容、看今日安排与绑定进度、查历史经验、查减压策略'
       }
-      evidence = safeguard '证据门禁 · 逐个核对必查源' {
-        description '目录、无关库条目、档案和策略不抵正文。可追查一次；部分缺失点名提示，全部缺失则追问或报可恢复错误'
+      evidence = safeguard '证据把关与脚印分离' {
+        description '显式挂了长材料必须真读到正文才算查证；界面分开展示「本次查过的资料」与「AI 这样建议的理由」'
       }
     }
 
-    coach = space 'AI 教练大脑与智能积木' {
+    coach = space 'AI 教练大脑与 6 种交互卡片' {
       #coach
-      description '先听懂人、算清现实账，再拼装顺手的交互卡片与用户一起敲定方案'
+      description '先听懂人、看真材料、算清现实账，再用极简卡片和用户一起敲定方案'
 
       modeSingle = experience '模式一：眼前的事' {
         #planning, #coach
-        description '区分学习/创作/实操/杂事/抗拒 5 类处境：杂事零问直出，复杂事最多问 3 轮，确认卡支持手改与微调撤回'
+        description '5 类处境分流 + 结合手头真实材料；按 3 档/自定义节奏拆解，支持黑板纠偏、返回上一步与微调撤回'
       }
       modeGoal = experience '模式二：长期目标' {
         #planning, #coach
-        description '5 项前提诊断门禁（最多 5 轮）→ 算清工时画多尺度路线图（可反复商量）→ 仅细化唯一主攻阶段与首选任务'
+        description '5 项前提诊断校准 → 算清工时画多尺度路线图（可反复商量）→ 只展开唯一主攻阶段与首选任务'
       }
       modeChat = experience '模式三：理清思绪' {
         #planning, #coach
-        description '先接住情绪、把焦虑与暂缓项剥离出去，绝不急着硬塞待办；话题自然收敛时轻轻递上转入规划建议'
+        description '言语共情 + 视觉图形降压，绝不急着硬塞待办；话题自然收敛时轻轻递上转入规划建议'
       }
       modeSplit = experience '执行急救：卡住再拆小' {
         #execution, #coach
-        description '按卡因换更低阻力的载体（如写不出改口述、不敢发改私密草稿），固定输出 2–3 个 2–5 分钟极轻微动作'
+        description '按卡因换更轻载体（如改口述/写私密草稿），固定给出 2–3 个 2–5 分钟极轻微动作，也可切换任务复核'
       }
 
       principles = experience '待人接物原则 (第一性原理 + 6 招减压法)' {
         #coach
-        description '幕后推演、台前人话：看穿本质、温和戳破假前提、只用现实基石，按阻力自动匹配低阻起步/允许粗稿/卸压等策略'
+        description '幕后严谨推演、台前温暖人话：看穿本质、温和戳破假前提、只靠现实基石，自然融入减压引导'
       }
-      widgets = widget '6 种声明式交互积木' {
+      widgets = widget '6 种声明式交互卡片' {
         #planning, #coach
-        description '多维勾选矩阵 / 时间与强度滑块 / 现实取舍对比卡 / 每周节律表 / 思绪关系图 / 阻力温度卡'
+        description '勾选矩阵 / 时间滑块 / 现实取舍卡 / 每周节律表 / 思绪关系图 / 阻力温度卡（每轮最多 1 张，不重复堆选项）'
       }
-      qualityGate = safeguard '自动体验安检与确认门禁' {
+      qualityGate = safeguard '自动体验安检与确认门' {
         #guardrail
-        description '检查语气、动作、首步和预算；用户确认后才能写入计划'
+        description '拦下说教、空洞动词、超重首步与脱离预算的方案；所有计划与调整均须用户亲手确认才落盘'
       }
     }
 
     escort = space '专注陪伴与克制护航' {
       #execution
-      description '保护用户的专注动量与时间账本，不强制拦截、不窥探隐私'
+      description '极简守护专注动量与时间账本，绝不强拦、绝不窥探隐私'
 
       timer = experience '专注正计时与时间账本' {
         #execution
-        description '记录真实投入时长；分心扣减精确切片，离开自动暂停，卡住重拆绝不丢失或倒扣已投入时间'
+        description '精准记录真实投入时长；分心精确扣减、离开自动暂停、卡住重拆与复核绝不丢失或倒扣已投入时间'
       }
       guard = safeguard '桌面轻提醒与离开检测' {
         #execution, #guardrail
-        description '仅在开启且计时中工作；瞬时比对规则绝不保存窗口标题，支持单次放行与全屏静默退化'
+        description '仅在开启且计时中运行；瞬时比对规则绝不保存窗口标题，支持单次放行与全屏静默退化'
       }
     }
   }
 
-  // ===== 本地认知底座与双环 =====
-  user -> focusos.workspace.onboarding '自愿轻建档或跳过'
-  user -> focusos.workspace.library '添加、查看、重连或移除资料'
+  // ===== 认知底座、整理与双环连接 =====
+  user -> focusos.workspace.onboarding '初次 30 秒轻建档或跳过'
+  user -> focusos.workspace.library '拖入、备注、重连或移除常用资料'
   focusos.workspace.onboarding -> focusos.knowledge.profile '保存在本机'
-  focusos.workspace.settingsDrawer -> focusos.knowledge.profile '修改档案与语气'
-  focusos.workspace.library -> focusos.knowledge.materials '管理文件引用、图片和备忘'
-  focusos.workspace.nowHome -> focusos.knowledge.attachments '本次规划或重评显式挂载'
-  focusos.workspace.plannerChat -> focusos.knowledge.attachments '按线程挂载；转入规划可借用'
-  focusos.knowledge.materials -> focusos.knowledge.attachments '显式勾选或按开关纳入可读范围'
-  focusos.knowledge.profile -> focusos.inner.context '仅注入精简摘要'
-  focusos.knowledge.attachments -> focusos.inner.context '区分直接提供、必须查阅与可选资料'
-  focusos.knowledge.attachments -> focusos.inner.tools '限定只读范围'
-  focusos.knowledge.memoryBank -> focusos.inner.tools '按绑定筛选记忆'
-  focusos.coach.principles -> focusos.inner.tools '认知策略与领域卡'
-  focusos.coach.modeChat -> focusos.knowledge.memoryBank '成功回复后可沉淀通用经验'
-  focusos.coach.modeSingle -> focusos.inner.context '初次规划'
-  focusos.coach.modeGoal -> focusos.inner.context '目标诊断与展开'
-  focusos.coach.modeChat -> focusos.inner.context '主动发起对话'
-  focusos.coach.modeSplit -> focusos.inner.context '当前步和卡因'
-  focusos.inner.context -> focusos.inner.loop '启动一次独立回合'
-  focusos.inner.loop -> focusos.inner.outbound '探索、补查、收敛或一次格式修复'
-  focusos.inner.outbound -> deepseek '通过检查后发送'
-  deepseek -> focusos.inner.loop '请求查阅或返回候选答案'
-  focusos.inner.loop -> focusos.inner.tools '仅执行白名单内的请求'
-  focusos.inner.tools -> focusos.inner.loop '先脱敏再裁剪，作为参考数据返回'
-  focusos.inner.tools -> focusos.inner.evidence '登记实际返回的正文与来源'
-  focusos.inner.loop -> focusos.inner.evidence '所有出口都核对证据'
-  focusos.inner.evidence -> focusos.inner.loop '尚有预算时拦回一次'
-  focusos.inner.evidence -> focusos.coach.qualityGate '候选答案、查阅脚印与缺失提示'
-  focusos.coach.qualityGate -> focusos.outer.baseline '用户确认立项'
-  focusos.outer.baseline -> focusos.outer.execution '开始新观察周期'
-  focusos.escort.timer -> focusos.outer.execution '有效结算、步骤完成'
-  focusos.coach.modeSplit -> focusos.outer.execution '成功替换才增加一次拆细'
-  focusos.outer.execution -> focusos.outer.observer '新增执行事实'
-  focusos.outer.observer -> focusos.workspace.health '只在自然断点显示可核对事实'
-  user -> focusos.workspace.health '忽略、复核或先理清思绪'
-  focusos.workspace.health -> focusos.outer.review '主动选择调整'
-  focusos.workspace.health -> focusos.workspace.plannerChat '连续卡滞且有新证据时带入草稿'
-  focusos.workspace.plannerTasks -> focusos.outer.review '重评任务剩余步骤'
-  focusos.workspace.plannerGoals -> focusos.outer.review '补充进展、调整路线'
-  focusos.outer.review -> focusos.inner.context '注入计划快照、执行事实与近况'
-  focusos.coach.qualityGate -> focusos.outer.commit '编辑后确认调整或保持'
-  focusos.outer.commit -> focusos.outer.baseline '成功才刷新观察起点'
-  focusos.workspace.focusPill -> focusos.escort.timer '确认下一步才继续计时'
-  focusos.escort.timer -> focusos.workspace.tray '仅跟随运行态，不跟随微条可见性'
+  focusos.workspace.settingsDrawer -> focusos.knowledge.profile '编辑我的画像与陪伴风格'
+  focusos.workspace.settingsDrawer -> focusos.knowledge.consolidation '开启每 7 天自动整理或点击立即整理'
+  focusos.workspace.library -> focusos.knowledge.materials '管理本机引用、压缩图片与备忘'
+  focusos.workspace.nowHome -> focusos.knowledge.attachments '规划或复核时挂载材料'
+  focusos.workspace.plannerChat -> focusos.knowledge.attachments '分话题挂载；转规划时无损借用'
+  focusos.knowledge.materials -> focusos.knowledge.attachments '显式勾选或开启资料库查阅开关'
+  focusos.knowledge.profile -> focusos.knowledge.consolidation '定期回顾是否需要刷新'
+  focusos.knowledge.memoryBank -> focusos.knowledge.consolidation '定期合并去重过时经验'
+  focusos.knowledge.consolidation -> focusos.workspace.settingsDrawer '亮起轻提示，展示旧 vs 新对比卡由用户勾选'
 
-  // ===== 全局体验连接 =====
-  user -> focusos.workspace.nowHome '开始专注、快速输入新想法'
-  user -> focusos.workspace.plannerTasks '挑选与整理眼前的短期任务'
-  user -> focusos.workspace.plannerGoals '查看长期路线图与按需展开下一段'
-  user -> focusos.workspace.plannerChat '焦虑或脑乱时自由倾诉理思路'
-  user -> focusos.workspace.settingsDrawer '调整护航规则、查看和编辑 AI 记忆'
-  user -> focusos.workspace.focusPill '专注期间抬头看进度，随手点完成/卡住了'
-  user -> focusos.workspace.pullbackCard '分心时温和选择下一步，或现场把步骤拆小'
+  focusos.knowledge.profile -> focusos.inner.context '首轮直注精简画像'
+  focusos.knowledge.attachments -> focusos.inner.context '区分直注材料、必查材料与可选资料库'
+  focusos.knowledge.attachments -> focusos.inner.tools '限定只读翻阅范围'
+  focusos.knowledge.memoryBank -> focusos.inner.tools '按场景召回相关经验'
+  focusos.coach.principles -> focusos.inner.tools '按需调取减压与领域方法'
+  focusos.coach.modeChat -> focusos.knowledge.memoryBank '聊天中沉淀有效减压经验'
+  focusos.coach.modeSingle -> focusos.inner.context '发起眼前的事规划'
+  focusos.coach.modeGoal -> focusos.inner.context '发起目标诊断与局部展开'
+  focusos.coach.modeChat -> focusos.inner.context '发起理清思绪对话'
+  focusos.coach.modeSplit -> focusos.inner.context '传入当前卡步与卡因'
 
-  focusos.workspace.nowHome -> focusos.coach.modeSingle '开启「眼前的事」规划'
-  focusos.workspace.nowHome -> focusos.coach.modeGoal '开启「长期目标」规划'
-  focusos.workspace.nowHome -> focusos.workspace.plannerChat '选「理清思绪」直接带着首句进聊天室'
+  focusos.inner.context -> focusos.inner.loop '开启独立思考查证回合'
+  focusos.inner.loop -> focusos.inner.outbound '探索、补查、收敛或格式修复'
+  focusos.inner.outbound -> deepseek '全部安全检查通过后请求'
+  deepseek -> focusos.inner.loop '请求查阅资料或给出候选方案'
+  focusos.inner.loop -> focusos.inner.tools '仅在授权范围内只读翻阅'
+  focusos.inner.tools -> focusos.inner.loop '脱敏裁剪后作为客观参考返回'
+  focusos.inner.tools -> focusos.inner.evidence '客观记录实际读到的资料脚印'
+  focusos.inner.loop -> focusos.inner.evidence '出卡前统一过证据门禁'
+  focusos.inner.evidence -> focusos.inner.loop '必查材料未读完时拦回补查'
+  focusos.inner.evidence -> focusos.coach.qualityGate '交出候选方案、查阅脚印与缺失提示'
+
+  focusos.coach.qualityGate -> focusos.outer.baseline '用户确认立项，记下基准'
+  focusos.outer.baseline -> focusos.outer.execution '进入新观察周期'
+  focusos.escort.timer -> focusos.outer.execution '有效专注入账 / 步骤完成清零卡滞'
+  focusos.coach.modeSplit -> focusos.outer.execution '成功替换拆细记一次反馈'
+  focusos.outer.execution -> focusos.outer.observer '汇总本周期新增事实'
+  focusos.outer.observer -> focusos.workspace.health '只在自然断点露出客观提示'
+  user -> focusos.workspace.health '先不用、顺手复核或先理清思绪'
+  focusos.workspace.health -> focusos.outer.review '用户主动发起复核'
+  focusos.workspace.health -> focusos.workspace.plannerChat '连续卡滞时带事实草稿温柔降温'
+  focusos.workspace.plannerTasks -> focusos.outer.review '复核任务剩余步骤'
+  focusos.workspace.plannerGoals -> focusos.outer.review '补充进展、调整未展开阶段'
+  focusos.outer.review -> focusos.inner.context '带上当前路线/进度与近况补充'
+  focusos.coach.qualityGate -> focusos.outer.commit '编辑确认调整，或点保持原计划'
+  focusos.outer.commit -> focusos.outer.baseline '无冲突落盘并刷新观察起点'
+
+  // ===== 主窗、三模式与专注陪伴 =====
+  user -> focusos.workspace.nowHome '专注当前一步、快速新建规划'
+  user -> focusos.workspace.plannerTasks '整理眼前的短期任务'
+  user -> focusos.workspace.plannerGoals '查看长期路线图与按需展开'
+  user -> focusos.workspace.plannerChat '焦躁或脑乱时自由倾诉与画图减压'
+  user -> focusos.workspace.settingsDrawer '配置密钥、节奏档位、画像记忆与护航'
+  user -> focusos.workspace.focusPill '专注时抬头看进度，完后原地续接下一步'
+  user -> focusos.workspace.pullbackCard '分心时温和选择，或现场拆小'
+
+  focusos.workspace.nowHome -> focusos.coach.modeSingle '开启「眼前的事」'
+  focusos.workspace.nowHome -> focusos.coach.modeGoal '开启「长期目标」'
+  focusos.workspace.nowHome -> focusos.workspace.plannerChat '选「理清思绪」直接带首句进聊天室'
   focusos.workspace.plannerTasks -> focusos.workspace.nowHome '新建任务或开始执行'
-  focusos.workspace.plannerGoals -> focusos.coach.modeGoal '按需展开下一阶段/任务'
-  focusos.workspace.plannerChat -> focusos.coach.modeChat '多轮对话与减压梳理'
-  focusos.workspace.plannerChat -> focusos.workspace.nowHome '点击转入建议，带前情摘要一键转入规划'
+  focusos.workspace.plannerGoals -> focusos.coach.modeGoal '按需展开下一阶段 / 任务'
+  focusos.workspace.plannerChat -> focusos.coach.modeChat '自由多轮倾诉与视觉降压'
+  focusos.workspace.plannerChat -> focusos.workspace.nowHome '点击转入建议，带前情与资料切回规划'
 
-  focusos.coach.modeSingle -> focusos.coach.principles '遵循幕后推演与心理减压原则'
-  focusos.coach.modeGoal -> focusos.coach.principles '算清现实时间账与障碍预演'
+  focusos.coach.modeSingle -> focusos.coach.principles '匹配 5 类处境与减压原则'
+  focusos.coach.modeGoal -> focusos.coach.principles '算清工时与障碍预演'
   focusos.coach.modeChat -> focusos.coach.principles '先共情接住，再区分事实与焦虑'
-  focusos.coach.modeSplit -> focusos.coach.principles '换低阻载体破局，不机械切时间'
+  focusos.coach.modeSplit -> focusos.coach.principles '换更轻载体破局'
 
-  focusos.coach.modeSingle -> focusos.coach.widgets '按需弹出勾选/滑块等交互卡'
-  focusos.coach.modeGoal -> focusos.coach.widgets '弹出勾选矩阵、时间滑块、取舍对比卡与周节律表'
-  focusos.coach.modeChat -> focusos.coach.widgets '按需用轻卡片帮用户理清取舍'
+  focusos.coach.modeSingle -> focusos.coach.widgets '按需展示勾选 / 滑块等单张积木'
+  focusos.coach.modeGoal -> focusos.coach.widgets '展示勾选矩阵、滑块、取舍卡与周节律表'
+  focusos.coach.modeChat -> focusos.coach.widgets '展示思绪关系图、阻力温度卡或取舍卡'
 
-  focusos.coach.modeSingle -> focusos.coach.qualityGate '自动体验安检 + 用户确认卡'
-  focusos.coach.modeGoal -> focusos.coach.qualityGate '自动体验安检 + 路线图与明细双确认'
-  focusos.coach.modeSplit -> focusos.coach.qualityGate '严格校验 2–3 步 / 2–5 分钟 + 确认替换'
-  focusos.coach.qualityGate -> focusos.knowledge.memoryBank '用户亲手确认采纳后，按需沉淀有效经验'
-  focusos.knowledge.memoryBank -> focusos.coach.principles '下次规划提供参考（冲突时以用户此刻为准）'
-  focusos.workspace.settingsDrawer -> focusos.knowledge.memoryBank '透明查看、修改、单删或一键清空'
+  focusos.coach.modeSingle -> focusos.coach.qualityGate '体验安检 + 可编辑确认卡'
+  focusos.coach.modeGoal -> focusos.coach.qualityGate '体验安检 + 路线图与明细确认'
+  focusos.coach.modeSplit -> focusos.coach.qualityGate '校验 2–3 步 / 2–5 分钟 + 确认替换'
+  focusos.coach.qualityGate -> focusos.knowledge.memoryBank '用户亲手确认后沉淀管用经验'
+  focusos.knowledge.memoryBank -> focusos.coach.principles '下次规划提供参考（冲突以此刻为准）'
+  focusos.workspace.settingsDrawer -> focusos.knowledge.memoryBank '透明查看、编辑、删前确认或清空'
 
   focusos.workspace.nowHome -> focusos.escort.timer '点击「开始这一步」启动专注'
-  focusos.escort.timer -> focusos.workspace.focusPill '显示悬浮微条并持续更新计时'
+  focusos.escort.timer -> focusos.workspace.focusPill '显示悬浮微条并更新计时或下一步提示'
+  focusos.workspace.focusPill -> focusos.escort.timer '亲手点「开始下一步」才重新计时'
+  focusos.escort.timer -> focusos.workspace.tray '只在真正计时中显示专注状态'
   focusos.escort.timer -> focusos.escort.guard '计时尚在运行 -> 激活轻护航与离开检测'
   focusos.escort.guard -> focusos.workspace.pullbackCard '分心超时或离开回归 -> 弹出温柔拉回卡'
-  focusos.workspace.focusPill -> focusos.workspace.pullbackCard '点击「卡住了」-> 唤出拉回卡现场拆小'
-  focusos.workspace.pullbackCard -> focusos.coach.modeSplit '请求现场再拆小'
-  focusos.coach.modeSplit -> focusos.escort.timer '用户确认后替换步骤，保留原专注账本'
+  focusos.workspace.focusPill -> focusos.workspace.pullbackCard '点击「卡住了」-> 现场拆小'
+  focusos.workspace.pullbackCard -> focusos.coach.modeSplit '请求按卡因再拆小'
+  focusos.coach.modeSplit -> focusos.escort.timer '确认替换步骤并完整保留原专注账本'
 }
 
 views {
-  // 视图 1：产品空间全景（用户体验师总览）
   view index {
     title '01 · 产品体验全景地图'
-    description '从用户视角俯瞰 FocusOS 的本地底座、两层循环、界面与外部模型的边界；双击任意区域可展开细看'
+    description '俯瞰 FocusOS v0.3.1 的可见界面、本地认知底座、外环安静观测、内环主动查证与专注陪伴；双击任意区域可下钻'
     include
       user,
       deepseek,
       focusos.*
   }
 
-  // 视图 2：全部用户页面与桌面窗口地图
   view surfaces of focusos.workspace {
     title '02 · 用户页面与三窗口地图'
-    description '主窗（「此刻」首页 / 规划箱四目录 / 设置抽屉）与桌面轻量陪伴窗（悬浮微条 / 拉回卡）的跳转关系'
+    description '主窗（「此刻」首页 / 规划箱四目录 / 设置抽屉 / 首次建档）与轻量桌面窗（悬浮微条 / 拉回卡）的跳转关系'
     include
       user,
       *,
@@ -318,10 +330,9 @@ views {
       focusos.escort.guard
   }
 
-  // 视图 3：AI 教练大脑与体验把关地图
   view coachBrain of focusos.coach {
-    title '03 · AI 教练大脑、交互积木与体验把关'
-    description '三大规划模式 + 卡住急救如何共享待人接物原则、6 种声明式交互积木、自动体验安检与透明个人记忆'
+    title '03 · AI 教练大脑、6 种卡片与体验把关'
+    description '三大模式 + 卡住急救如何共享待人接物原则、6 种声明式交互卡片、体验安检与个人记忆'
     include
       *,
       focusos.workspace.nowHome,
@@ -331,104 +342,103 @@ views {
       focusos.knowledge.memoryBank
   }
 
-  // 视图 4：用户体验旅程一 —「眼前的事」
   dynamic view journey_single_task {
-    title '04 · 体验旅程：「眼前的事」从想到做'
-    description '清晰杂事零问直出，复杂事轻问最多 3 轮 → 自动体验安检 → 可编辑确认卡反复微调 → 立刻开干'
+    title '04 · 体验旅程：「眼前的事」带资料拆解到开干'
+    description '挂载资料或从资料库勾选 → 杂事零问直出/复杂事轻问 → 查证并出确认卡（支持黑板纠偏与回退）→ 开干'
 
-    user -> focusos.workspace.nowHome '1. 输入眼前想做的事（如“今晚用 2 小时学个新工具”）'
+    user -> focusos.workspace.nowHome '1. 输入眼前想做的事，可拖入文件/截图或勾选资料库'
     focusos.workspace.nowHome -> focusos.coach.modeSingle '2. 识别所属处境（学习 / 创作 / 实操 / 杂事 / 抗拒）'
-    focusos.coach.modeSingle -> focusos.coach.principles '3. 结合个人习惯记忆，判断是否需要先问 1 个关键分水岭'
-    focusos.coach.modeSingle -> focusos.coach.qualityGate '4. 自动体检：不许说教、不许空洞动词、首步够轻、贴合预算'
-    focusos.coach.qualityGate -> focusos.workspace.nowHome '5. 呈现轻追问（可点「直接帮我拆」跳过）或可编辑确认卡'
-    user -> focusos.workspace.nowHome '6. 手改步骤或点快捷胶囊微调（不满意可一键撤回上一版）'
+    focusos.coach.modeSingle -> focusos.inner.context '3. 结合个人画像与所挂材料，先查证再出建议'
+    focusos.coach.modeSingle -> focusos.coach.qualityGate '4. 体验安检：按所选节奏档位控制时长、首步够轻、无说教'
+    focusos.coach.qualityGate -> focusos.workspace.nowHome '5. 呈现单张交互卡片（可返回上一步）或可编辑确认卡'
+    user -> focusos.workspace.nowHome '6. 可改认知黑板、手改步骤或微调（随时可撤回上一版）'
     user -> focusos.workspace.nowHome '7. 点「立刻开始 / 加入此刻 / 放进规划箱」亲手确认'
-    focusos.coach.qualityGate -> focusos.knowledge.memoryBank '8. 确认落盘成功后，按需记下这次管用的拆法'
+    focusos.coach.qualityGate -> focusos.knowledge.memoryBank '8. 确认落盘成功后沉淀管用拆法'
     focusos.workspace.nowHome -> focusos.escort.timer '9. 若选立刻开始，切入极简专注计时与悬浮微条'
   }
 
-  // 视图 5：用户体验旅程二 —「长期目标」
   dynamic view journey_long_term_goal {
-    title '05 · 体验旅程：「长期目标」先校准再画路线图'
-    description '按 5 项前提校准 → 算清工时出取舍卡 → 可商量的多尺度路线图 → 只展开唯一主攻阶段'
+    title '05 · 体验旅程：「长期目标」校准现实与滚动推进'
+    description '5 项前提校准 → 算清工时出取舍卡 → 可商量的多尺度路线图 → 只展开唯一主攻阶段 → 按需滚动复核'
 
-    user -> focusos.workspace.nowHome '1. 输入跨周/跨月的大目标（如“两个月练好香港职场粤语”）'
-    focusos.workspace.nowHome -> focusos.coach.modeGoal '2. 检查 5 项关键前提（场景/水平/每周时间/总周期/达标线）'
-    focusos.coach.modeGoal -> focusos.coach.widgets '3. 缺前提时弹出勾选矩阵、时间滑块或现实取舍对比卡（最多 5 轮）'
-    user -> focusos.workspace.nowHome '4. 点选卡片轻松对齐现实（随时可点「直接出方案」）'
-    focusos.coach.modeGoal -> focusos.coach.qualityGate '5. 算清总工时账，生成带时间跨度、过关标准和首周节律的路线图'
-    user -> focusos.workspace.nowHome '6. 可直接在路线图下方和 AI 继续商量调整节奏，满意后敲定主攻阶段'
+    user -> focusos.workspace.nowHome '1. 输入跨周/跨月的大目标，可附参考材料'
+    focusos.workspace.nowHome -> focusos.coach.modeGoal '2. 检查 5 项关键前提（场景/起点/周时间/总周期/达标线）'
+    focusos.coach.modeGoal -> focusos.coach.widgets '3. 缺前提时每轮展示 1 张积木（勾选矩阵 / 滑块 / 取舍卡，最多 5 轮）'
+    user -> focusos.workspace.nowHome '4. 点选卡片轻松对齐现实（随时可返回上一步或直接出方案）'
+    focusos.coach.modeGoal -> focusos.coach.qualityGate '5. 算清工时，生成含时间跨度、周预算、过关标准和首周节律的路线图'
+    user -> focusos.workspace.nowHome '6. 在路线图下方继续商量调整节奏，满意后敲定主攻阶段'
     focusos.coach.modeGoal -> focusos.workspace.nowHome '7. 只细化当前唯一主攻阶段（2–5 个任务，仅首选任务展开步骤）'
-    user -> focusos.workspace.nowHome '8. 确认保存进「规划箱 · 长期目标」，按需沉淀目标专属记忆'
-    focusos.workspace.plannerGoals -> focusos.coach.modeGoal '9. 日后点开下一阶段按需展开，自动想起旧卡点帮用户避坑'
+    user -> focusos.workspace.nowHome '8. 确认保存进「规划箱 · 长期目标」，沉淀目标专属记忆'
+    focusos.workspace.plannerGoals -> focusos.outer.review '9. 日后按需展开下一段，或随时补充进展滚动调整未展开阶段'
   }
 
-  // 视图 6：用户体验旅程三 —「理清思绪聊天室」
   dynamic view journey_brain_dump {
-    title '06 · 体验旅程：「理清思绪」解压聊透再转规划'
-    description '脑子乱时先自由聊天卸压，绝不硬塞待办；聊出方向后带着前情摘要一键转入规划'
+    title '06 · 体验旅程：「理清思绪」视觉减压聊透转规划'
+    description '脑乱时自由倾诉 + 思绪关系图/阻力温度卡降压 → 聊出方向后带前情与资料一键转规划'
 
-    user -> focusos.workspace.nowHome '1. 在首页选「理清思绪」倒出心里的乱麻和担忧'
-    focusos.workspace.nowHome -> focusos.workspace.plannerChat '2. 自动带着首句话跳进常驻聊天室并开始对话'
-    focusos.workspace.plannerChat -> focusos.coach.modeChat '3. AI 先温柔接住情绪，帮把担忧/暂缓事项和当下可动的小事分开'
-    focusos.coach.modeChat -> focusos.workspace.plannerChat '4. 自由多轮聊透（按需附带轻量取舍卡片，绝不急着推销排任务）'
+    user -> focusos.workspace.nowHome '1. 在首页选「理清思绪」倒出心里乱麻，或直接进聊天室'
+    focusos.workspace.nowHome -> focusos.workspace.plannerChat '2. 自动带首句进入常驻聊天室，支持分话题挂资料'
+    focusos.workspace.plannerChat -> focusos.coach.modeChat '3. AI 先温柔接住情绪，分开「可动小事 / 纯担忧 / 今天先放一边」'
+    focusos.coach.modeChat -> focusos.coach.widgets '4. 按需画出「思绪关系图」或「阻力温度卡」帮大脑视觉降压'
     focusos.coach.modeChat -> focusos.workspace.plannerChat '5. 方向自然收敛后，在气泡下轻轻递上「转入规划建议」'
     user -> focusos.workspace.plannerChat '6. 点击「转入眼前的事」或「转入长期目标」'
-    focusos.workspace.plannerChat -> focusos.knowledge.memoryBank '7. 按需记住这次帮用户卸压的有效经验'
-    focusos.workspace.plannerChat -> focusos.workspace.nowHome '8. 带着前情摘要切回「此刻」直接开拆，不用重新解释一遍'
+    focusos.workspace.plannerChat -> focusos.knowledge.memoryBank '7. 沉淀这次有效的卸压经验'
+    focusos.workspace.plannerChat -> focusos.workspace.nowHome '8. 带完整前情摘要与所挂资料切回「此刻」直接开拆'
   }
 
-  // 视图 7：用户体验旅程四 —「专注执行、温柔拉回与卡住再拆小」
   dynamic view journey_execution_guard {
-    title '07 · 体验旅程：专注陪伴、温柔拉回与现场拆小'
-    description '开始后只留安静的悬浮微条；分心或卡壳时温和接住，已专注时间一秒不丢'
+    title '07 · 体验旅程：专注陪伴、原地续接与温柔拉回'
+    description '悬浮微条自动换行不抢焦点；完后原地询问下一步零闪隐；分心或卡壳时温和接住、已专注时间一秒不丢'
 
     user -> focusos.workspace.nowHome '1. 点击「开始这一步」进入专注'
-    focusos.escort.timer -> focusos.workspace.focusPill '2. 悬浮微条轻贴边缘出现（不抢当前工作窗口焦点）'
+    focusos.escort.timer -> focusos.workspace.focusPill '2. 悬浮微条轻贴边缘出现（3 行换行贴合高度，绝不抢焦点）'
     focusos.escort.timer -> focusos.escort.guard '3. 若开启护航，安静监测分心超时与离开电脑无操作'
     focusos.escort.guard -> focusos.workspace.pullbackCard '4. 走神超宽限期 -> 立即冻结计时，温和浮出拉回卡'
     user -> focusos.workspace.pullbackCard '5. 选「回去继续 / 本次放行 / 歇 5 分钟 / 我卡住了」'
-    focusos.workspace.pullbackCard -> focusos.coach.modeSplit '6. 选「卡住了」-> 按卡因换更低阻力的载体拆出 2–3 个 2–5 分钟微动作'
-    user -> focusos.workspace.pullbackCard '7. 确认替换新微步（已投入的专注时间完整保留、绝不倒扣）'
-    focusos.coach.modeSplit -> focusos.escort.timer '8. 接续计时并保留已投入时间'
-    user -> focusos.workspace.focusPill '9. 点完成，当前步骤结算'
-    focusos.escort.timer -> focusos.workspace.focusPill '10. 微条不隐藏，原地显示下一步或全部完成'
-    focusos.escort.timer -> focusos.workspace.tray '11. 等待选择时托盘停止运行提示'
-    focusos.workspace.focusPill -> focusos.escort.timer '12. 仅在用户点开始下一步时重新计时'
+    focusos.workspace.pullbackCard -> focusos.coach.modeSplit '6. 选「卡住了」-> 按卡因换更轻载体拆出 2–3 个 2–5 分钟微动作'
+    user -> focusos.workspace.pullbackCard '7. 确认替换新微步（已投入专注时间完整保留、绝不倒扣）'
+    focusos.coach.modeSplit -> focusos.escort.timer '8. 无缝继续计时'
+    user -> focusos.workspace.focusPill '9. 点「完成」，当前步骤安全入账'
+    focusos.escort.timer -> focusos.workspace.focusPill '10. 微条不闪隐，原地柔顺询问「接下来做下一步吗？」'
+    focusos.escort.timer -> focusos.workspace.tray '11. 等待选择期间已安全停表，托盘退出专注态'
+    focusos.workspace.focusPill -> focusos.escort.timer '12. 亲手点「开始下一步」才重新开始计时'
   }
 
   view personalBase of focusos.knowledge {
-    title '08 · 个人档案、资料库、记忆与本轮授权'
+    title '08 · 我的画像、本地资料库与每周自动整理'
+    description '首次 30 秒建档、资料库集中管理、透明记忆防误删，以及对话顺手提议与每 7 天对比整理'
     include *, focusos.workspace.onboarding, focusos.workspace.settingsDrawer,
       focusos.workspace.library, focusos.workspace.plannerChat, focusos.workspace.nowHome,
       focusos.inner.context, focusos.inner.tools
   }
 
   view outerLoop of focusos.outer {
-    title '09 · 计划、执行、本地观察与用户发起的重评'
+    title '09 · 外环：安静记录、自然断点提示与双尺度复核'
+    description '计时中绝不打扰；停下来后由用户自主决定忽略、复核、保持原计划，还是先去理清思绪'
     include *, focusos.escort.timer, focusos.coach.modeSplit, focusos.workspace.health,
       focusos.workspace.plannerChat, focusos.inner.context, focusos.coach.qualityGate
   }
 
   view reactLoop of focusos.inner {
-    title '10 · deepseek-flash 单轮查证与证据门禁'
+    title '10 · 内环：AI 主动翻阅资料与证据把关'
+    description '必看事实首轮直注，长材料由受控只读能力翻阅，真实查阅脚印与建议理由分开呈现'
     include *, deepseek, focusos.knowledge.attachments, focusos.knowledge.profile,
       focusos.knowledge.memoryBank, focusos.coach.qualityGate
   }
 
   dynamic view reviewJourney {
-    title '11 · 两种重评共用同一道确认门'
-    description '示例：一次有新反馈的复核。先判断需要改什么，再由用户选择调整或保持。取消不写入。'
-    focusos.escort.timer -> focusos.outer.execution '1. 完成或暂停，有效时间入账'
-    focusos.outer.execution -> focusos.outer.observer '2. 仅用本地事实核对基准'
-    focusos.outer.observer -> focusos.workspace.health '3. 计时停止后给出客观提示'
-    user -> focusos.workspace.health '4. 主动选择复核并补充近况'
-    focusos.workspace.health -> focusos.outer.review '5. 锁定任务或目标，捕获结构与进展'
-    focusos.outer.review -> focusos.inner.context '6. 注入该实体的事实，按需查阅'
-    focusos.inner.evidence -> focusos.coach.qualityGate '7. 说明依据、未读资料和可编辑建议'
-    user -> focusos.coach.qualityGate '8. 只改剩余部分，或保持原计划'
-    focusos.coach.qualityGate -> focusos.outer.commit '9. 调整核对联合快照，保持核对基线'
-    focusos.outer.commit -> focusos.outer.baseline '10. 冲突回滚；成功才重启观察，不重写历史'
-  }
+    title '11 · 双尺度复核体验：只动未来，也可保持原计划'
+    description '发现实际投入与预期有差额时，只重排剩余步骤或未展开阶段，随时可保持不变，绝不覆盖新进展'
 
+    focusos.escort.timer -> focusos.outer.execution '1. 暂停或完成，真实专注时间入账'
+    focusos.outer.execution -> focusos.outer.observer '2. 纯本机对照本周期基准与新增事实'
+    focusos.outer.observer -> focusos.workspace.health '3. 仅在自然断点温和展示客观时间账'
+    user -> focusos.workspace.health '4. 用户主动点开复核，可补充近况或贴新截图'
+    focusos.workspace.health -> focusos.outer.review '5. 锁定当前任务或目标的剩余待办快照'
+    focusos.outer.review -> focusos.inner.context '6. 结合真实账本与资料思考是否需要微调'
+    focusos.inner.evidence -> focusos.coach.qualityGate '7. 分开展示查阅脚印、调整建议与「保持原计划」选项'
+    user -> focusos.coach.qualityGate '8. 编辑采纳调整，或一键选择「保持原计划不变」'
+    focusos.coach.qualityGate -> focusos.outer.commit '9. 落盘前核对期间无新改动，有变化则安全提示重评'
+    focusos.outer.commit -> focusos.outer.baseline '10. 成功落盘并开启新观察周期，历史进度与账本毫发无损'
+  }
 }

@@ -1,32 +1,252 @@
 {
-	"nodes":[
-		{"id":"title-overview","type":"text","x":0,"y":-370,"width":390,"height":290,"color":"5","text":"## FocusOS 体验全景长卷\n\n**规划期厚重懂人，执行期极简安静**\n\n从左到右按真实用户旅程展开：\n`入口` → `三大路径` → `打磨确认` → `专注陪伴` → `温柔拉回 / 拆小`\n\n- 📖 [[README|体验手册导览]]\n- 🗺️ [[00-system-overview|产品空间与三窗口地图]]"},
-		{"id":"entry-hub","type":"text","x":0,"y":110,"width":390,"height":310,"color":"5","text":"## 「此刻」首页 & 规划箱入口\n\n用户带着不同状态的想法进来：\n\n- **有明确一件事要做** → 眼前的事\n- **有跨周 / 跨月大愿望** → 长期目标\n- **脑乱焦躁还没头绪** → 理清思绪\n\n*专注时右上角有醒目的「新建规划」，随时起新事但不打断手头专注。*"},
-		{"id":"mode-single","type":"text","x":690,"y":-370,"width":440,"height":310,"color":"5","text":"## 旅程一 · 眼前的事\n\n**5 类处境自动分流**\n- 清晰杂事：**零追问**直接给轻快清单\n- 学习 / 创作 / 排错：缺前提才轻问 1–2 轮\n- 拖延抗拒：先降压，**首步压到 2–5 分钟**\n\n贴合真实时间预算，绝不硬凑时长。\n\n👉 [[02-mode-single-task|查看完整旅程与验收标准]]"},
-		{"id":"mode-goal","type":"text","x":690,"y":100,"width":440,"height":330,"color":"4","text":"## 旅程二 · 长期目标\n\n**先聊透算清账，再画多尺度路线图**\n- 5 项前提没齐绝不瞎拆（最多 5 轮轻对话）\n- 算清总工时，目标超载时给**取舍对比卡**\n- 阶段含时间跨度、过关标准与首周节律表\n- **只细化唯一主攻阶段**，其余按需展开\n\n👉 [[03-mode-long-term-goal|查看完整旅程与验收标准]]"},
-		{"id":"mode-dump","type":"text","x":690,"y":590,"width":440,"height":300,"color":"2","text":"## 旅程三 · 理清思绪聊天室\n\n**常驻解压聊天室，绝不硬塞待办**\n- 自由多轮倾诉，先温柔接住情绪\n- 帮把“纯担忧 / 暂缓项”和可动小事分开\n- 方向自然浮现时，递上**转入规划提案卡**\n- 一键带着完整前情无缝转入规划\n\n👉 [[04-mode-brain-dump|查看完整旅程与验收标准]]"},
-		{"id":"coach-brain","type":"text","x":1430,"y":-370,"width":440,"height":320,"color":"3","text":"## AI 教练大脑 & 4 种交互积木\n\n**幕后严谨推演，台前温暖人话**\n- 第一性原理拆穿假前提 + 6 招心理减压\n- **4 种积木少打字**：勾选矩阵 / 时间滑块 / 现实取舍卡 / 每周节律表\n- **自动体检**：出卡前自动拦下说教、空洞动词与超重首步\n\n👉 [[01-harness-overview|查看 AI 教练说明书]]"},
-		{"id":"confirm-card","type":"text","x":1430,"y":115,"width":440,"height":300,"color":"4","text":"## 可编辑确认卡 · 一起打磨\n\n**所有方案必须由用户亲手拍板**\n- 路线图与步骤卡均可直接手改文字和时长\n- 支持继续对话或点快捷胶囊微调\n- 不满意随时**「撤回上一版」**恢复手改快照\n- 确认出口：立刻开始 / 加入此刻 / 放进规划箱"},
-		{"id":"redlines","type":"text","x":1430,"y":590,"width":440,"height":300,"color":"1","text":"## 5 条不可妥协的体验红线\n\n1. 绝不替用户擅自落盘方案\n2. 绝不说教、不羞辱、不催促\n3. 长期目标不跳过诊断、不甩八股模板\n4. 护航克制，绝不保存或上传窗口标题\n5. 卡住重拆绝不丢失或倒扣已专注时间"},
-		{"id":"memory-loop","type":"text","x":2170,"y":-370,"width":440,"height":320,"color":"3","text":"## 越用越懂你 · 透明 AI 记忆\n\n**只在你点头采纳或破局成功后悄悄记录**\n- 通用执行习惯与常遇阻力\n- 长期目标专属卡点与绕坑法\n- 有效解压方式与破局小动作\n\n可在「设置抽屉」随时查看、编辑、单删或清空；冲突时永远以你此刻为准。"},
-		{"id":"exec-pill","type":"text","x":2170,"y":110,"width":440,"height":310,"color":"6","text":"## 旅程四 · 专注执行与悬浮微条\n\n**按下「开始这一步」，所有复杂界面退场**\n- 悬浮微条轻贴屏幕边缘，**绝不抢窗口焦点**\n- 只看当前一步 + 正计时 + 完成 / 卡住了 / 暂停\n- 专注时间精准入账，跨午夜不出错\n\n👉 [[05-execution-and-guard|查看执行与拉回完整流程]]"},
-		{"id":"exec-pullback","type":"text","x":2910,"y":-140,"width":440,"height":300,"color":"6","text":"## 温柔拉回 & 离开自动暂停\n\n**只在开启护航且计时中安静守护**\n- 分心超宽限期 → 冻结计时 + 浮出拉回卡\n- 4 个选项：回去继续 / 本次放行 / 歇 5 分钟 / 我卡住了\n- 离开电脑自动扣除空白时段，回来温柔询问继续"},
-		{"id":"exec-split","type":"text","x":2910,"y":370,"width":440,"height":300,"color":"2","text":"## 卡住现场再拆小\n\n**换个更轻的载体破局，不机械切时间**\n- 二次卡住先点原因（缺资料 / 怕做不好 / 太大等）\n- 如写不出改语音口述、不敢发改写私密草稿\n- 固定给出 **2–3 个 2–5 分钟**极轻微动作\n- 确认替换后无缝继续，原计时一秒不丢"}
-	],
-	"edges":[
-		{"id":"e-entry-single","fromNode":"entry-hub","fromSide":"right","toNode":"mode-single","toSide":"left","color":"5","label":"眼前的事"},
-		{"id":"e-entry-goal","fromNode":"entry-hub","fromSide":"right","toNode":"mode-goal","toSide":"left","color":"4","label":"长期目标"},
-		{"id":"e-entry-dump","fromNode":"entry-hub","fromSide":"right","toNode":"mode-dump","toSide":"left","color":"2","label":"理清思绪"},
-		{"id":"e-dump-handoff","fromNode":"mode-dump","fromSide":"top","toNode":"mode-goal","toSide":"bottom","color":"2","label":"聊透后带前情转入"},
-		{"id":"e-single-confirm","fromNode":"mode-single","fromSide":"right","toNode":"confirm-card","toSide":"left","color":"5","label":"出步骤卡"},
-		{"id":"e-goal-confirm","fromNode":"mode-goal","fromSide":"right","toNode":"confirm-card","toSide":"left","color":"4","label":"出路线图与明细"},
-		{"id":"e-brain-confirm","fromNode":"coach-brain","fromSide":"bottom","toNode":"confirm-card","toSide":"top","color":"3","label":"驱动规划 & 自动体检"},
-		{"id":"e-redlines-confirm","fromNode":"redlines","fromSide":"top","toNode":"confirm-card","toSide":"bottom","color":"1","label":"体验底线把关"},
-		{"id":"e-confirm-exec","fromNode":"confirm-card","fromSide":"right","toNode":"exec-pill","toSide":"left","color":"6","label":"亲手确认 · 开始"},
-		{"id":"e-exec-memory","fromNode":"exec-pill","fromSide":"top","toNode":"memory-loop","toSide":"bottom","color":"3","label":"采纳与完成沉淀经验"},
-		{"id":"e-memory-brain","fromNode":"memory-loop","fromSide":"left","toNode":"coach-brain","toSide":"right","color":"3","label":"反哺下一次规划"},
-		{"id":"e-pill-pullback","fromNode":"exec-pill","fromSide":"right","toNode":"exec-pullback","toSide":"left","color":"6","label":"分心超时 / 离开回归"},
-		{"id":"e-pill-split","fromNode":"exec-pill","fromSide":"right","toNode":"exec-split","toSide":"left","color":"2","label":"点「卡住了」"},
-		{"id":"e-pullback-split","fromNode":"exec-pullback","fromSide":"bottom","toNode":"exec-split","toSide":"top","color":"2","label":"拉回卡选「我卡住了」"}
-	]
+  "nodes": [
+    {
+      "id": "title-overview",
+      "type": "text",
+      "x": 0,
+      "y": -390,
+      "width": 400,
+      "height": 310,
+      "color": "5",
+      "text": "## FocusOS v0.3.1 体验全景长卷\n\n**规划期厚重懂人，执行期极简安静**\n\n- 首次 **30 秒轻建档**（可跳过，支持自定义卡点）\n- **外环安静记录** + **内环查真材料**双环护航\n\n- 📖 [[README|体验手册导览]]\n- 🗺️ [[00-system-overview|产品空间与隐私边界]]"
+    },
+    {
+      "id": "entry-hub",
+      "type": "text",
+      "x": 0,
+      "y": 100,
+      "width": 400,
+      "height": 330,
+      "color": "5",
+      "text": "## 「此刻」首页 & 规划箱四目录\n\n- **有明确一件事要做** → 眼前的事\n- **有跨周 / 跨月大愿望** → 长期目标\n- **脑乱抗拒还没头绪** → 理清思绪\n- **常用文档 / 项目 / 截图** → **本地资料库**\n\n*规划或聊天时可随手拖入文件、粘贴截图，或勾选资料库让 AI 看完真材料再拆解。*"
+    },
+    {
+      "id": "mode-single",
+      "type": "text",
+      "x": 700,
+      "y": -390,
+      "width": 450,
+      "height": 320,
+      "color": "5",
+      "text": "## 旅程一 · 眼前的事\n\n**看真材料拆解 · 5 类处境分流**\n- 清晰杂事零追问；复杂事轻问 1–3 轮\n- 按设置 **3 档节奏 / 自定义区间** 匹配步长\n- 执行超支或多次拆细后，自然断点温和邀请**复核剩余步骤**（也可保持原计划）\n\n👉 [[02-mode-single-task|查看眼前的事完整旅程]]"
+    },
+    {
+      "id": "mode-goal",
+      "type": "text",
+      "x": 700,
+      "y": 95,
+      "width": 450,
+      "height": 340,
+      "color": "4",
+      "text": "## 旅程二 · 长期目标\n\n**先校准现实 · 再画可滚动调整的路线图**\n- 5 项前提没齐绝不瞎拆，算清工时出取舍卡\n- 只细化唯一主攻阶段，其余按需展开\n- 满 **7 天观察期** 或随时点「调整路线」，**只重评未展开阶段**（支持保持不变）\n\n👉 [[03-mode-long-term-goal|查看长期目标完整旅程]]"
+    },
+    {
+      "id": "mode-dump",
+      "type": "text",
+      "x": 700,
+      "y": 595,
+      "width": 450,
+      "height": 320,
+      "color": "2",
+      "text": "## 旅程三 · 理清思绪聊天室\n\n**言语共情 + 视觉图形降压**\n- 常驻多话题聊天，支持分话题挂资料\n- 专属 **思绪关系图** & **阻力温度卡** 视觉卸压\n- 反复卡滞时可带事实草稿来这里降温\n- 聊顺后带前情与资料一键转入规划\n\n👉 [[04-mode-brain-dump|查看理清思绪完整旅程]]"
+    },
+    {
+      "id": "coach-brain",
+      "type": "text",
+      "x": 1450,
+      "y": -390,
+      "width": 450,
+      "height": 330,
+      "color": "3",
+      "text": "## AI 思考查证 & 6 种交互卡片\n\n**先查真实资料，再温和给建议**\n- 挂了长资料必真读正文，绝不跳过查证胡编\n- 「**本次查过的资料**」与「**建议理由**」分离展示\n- 每轮最多 **1 张交互卡片**，支持**← 返回上一步**\n\n👉 [[01-harness-overview|查看双环与 AI 教练说明书]]"
+    },
+    {
+      "id": "confirm-card",
+      "type": "text",
+      "x": 1450,
+      "y": 100,
+      "width": 450,
+      "height": 330,
+      "color": "4",
+      "text": "## 可编辑确认卡 & 认知黑板\n\n**你永远掌握最终决定权**\n- 顶部认知黑板可**直接修改/删除** AI 的理解\n- 步骤与路线均可手改、微调或**撤回上一版**\n- 复核时支持**「保持原计划不变」**，且自动防覆盖你期间的新进展"
+    },
+    {
+      "id": "redlines",
+      "type": "text",
+      "x": 1450,
+      "y": 595,
+      "width": 450,
+      "height": 310,
+      "color": "1",
+      "text": "## 5 条不可妥协的体验红线\n\n1. 绝不替用户擅自落盘或改写画像\n2. 绝不说教、不羞辱、不跳过查证胡编\n3. 专注计时中零打扰、零后台耗额度\n4. 护航克制，绝不保存或上传窗口标题\n5. 卡住重拆与复核绝不丢失已专注时间"
+    },
+    {
+      "id": "memory-loop",
+      "type": "text",
+      "x": 2200,
+      "y": -390,
+      "width": 450,
+      "height": 330,
+      "color": "3",
+      "text": "## 我的画像与记忆 · 每周进化\n\n**全部存在本机，透明可控、防误删**\n- 对话聊到变化时顺手轻提议「更新我的画像？」\n- **每 7 天自动整理**（也可随时点「立即整理」），出**旧 vs 新**对比卡由你勾选应用\n- 单条记忆删除带二次确认，填密钥即用可一键离线"
+    },
+    {
+      "id": "exec-pill",
+      "type": "text",
+      "x": 2200,
+      "y": 100,
+      "width": 450,
+      "height": 330,
+      "color": "6",
+      "text": "## 旅程四 · 专注执行与悬浮微条\n\n**按下「开始这一步」，复杂界面退场**\n- 微条贴边不抢焦点，长步骤 **3 行换行**贴合高度\n- 点完「完成」**零闪隐原地询问下一步**\n- 等待选择期间自动停表，点开始下一步才续计\n\n👉 [[05-execution-and-guard|查看执行与拉回完整流程]]"
+    },
+    {
+      "id": "exec-pullback",
+      "type": "text",
+      "x": 2950,
+      "y": -150,
+      "width": 450,
+      "height": 310,
+      "color": "6",
+      "text": "## 温柔拉回 & 离开自动暂停\n\n**只在开启护航且计时中安静守护**\n- 分心超宽限 → 冻结计时 + 浮出拉回卡\n- 4 选 1：回去继续 / 本次放行 / 歇 5 分钟 / 我卡住了\n- 离开电脑自动扣除空白时段，回来温柔询问继续"
+    },
+    {
+      "id": "exec-split",
+      "type": "text",
+      "x": 2950,
+      "y": 370,
+      "width": 450,
+      "height": 310,
+      "color": "2",
+      "text": "## 卡住现场再拆小\n\n**换个更轻的载体破局，不机械切时间**\n- 按卡因换载体（如写不出改口述 / 写私密草稿）\n- 固定给出 **2–3 个 2–5 分钟**极轻微动作\n- 若难点在全局，可顺手切去**复核剩下几步**\n- 确认后无缝续跑，已投入专注时间一秒不丢"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-entry-single",
+      "fromNode": "entry-hub",
+      "fromSide": "right",
+      "toNode": "mode-single",
+      "toSide": "left",
+      "color": "5",
+      "label": "眼前的事"
+    },
+    {
+      "id": "e-entry-goal",
+      "fromNode": "entry-hub",
+      "fromSide": "right",
+      "toNode": "mode-goal",
+      "toSide": "left",
+      "color": "4",
+      "label": "长期目标"
+    },
+    {
+      "id": "e-entry-dump",
+      "fromNode": "entry-hub",
+      "fromSide": "right",
+      "toNode": "mode-dump",
+      "toSide": "left",
+      "color": "2",
+      "label": "理清思绪"
+    },
+    {
+      "id": "e-dump-handoff",
+      "fromNode": "mode-dump",
+      "fromSide": "top",
+      "toNode": "mode-goal",
+      "toSide": "bottom",
+      "color": "2",
+      "label": "聊透带前情与资料转入"
+    },
+    {
+      "id": "e-single-confirm",
+      "fromNode": "mode-single",
+      "fromSide": "right",
+      "toNode": "confirm-card",
+      "toSide": "left",
+      "color": "5",
+      "label": "步骤卡 / 复核"
+    },
+    {
+      "id": "e-goal-confirm",
+      "fromNode": "mode-goal",
+      "fromSide": "right",
+      "toNode": "confirm-card",
+      "toSide": "left",
+      "color": "4",
+      "label": "路线图 / 重评"
+    },
+    {
+      "id": "e-brain-confirm",
+      "fromNode": "coach-brain",
+      "fromSide": "bottom",
+      "toNode": "confirm-card",
+      "toSide": "top",
+      "color": "3",
+      "label": "查证驱动 & 体验把关"
+    },
+    {
+      "id": "e-redlines-confirm",
+      "fromNode": "redlines",
+      "fromSide": "top",
+      "toNode": "confirm-card",
+      "toSide": "bottom",
+      "color": "1",
+      "label": "全流程底线守护"
+    },
+    {
+      "id": "e-confirm-exec",
+      "fromNode": "confirm-card",
+      "fromSide": "right",
+      "toNode": "exec-pill",
+      "toSide": "left",
+      "color": "6",
+      "label": "亲手确认 · 开始"
+    },
+    {
+      "id": "e-exec-memory",
+      "fromNode": "exec-pill",
+      "fromSide": "top",
+      "toNode": "memory-loop",
+      "toSide": "bottom",
+      "color": "3",
+      "label": "执行成果与经验沉淀"
+    },
+    {
+      "id": "e-memory-brain",
+      "fromNode": "memory-loop",
+      "fromSide": "left",
+      "toNode": "coach-brain",
+      "toSide": "right",
+      "color": "3",
+      "label": "反哺下一次规划"
+    },
+    {
+      "id": "e-pill-pullback",
+      "fromNode": "exec-pill",
+      "fromSide": "right",
+      "toNode": "exec-pullback",
+      "toSide": "left",
+      "color": "6",
+      "label": "分心超时 / 离开回归"
+    },
+    {
+      "id": "e-pill-split",
+      "fromNode": "exec-pill",
+      "fromSide": "right",
+      "toNode": "exec-split",
+      "toSide": "left",
+      "color": "2",
+      "label": "点「卡住了」"
+    },
+    {
+      "id": "e-pullback-split",
+      "fromNode": "exec-pullback",
+      "fromSide": "bottom",
+      "toNode": "exec-split",
+      "toSide": "top",
+      "color": "2",
+      "label": "拉回卡选「我卡住了」"
+    }
+  ]
 }
