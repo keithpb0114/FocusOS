@@ -50,14 +50,25 @@ export const weeklyRhythmSchema = z.object({
   title,
   days: z.array(z.object({ label: text, focus: text.max(50), duration: text })).min(2).max(7),
 })
+export const thoughtMapSchema = z.object({
+  kind: z.literal('thought_map'), title, center: text.max(80),
+  branches: z.array(z.object({
+    kind: z.enum(['core','worry','defer','outlet']), label: text.max(80),
+  })).min(2).max(4),
+})
+export const resistanceMeterSchema = z.object({
+  kind: z.literal('resistance_meter'), title, level: z.number().int().min(0).max(10),
+  blocker_name: text.max(60), reframe: text.max(120),
+  tiny_options: z.array(z.object({ title: text.max(60), est_minutes: z.number().int().min(1).max(5) })).min(2).max(3),
+})
 export const thoughtWidgetSchema = z.discriminatedUnion('kind', [
-  chipMatrixSchema, tradeoffCardsSchema,
+  chipMatrixSchema, tradeoffCardsSchema, thoughtMapSchema, resistanceMeterSchema,
 ]) satisfies z.ZodType<ThoughtWidget>
 export const coachWidgetSchema = z.discriminatedUnion('kind', [
-  ...thoughtWidgetSchema.options, sliderGroupSchema,
+  chipMatrixSchema, tradeoffCardsSchema, sliderGroupSchema,
 ]) satisfies z.ZodType<CoachWidget>
 export const interactiveWidgetSchema = z.discriminatedUnion('kind', [
-  ...coachWidgetSchema.options, weeklyRhythmSchema,
+  ...coachWidgetSchema.options, weeklyRhythmSchema, thoughtMapSchema, resistanceMeterSchema,
 ]) satisfies z.ZodType<InteractiveWidget>
 
 export const handoffProposalSchema = z.object({

@@ -76,6 +76,8 @@ export function validateFrame(
         .slice(0, 300),
     )
   const f = parsed.data
+  if (f.type==='coach_turn' && f.widgets?.length) delete f.quick_replies
+  if (f.type==='replan_task_card' && f.steps?.some(s=>abstract.test(s.title))) throw new Error('请用具体物理动词开头并写明对象')
   if (violatesTone(f))
     throw new Error('禁止说教或承诺加密')
   if (f.type === 'question') {

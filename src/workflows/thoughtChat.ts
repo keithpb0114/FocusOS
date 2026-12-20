@@ -9,6 +9,7 @@ export function requestThoughtChat(
   memories: AiMemoryEntry[],
 ): RequestSpec {
   if (hasSensitiveCredential(messages)) throw new Error('聊天包含敏感凭据，请移除后再发送')
+  // Previous explanations are for display only, never recycle them as evidence.
   const recent = messages.slice(-20).map(({ role, content, widgets, handoff_proposal }) => ({
     role, content, widgets, handoff_proposal,
   }))

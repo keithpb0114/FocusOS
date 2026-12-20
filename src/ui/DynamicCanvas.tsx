@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
@@ -6,25 +6,64 @@ import {
   CalendarClock,
   Check,
   Clock,
+  CloudRain,
   Compass,
+  Flame,
   Gauge,
+  GitFork,
   Layers,
+  Leaf,
   Sparkles,
   Target,
+  Wind,
 } from 'lucide-react'
 import type { InteractiveWidget } from '../domain/widgets'
+
+export interface CanvasDraftState {
+  hasSelection: boolean
+  hasSlider: boolean
+  sliderDirty: boolean
+  summaryText: string
+  structuredPayload: Record<string, unknown>
+}
 
 export interface DynamicCanvasProps {
   widgets: InteractiveWidget[]
   disabled?: boolean
   readOnly?: boolean
+  hideSubmitBar?: boolean
   submitLabel?: string
+  onDraftChange?: (draft: CanvasDraftState) => void
   onSubmit?: (summaryText: string, structuredPayload: Record<string, unknown>) => void
 }
 
 type SliderWidget = Extract<InteractiveWidget, { kind: 'slider_group' }>
 type ChipWidget = Extract<InteractiveWidget, { kind: 'chip_matrix' }>
 type TradeoffWidget = Extract<InteractiveWidget, { kind: 'tradeoff_cards' }>
+type ThoughtMapWidget = Extract<InteractiveWidget, { kind: 'thought_map' }>
+type ResistanceMeterWidget = Extract<InteractiveWidget, { kind: 'resistance_meter' }>
+
+const THOUGHT_BRANCH_META: Record<
+  ThoughtMapWidget['branches'][number]['kind'],
+  { label: string; hint: string; icon: typeof Target }
+> = {
+  core: { label: '核心要事', hint: '真正想推进的焦点', icon: Target },
+  worry: { label: '心里担忧', hint: '拉扯精力的顾虑', icon: CloudRain },
+  defer: { label: '先放一放', hint: '此刻不必急着处理', icon: Clock },
+  outlet: { label: '放松出口', hint: '能让你先喘口气的方向', icon: Wind },
+}
+
+function resistanceLevelMeta(level: number): {
+  tier: 'low' | 'medium' | 'high'
+  label: string
+  pct: number
+} {
+  const clamped = Math.max(0, Math.min(10, Math.round(level)))
+  const pct = clamped * 10
+  if (clamped <= 3) return { tier: 'low', label: '阻力较轻', pct }
+  if (clamped <= 6) return { tier: 'medium', label: '有些阻力', pct }
+  return { tier: 'high', label: '阻力偏高', pct }
+}
 
 function formatNumber(n: number) {
   return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(1)))
@@ -110,10 +149,14 @@ export function DynamicCanvas({
   widgets,
   disabled = false,
   readOnly = false,
+  hideSubmitBar = false,
   submitLabel = '确认以上选择并继续',
+  onDraftChange,
   onSubmit,
 }: DynamicCanvasProps) {
   const locked = disabled || readOnly
+  const onDraftChangeRef = useRef(onDraftChange)
+  onDraftChangeRef.current = onDraftChange
 
   // chip_matrix: key = `${widgetIdx}:${group.id}` -> selected options
   const [chipSelected, setChipSelected] = useState<Record<string, string[]>>({})
@@ -130,11 +173,19 @@ export function DynamicCanvas({
     return map
   }, [widgets])
   const [sliderValues, setSliderValues] = useState<Record<string, number>>(initialSliders)
+  const [sliderDirty, setSliderDirty] = useState(false)
 
   // tradeoff_cards: key = widgetIdx -> option id
   const [tradeoffSelected, setTradeoffSelected] = useState<Record<number, string>>({})
 
-  const hasInteractive = widgets.some((w) => w.kind !== 'weekly_rhythm')
+  // thought_map / resistance_meter: 记录用户刚点选的项（支持直接推进并保留选中视觉）
+  const [thoughtPicked, setThoughtPicked] = useState<Record<number, number>>({})
+  const [resistancePicked, setResistancePicked] = useState<Record<number, number>>({})
+
+  // 仅当包含需要底栏提交的表单型交互积木时，才展示底栏提交条；thought_map 与 resistance_meter 支持点选即推进
+  const hasBatchInteractive = widgets.some(
+    (w) => w.kind === 'chip_matrix' || w.kind === 'slider_group' || w.kind === 'tradeoff_cards',
+  )
   const hasSlider = widgets.some((w) => w.kind === 'slider_group')
 
   function toggleChip(widgetIdx: number, group: ChipWidget['groups'][number], option: string) {
@@ -150,27 +201,10 @@ export function DynamicCanvas({
     })
   }
 
-  const selectionCount = useMemo(() => {
-    let count = 0
-    widgets.forEach((w, wi) => {
-      if (w.kind === 'chip_matrix') {
-        for (const g of w.groups) {
-          const key = `${wi}:${g.id}`
-          if ((chipSelected[key]?.length ?? 0) > 0 || (chipCustom[key]?.trim().length ?? 0) > 0) count++
-        }
-      } else if (w.kind === 'tradeoff_cards') {
-        if (tradeoffSelected[wi]) count++
-      }
-    })
-    return count
-  }, [widgets, chipSelected, chipCustom, tradeoffSelected])
-
-  const canSubmit = !locked && hasInteractive && (selectionCount > 0 || hasSlider)
-
-  function handleSubmit() {
-    if (!canSubmit || !onSubmit) return
+  const draftState = useMemo<CanvasDraftState>(() => {
     const summaryParts: string[] = []
     const payload: Record<string, unknown> = {}
+    let selectionCount = 0
 
     widgets.forEach((w, wi) => {
       if (w.kind === 'chip_matrix') {
@@ -180,6 +214,7 @@ export function DynamicCanvas({
           const custom = chipCustom[key]?.trim() ?? ''
           const items = custom ? [...picked, custom] : picked
           if (items.length === 0) continue
+          selectionCount++
           summaryParts.push(`${g.label}：${items.join('、')}`)
           payload[g.id] = g.multi ? items : items.join(' / ')
         }
@@ -204,15 +239,83 @@ export function DynamicCanvas({
         const selectedId = tradeoffSelected[wi]
         const opt = w.options.find((o) => o.id === selectedId)
         if (opt) {
+          selectionCount++
           summaryParts.push(`选择方案「${opt.title}」（${opt.commitment}）`)
           payload.tradeoff = opt.title
+        }
+      } else if (w.kind === 'thought_map') {
+        const idx = thoughtPicked[wi]
+        const branch = idx != null ? w.branches[idx] : undefined
+        if (branch) {
+          selectionCount++
+          const meta = THOUGHT_BRANCH_META[branch.kind]
+          summaryParts.push(`我想先聊聊「${meta.label}：${branch.label}」`)
+          payload.thought_branch = branch
+        }
+      } else if (w.kind === 'resistance_meter') {
+        const idx = resistancePicked[wi]
+        const opt = idx != null ? w.tiny_options[idx] : undefined
+        if (opt) {
+          selectionCount++
+          summaryParts.push(`我想先试试这个 ${opt.est_minutes} 分钟小动作：${opt.title}`)
+          payload.tiny_option = opt
         }
       }
     })
 
-    const summaryText = summaryParts.join('；').trim()
-    if (!summaryText) return
-    onSubmit(summaryText, payload)
+    return {
+      hasSelection: selectionCount > 0,
+      hasSlider,
+      sliderDirty,
+      summaryText: summaryParts.join('；').trim(),
+      structuredPayload: payload,
+    }
+  }, [
+    widgets,
+    chipSelected,
+    chipCustom,
+    sliderValues,
+    sliderDirty,
+    tradeoffSelected,
+    thoughtPicked,
+    resistancePicked,
+    hasSlider,
+  ])
+
+  useEffect(() => {
+    onDraftChangeRef.current?.(draftState)
+  }, [draftState])
+
+  const canSubmit = !locked && hasBatchInteractive && (draftState.hasSelection || hasSlider)
+
+  function handleSubmit() {
+    if (!canSubmit || !onSubmit || !draftState.summaryText) return
+    onSubmit(draftState.summaryText, draftState.structuredPayload)
+  }
+
+  function handleThoughtBranchClick(
+    wi: number,
+    bi: number,
+    branch: ThoughtMapWidget['branches'][number],
+  ) {
+    if (locked) return
+    setThoughtPicked((prev) => ({ ...prev, [wi]: bi }))
+    if (onSubmit && !hideSubmitBar && !hasBatchInteractive) {
+      const meta = THOUGHT_BRANCH_META[branch.kind]
+      onSubmit(`我想先聊聊「${meta.label}：${branch.label}」`, { thought_branch: branch })
+    }
+  }
+
+  function handleTinyOptionClick(
+    wi: number,
+    oi: number,
+    opt: ResistanceMeterWidget['tiny_options'][number],
+  ) {
+    if (locked) return
+    setResistancePicked((prev) => ({ ...prev, [wi]: oi }))
+    if (onSubmit && !hideSubmitBar && !hasBatchInteractive) {
+      onSubmit(`我想先试试这个 ${opt.est_minutes} 分钟小动作：${opt.title}`, { tiny_option: opt })
+    }
   }
 
   if (widgets.length === 0) return null
@@ -220,6 +323,167 @@ export function DynamicCanvas({
   return (
     <div className={`canvas-stack ${readOnly ? 'is-readonly' : ''}`}>
       {widgets.map((widget, wi) => {
+        if (widget.kind === 'thought_map') {
+          const pickedIdx = thoughtPicked[wi]
+          return (
+            <motion.div
+              key={`thought-map-${wi}-${widget.title}`}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, delay: wi * 0.04 }}
+              className="canvas-widget-card thought-map-card"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="canvas-widget-head">
+                  <span className="canvas-widget-icon">
+                    <GitFork size={13} />
+                  </span>
+                  <span className="canvas-widget-title">{widget.title}</span>
+                </div>
+                {!readOnly && (
+                  <span className="subtle-text">点任一分支，顺着往下聊</span>
+                )}
+              </div>
+
+              {/* 中心锚点 */}
+              <div className="thought-map-center-wrap">
+                <div className="thought-map-center">
+                  <span className="thought-map-center-tag">此刻心头的主线</span>
+                  <span className="thought-map-center-text">{widget.center}</span>
+                </div>
+                <span className="thought-map-stem" aria-hidden="true" />
+              </div>
+
+              {/* 分类分支节点网格 */}
+              <div className={`thought-map-grid count-${widget.branches.length}`}>
+                {widget.branches.map((branch, bi) => {
+                  const meta = THOUGHT_BRANCH_META[branch.kind]
+                  const Icon = meta.icon
+                  const selected = pickedIdx === bi
+                  return (
+                    <button
+                      key={`${branch.kind}-${bi}-${branch.label}`}
+                      type="button"
+                      disabled={locked}
+                      aria-pressed={selected}
+                      className={`thought-branch-card kind-${branch.kind} ${selected ? 'selected' : ''}`}
+                      onClick={() => handleThoughtBranchClick(wi, bi, branch)}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className={`thought-branch-badge kind-${branch.kind}`}>
+                          <Icon size={11.5} />
+                          <span>{meta.label}</span>
+                        </span>
+                        {!readOnly && (
+                          <span className="thought-branch-go" aria-hidden="true">
+                            {selected ? <Check size={12} /> : <ArrowRight size={12} />}
+                          </span>
+                        )}
+                      </div>
+                      <span className="thought-branch-label">{branch.label}</span>
+                      <span className="thought-branch-hint">{meta.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </motion.div>
+          )
+        }
+
+        if (widget.kind === 'resistance_meter') {
+          const levelInfo = resistanceLevelMeta(widget.level)
+          const pickedIdx = resistancePicked[wi]
+          return (
+            <motion.div
+              key={`resistance-${wi}-${widget.title}`}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, delay: wi * 0.04 }}
+              className="canvas-widget-card resistance-card"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="canvas-widget-head">
+                  <span className={`canvas-widget-icon resistance-icon tier-${levelInfo.tier}`}>
+                    <Flame size={13} />
+                  </span>
+                  <span className="canvas-widget-title">{widget.title}</span>
+                </div>
+                <span className={`resistance-tier-pill tier-${levelInfo.tier}`}>
+                  {levelInfo.label} · {Math.max(0, Math.min(10, Math.round(widget.level)))}/10
+                </span>
+              </div>
+
+              {/* 温和阻力温度条 */}
+              <div className="resistance-meter-box">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="text-[13px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                    {widget.blocker_name}
+                  </span>
+                  <span className="subtle-text">先看见阻力，就松了一半</span>
+                </div>
+                <div
+                  className="resistance-track"
+                  role="meter"
+                  aria-label="当前阻力温度"
+                  aria-valuemin={0}
+                  aria-valuemax={10}
+                  aria-valuenow={Math.max(0, Math.min(10, Math.round(widget.level)))}
+                >
+                  <motion.div
+                    initial={{ width: 0 }}
+                    animate={{ width: `${Math.max(8, levelInfo.pct)}%` }}
+                    transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                    className={`resistance-fill tier-${levelInfo.tier}`}
+                  />
+                </div>
+              </div>
+
+              {/* 温暖去羞耻重构视角 */}
+              <div className="resistance-reframe">
+                <Leaf
+                  size={14}
+                  className="mt-0.5 flex-shrink-0"
+                  style={{ color: 'var(--accent-solid)' }}
+                />
+                <span>{widget.reframe}</span>
+              </div>
+
+              {/* 2–3 个 1–5 分钟零压微试探 */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="canvas-group-label">几乎零负担的小试探</span>
+                  {!readOnly && <span className="subtle-text">点一个，直接回应试试看</span>}
+                </div>
+                <div className="resistance-options-list">
+                  {widget.tiny_options.map((opt, oi) => {
+                    const selected = pickedIdx === oi
+                    return (
+                      <button
+                        key={`${oi}-${opt.title}`}
+                        type="button"
+                        disabled={locked}
+                        aria-pressed={selected}
+                        className={`resistance-tiny-btn ${selected ? 'selected' : ''}`}
+                        onClick={() => handleTinyOptionClick(wi, oi, opt)}
+                      >
+                        <span className="resistance-tiny-min">{opt.est_minutes} 分钟</span>
+                        <span className="min-w-0 flex-1 text-left text-[13px] font-medium leading-snug">
+                          {opt.title}
+                        </span>
+                        {!readOnly && (
+                          <span className="resistance-tiny-arrow" aria-hidden="true">
+                            {selected ? <Check size={13} /> : <ArrowRight size={13} />}
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </motion.div>
+          )
+        }
+
         if (widget.kind === 'chip_matrix') {
           return (
             <motion.div
@@ -340,6 +604,7 @@ export function DynamicCanvas({
                         style={{ '--slider-pct': `${pct}%` } as React.CSSProperties}
                         onChange={(e) => {
                           const next = Number(e.target.value)
+                          setSliderDirty(true)
                           setSliderValues((prev) => ({ ...prev, [`${wi}:${slider.id}`]: next }))
                         }}
                       />
@@ -449,6 +714,7 @@ export function DynamicCanvas({
           )
         }
 
+        if (widget.kind !== 'weekly_rhythm') return null
         // weekly_rhythm（纯展示型每周/每日节律表）
         return (
           <motion.div
@@ -478,11 +744,11 @@ export function DynamicCanvas({
         )
       })}
 
-      {!readOnly && hasInteractive && onSubmit && (
+      {!readOnly && !hideSubmitBar && hasBatchInteractive && onSubmit && (
         <div className="canvas-submit-bar">
           <span className="subtle-text inline-flex items-center gap-1.5">
             <Sparkles size={12} style={{ color: 'var(--accent-solid)' }} />
-            {canSubmit ? '选好后一键提交给教练继续推演' : '点选上方选项或调整滑块后提交'}
+            {canSubmit ? '选好后一键提交继续' : '点选上方选项或调整滑块后提交'}
           </span>
           <button
             type="button"

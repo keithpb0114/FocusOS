@@ -1,11 +1,82 @@
-import type { HandoffProposal, InteractiveWidget } from './widgets'
+import type { ContextSourceMeta, MaterialBackup } from './context'
+import type { HandoffProposal, InteractiveWidget, ReactStep } from './widgets'
 
 export type GoalStatus = 'active' | 'completed' | 'paused'
 export type StageStatus = 'unexpanded' | 'active' | 'completed'
 export type TaskStatus = 'pending_split' | 'active' | 'completed'
 export type MicroStepStatus = 'todo' | 'running' | 'paused' | 'completed'
 
-export interface Goal {
+export type CoachTone = 'warm' | 'direct' | 'ultra_gentle'
+
+export interface UserProfile {
+  role_stage: string
+  peak_periods: string[]
+  common_blockers: string[]
+  current_focus_note: string
+  coach_tone: CoachTone
+  completed_at: number | null
+  updated_at: number
+}
+
+export function emptyProfile(): UserProfile {
+  return {
+    role_stage: '',
+    peak_periods: [],
+    common_blockers: [],
+    current_focus_note: '',
+    coach_tone: 'warm',
+    completed_at: null,
+    updated_at: 0,
+  }
+}
+
+export interface GoalReplanSnapshot {
+  title: string
+  background_summary: string
+  horizon: string | null
+  weekly_budget_min: number | null
+  replan_baseline_at: number | null
+  stalled_replan_streak: number
+  completed_step_count: number
+  effective_total_sec: number
+  total_split_events: number
+  unexpanded_stages: {
+    id: string
+    title: string
+    timeframe: string | null
+    milestone: string | null
+    rhythm: string | null
+    sort_order: number
+  }[]
+  other_stage_ids: string[]
+}
+
+export interface TaskReplanSnapshot {
+  title: string
+  background_summary: string
+  replan_baseline_at: number | null
+  replan_baseline_splits: number
+  split_event_count: number
+  stalled_replan_streak: number
+  effective_total_sec: number
+  remaining_steps: {
+    id: string
+    title: string
+    est_minutes: number
+    status: 'todo' | 'paused'
+    sort_order: number
+  }[]
+  completed_step_ids: string[]
+}
+
+interface ReviewBaseline {
+  replan_count?: number
+  replan_baseline_at?: number | null
+  stalled_replan_streak?: number
+}
+
+export interface Goal extends ReviewBaseline {
+  weekly_budget_min?: number | null
   is_deleted?: boolean
   id: string
   title: string
@@ -28,7 +99,10 @@ export interface Stage {
   status: StageStatus
 }
 
-export interface Task {
+export interface Task extends ReviewBaseline {
+  expected_total_min?: number | null
+  split_event_count?: number
+  replan_baseline_splits?: number
   is_deleted?: boolean
   id: string
   goal_id: string | null
@@ -99,7 +173,7 @@ export interface AppSettings extends GuardSettings {
 export interface DebugLogEntry {
   id: string
   created_at: number
-  workflow: 'W1' | 'W2' | 'CHAT'
+  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK'
   attempt: number
   result: string
   local_ms: number
@@ -126,6 +200,7 @@ export interface ExecutionPreferences {
   habits: string[]
 }
 export interface ThoughtMessage {
+  react_step?: ReactStep
   id: string
   role: 'user' | 'assistant'
   content: string
@@ -144,6 +219,8 @@ export interface ThoughtThread {
 }
 
 export interface DataState {
+  user_profile: UserProfile
+  material_library: ContextSourceMeta[]
   thought_threads: ThoughtThread[]
   goals: Goal[]
   stages: Stage[]
@@ -162,6 +239,8 @@ export type Entities = Pick<
   'goals' | 'stages' | 'tasks' | 'micro_steps' | 'schedule_blocks' | 'step_sessions'
 >
 export interface Backup extends Entities {
+  user_profile?: UserProfile
+  material_library?: MaterialBackup[]
   thought_threads: ThoughtThread[]
   ai_memories: AiMemoryEntry[]
   settings: GuardSettings & { disclosure_accepted: false }
@@ -176,7 +255,8 @@ export interface StagePlan {
   stage_id: string
   tasks: Plan[]
 }
-export interface GoalPlan extends StagePlan, Pick<Goal, 'horizon' | 'feasibility_note'> {
+export interface GoalPlan
+  extends StagePlan, Pick<Goal, 'weekly_budget_min' | 'horizon' | 'feasibility_note'> {
   title: string
   background_summary: string
   created_at: number

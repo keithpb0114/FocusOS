@@ -187,15 +187,16 @@ it('取消透传到底层，迟到响应与重试间隙都不再外发；正常 
   const client = new DeepSeekClient({ http: { post }, log, isDisclosureAccepted: async () => true })
   await client.run(spec, 'key')
   expect(log.mock.calls[0][0].result).toBe('通过')
-  expect(JSON.parse(log.mock.calls[0][0].trace)).toMatchObject({ task_type: 'engineering', hits: 0 })
+  expect(JSON.parse(log.mock.calls[0][0].trace)).toMatchObject({ task_type: 'engineering', tool_calls: 0 })
   for (const when of ['before', 'during', 'retry']) {
     const abort = new AbortController()
     post.mockClear()
     if (when === 'before') abort.abort()
     if (when === 'during')
       post.mockImplementationOnce(async (_k, _b, signal) => {
-        expect(signal).toBe(abort.signal)
+        expect(signal.aborted).toBe(false)
         abort.abort()
+        expect(signal.aborted).toBe(true)
         return ok(action)
       })
     if (when === 'retry') {

@@ -16,11 +16,14 @@ import {
   ListTodo,
   Target,
   MessageCircle,
+  FolderOpen,
+  RefreshCw,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { useWorkspace, type PlannerTab } from '../orchestrator/useFocusStore'
-import { DraftEditor } from './PlanCards'
+import { DraftEditor, HealthSignalBanner } from './PlanCards'
 import { ThoughtChat } from './ThoughtChat'
+import { MaterialLibrary } from './MaterialLibrary'
 
 function InlineEdit({
   value,
@@ -138,6 +141,11 @@ function TaskCard({ taskId }: { taskId: string }) {
   const doneCount = steps.filter((s) => s.status === 'completed').length
   const nextStep = steps.find((s) => s.status !== 'completed')
   const pendingSplit = task.status === 'pending_split'
+  const isTimerRunning = !!(w.data.active_timer_state && !w.waiting)
+  const taskSignal = !isTimerRunning
+    ? w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === task.id)
+    : undefined
+  const canReplanTask = task.status === 'active' && !!nextStep
 
   return (
     <div className="plan-item-card flex flex-col gap-3">
@@ -172,7 +180,7 @@ function TaskCard({ taskId }: { taskId: string }) {
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent-solid)' }}
                 >
                   <Star size={10} />
-                  今日焦点
+                  此刻
                 </span>
               )}
               {pendingSplit ? (
@@ -212,8 +220,8 @@ function TaskCard({ taskId }: { taskId: string }) {
               <button
                 type="button"
                 className="icon-btn"
-                title={task.is_today_focus ? '移出今日焦点' : '加入今日焦点'}
-                aria-label={task.is_today_focus ? '移出今日焦点' : '加入今日焦点'}
+                title={task.is_today_focus ? '移出此刻' : '加入此刻'}
+                aria-label={task.is_today_focus ? '移出此刻' : '加入此刻'}
                 onClick={() => w.change({ kind: 'focus', id: task.id, value: !task.is_today_focus })}
               >
                 <Star
@@ -238,6 +246,8 @@ function TaskCard({ taskId }: { taskId: string }) {
           <ConfirmDelete parent="task" id={task.id} label="删除任务" />
         </div>
       </div>
+
+      {taskSignal && <HealthSignalBanner signal={taskSignal} compact />}
 
       <AnimatePresence initial={false}>
         {expanded && (
@@ -360,10 +370,10 @@ function TaskCard({ taskId }: { taskId: string }) {
               ))}
 
               {!pendingSplit && (
-                <div className="pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   {addingStep ? (
                     <form
-                      className="flex items-center gap-2"
+                      className="flex flex-1 items-center gap-2"
                       onSubmit={(e) => {
                         e.preventDefault()
                         const trimmed = newStep.trim()
@@ -407,6 +417,19 @@ function TaskCard({ taskId }: { taskId: string }) {
                       加一步
                     </button>
                   )}
+
+                  {canReplanTask && !addingStep && (
+                    <button
+                      type="button"
+                      className="btn btn-glass btn-sm"
+                      disabled={isTimerRunning || w.refining}
+                      title={isTimerRunning ? '暂停计时后可调整剩余步骤' : '结合近况与资料重新调整未完成的步骤'}
+                      onClick={() => w.openReplanTask(task.id)}
+                    >
+                      <RefreshCw size={12.5} />
+                      调整剩余步骤
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -428,13 +451,21 @@ function GoalCard({ goalId }: { goalId: string }) {
   if (!goal || goal.is_deleted) return null
 
   const stages = w.data.stages.filter((s) => !s.is_deleted && s.goal_id === goal.id)
-  const directTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === goal.id && t.stage_id === null)
+  const goalTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === goal.id)
+  const directTasks = goalTasks.filter((t) => t.stage_id === null)
+  const hasUnexpandedStage = stages.some(
+    (st) => st.status === 'unexpanded' && !goalTasks.some((t) => t.stage_id === st.id),
+  )
+  const isTimerRunning = !!(w.data.active_timer_state && !w.waiting)
+  const goalSignal = !isTimerRunning
+    ? w.healthSignals.find((h) => h.entity === 'goal' && h.entity_id === goal.id)
+    : undefined
   const horizon = goal.horizon?.trim()
   const feasibility = goal.feasibility_note?.trim()
 
   return (
     <div className="glass-soft flex flex-col gap-3.5 p-5">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           className="icon-btn"
@@ -470,16 +501,32 @@ function GoalCard({ goalId }: { goalId: string }) {
           )}
         </div>
 
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="编辑目标标题"
-          onClick={() => setEditingTitle(true)}
-        >
-          <Pencil size={13} />
-        </button>
-        <ConfirmDelete parent="goal" id={goal.id} label="删除目标" />
+        <div className="flex flex-shrink-0 items-center gap-1">
+          {goal.status === 'active' && hasUnexpandedStage && (
+            <button
+              type="button"
+              className="btn btn-glass btn-sm"
+              disabled={w.refining}
+              title="补充近期进展，请 AI 评估是否需要调整后续阶段路线"
+              onClick={() => w.openReplanGoal(goal.id)}
+            >
+              <RefreshCw size={12.5} />
+              补充进展 / 调整路线
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="编辑目标标题"
+            onClick={() => setEditingTitle(true)}
+          >
+            <Pencil size={13} />
+          </button>
+          <ConfirmDelete parent="goal" id={goal.id} label="删除目标" />
+        </div>
       </div>
+
+      {goalSignal && <HealthSignalBanner signal={goalSignal} compact />}
 
       {expanded && (
         <div className="flex flex-col gap-3.5 pl-3">
@@ -616,17 +663,19 @@ export function GoalTree() {
   const goals = w.data.goals.filter((g) => !g.is_deleted)
   const standaloneTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === null)
   const threadCount = w.data.thought_threads.length
+  const libraryCount = w.data.material_library.length
   const isChat = w.plannerTab === 'chat'
+  const isLibrary = w.plannerTab === 'library'
   const lockHint = w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined
   const targetKey = w.target
     ? `${w.target.goal_id}:${w.target.stage_id ?? ''}:${w.target.task_id ?? ''}`
     : ''
 
   useEffect(() => {
-    if (targetKey && !isChat) {
+    if (targetKey && !isChat && !isLibrary) {
       scrollRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' })
     }
-  }, [targetKey, isChat])
+  }, [targetKey, isChat, isLibrary])
 
   const tabs: {
     key: PlannerTab
@@ -638,6 +687,7 @@ export function GoalTree() {
     { key: 'tasks', label: '眼前的事', icon: ListTodo, count: standaloneTasks.length },
     { key: 'goals', label: '长期目标', icon: Target, count: goals.length },
     { key: 'chat', label: '理清思绪', icon: MessageCircle, count: threadCount, pulse: w.thoughtSending },
+    { key: 'library', label: '资料库', icon: FolderOpen, count: libraryCount },
   ]
 
   return (
@@ -648,10 +698,12 @@ export function GoalTree() {
             <h1 className="m-0 text-xl font-semibold tracking-tight">规划箱</h1>
             <p className="subtle-text m-0">
               {w.plannerTab === 'tasks'
-                ? '管理眼前要推进的独立事务，随时设为今日焦点。'
+                ? '管理眼前要推进的独立事务，随时加入此刻专注。'
                 : w.plannerTab === 'goals'
                   ? '查看多尺度长期路线图、阶段里程碑与节奏安排。'
-                  : '把杂乱念头摊开聊透，有眉目后再带着上下文转入规划。'}
+                  : w.plannerTab === 'library'
+                    ? '集中管理常用文档、项目目录、截图与文字备忘，全部保存在本地。'
+                    : '把杂乱念头摊开聊透，有眉目后再带着上下文转入规划。'}
             </p>
           </div>
           <button
@@ -727,7 +779,7 @@ export function GoalTree() {
         </div>
 
         {/* 规划箱局部展开草案（tasks / goals 下可见） */}
-        {!isChat && (w.target || (w.loading && !w.source && !w.flow)) && (
+        {!isChat && !isLibrary && (w.target || (w.loading && !w.source && !w.flow)) && (
           <motion.section
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -744,11 +796,14 @@ export function GoalTree() {
                 onCancelRefine={w.cancelRefine}
                 canUndoRefine={!!w.previousDraft}
                 onUndoRefine={w.undoRefine}
+                traceSteps={w.traceSteps}
+                evidenceWarning={w.evidenceWarning}
+                activityMessage={w.activity?.message}
               />
             ) : (
               <div className="flex items-center justify-between gap-3">
                 <span role="status" className="muted-text">
-                  正在展开这个阶段的具体步骤…
+                  {w.activity?.message || '正在展开这个阶段的具体步骤…'}
                 </span>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={w.cancel}>
                   取消
@@ -835,6 +890,8 @@ export function GoalTree() {
               ))}
             </div>
           )
+        ) : w.plannerTab === 'library' ? (
+          <MaterialLibrary />
         ) : (
           <ThoughtChat />
         )}

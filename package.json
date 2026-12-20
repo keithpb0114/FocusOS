@@ -15,6 +15,7 @@
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",
     "@tauri-apps/plugin-http": "^2.10.0",
+    "fflate": "^0.8.4",
     "lucide-react": "^0.562.0",
     "motion": "^12.23.0",
     "react": "^19.2.0",

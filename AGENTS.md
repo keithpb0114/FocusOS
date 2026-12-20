@@ -2,7 +2,7 @@
 
 FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦解决**起步困难（W1 破冰拆解）**与**中途分心（桌面轻采样温和拉回 + W2 再拆细）**。
 
-> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；v0.1 自适应闭环规划与 AI 记忆见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；v0.2 深度教练对话、声明式智能积木画布（`DynamicCanvas`）与理清思绪聊天室契约见 [`docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md`](docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md)；面向用户体验视角的产品全景地图与旅程蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
+> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；v0.1 自适应闭环规划与 AI 记忆见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；v0.2 深度教练对话、声明式智能积木画布（`DynamicCanvas`）与理清思绪聊天室契约见 [`docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md`](docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md)；v0.3 双环执行护航架构（外环 Plan–Execute–Observe–Replan + 内环 `deepseek-flash` 思考模式 ReAct 引擎）、本地资料库、初次运行个人档案与悬浮微条连贯流契约见 [`docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md`](docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md)；面向用户体验视角的产品全景地图与旅程蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
 
 ---
 
@@ -55,13 +55,13 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 
 目标结构遵循**单向依赖**（`ui -> orchestrator -> workflows / adapters -> domain`）：
 
-- `src-tauri/`：Tauri 2 极薄 Rust 外壳（窗口/托盘、Win32 前台轻采样、单调时钟、凭据管理器、HTTP/通知插件），**不承载业务状态机**。
-- `src/workflows/`：纯 TypeScript 工作流内核（W1/W2/CHAT 状态机、`skills/` 第一性原理/领域方法论/认知策略与三模式特化 Skill、声明式积木 Zod 校验、分层护栏、DeepSeek 客户端）。**严禁引入 `react`、`zustand`、`src/ui/`、`src/orchestrator/` 或 `@tauri-apps/*`**，须支持 Vitest 纯逻辑运行。
-- `evals/`：基于独立 `vitest.eval.config.ts` 的零依赖 AI 离线评测用例集与确定性打分器（不参与应用打包与默认单测）。
-- `src/ui/`：React 视图层（含规划箱三目录、`ThoughtChat` 聊天室与 `DynamicCanvas` 声明式积木画布）。**严禁直接读写存储、发起 HTTP 请求、直接引入 `src/workflows/` 或直接调用 Tauri `invoke`**，所有读写与桌面调用一律经 `src/orchestrator/` 调度。
-- `src/orchestrator/`：Zustand Store、W1/W2/CHAT 确认与交接网关、正计时服务、护航盾控制器。
-- `src/adapters/`：双轨适配层（SQLite/Browser 存储、Tauri/ViteProxy HTTP、DesktopBridge、SecretStoreAdapter），保证浏览器开发态与桌面态双轨可跑。
-- `src/domain/`：四层实体模型（Goal → Stage → Task → MicroStep）、聊天线程与记忆实体、声明式积木纯类型（`widgets.ts`）、递归凭据隐私校验（`memoryPrivacy.ts`）与时间工具。
+- `src-tauri/`：Tauri 2 极薄 Rust 外壳（窗口/托盘/微条 DPI 调高、Win32 前台轻采样、单调时钟、凭据管理器、多格式有界安全解析 `context_reader.rs` 与隐私脱敏 `privacy.rs`、原生拖放授权、HTTP/通知插件），**不承载业务状态机**。
+- `src/workflows/`：纯 TypeScript 工作流内核（W1/W2/CHAT/Replan 状态机、`harness/` `deepseek-flash` 思考模式 ReAct 调度与防旁路证据门禁、`skills/` 第一性原理/领域方法论/认知策略/自主探索/自适应重规划与三模式特化 Skill、声明式积木 Zod 校验、分层护栏、DeepSeek 客户端）。**严禁引入 `react`、`zustand`、`src/ui/`、`src/orchestrator/` 或 `@tauri-apps/*`**，须支持 Vitest 纯逻辑运行。
+- `evals/`：基于独立 `vitest.eval.config.ts` 的零依赖 AI 离线评测用例集与确定性打分器（含 AC-02 成对事实对比评测与双尺度重评场景，不参与应用打包与默认单测）。
+- `src/ui/`：React 视图层（含初次运行轻建档、规划箱四目录「眼前的事 / 长期目标 / 理清思绪 / 资料库」、`ThoughtChat` 聊天室、`DynamicCanvas` 声明式积木画布与减负三段式规划台）。**严禁直接读写存储、发起 HTTP 请求、直接引入 `src/workflows/` 或直接调用 Tauri `invoke`**，所有读写与桌面调用一律经 `src/orchestrator/` 调度。
+- `src/orchestrator/`：Zustand Store、`harnessHost.ts` 只读工具宿主、W1/W2/CHAT/Replan 确认与交接网关、正计时服务、护航盾控制器与窗口同步。
+- `src/adapters/`：双轨适配层（SQLite/Browser 存储、Tauri/ViteProxy HTTP、DesktopBridge、`contextBridge.ts` 多格式双轨桥、SecretStoreAdapter），保证浏览器开发态与桌面态双轨可跑。
+- `src/domain/`：四层实体模型（Goal → Stage → Task → MicroStep）、个人档案（`UserProfile`）、本地资料库模型（`context.ts`）、纯本地执行偏差观测器（`planHealth.ts`）、聊天线程与记忆实体、声明式积木纯类型（`widgets.ts`）、递归凭据与本机路径脱敏（`memoryPrivacy.ts`）与时间工具。
 
 ---
 
@@ -70,6 +70,6 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 - **绝不静默落库**：AI 生成的所有骨架、任务、步骤替换必须展示在可编辑确认卡中，经用户显式确认后由确认网关原子事务落盘。
 - **联网披露零偷跑**：每次外发 DeepSeek API 请求前（含静默修复重试）实时校验披露同意状态，未同意或已撤回时保证 `0` 次外发请求。
 - **护航克制与隐私红线**：仅在用户 Opt-in 且步骤 `running` 时运行，不提权、不装驱动、不做硬拦截；窗口标题仅在内存中做关键词匹配，**严禁落盘或上传完整标题**。
-- **凭据与导出安全**：UI 按 `SecretStoreAdapter` 实际后端如实展示，明文过渡期与浏览器开发态**严禁出现“加密存储”字样**；JSON 导出**严禁包含 API Key**，导入后强制重新配置 Key 并重新确认联网披露。
-- **主窗生命周期与账本保护**：主窗点关闭仅 `hide()` 到托盘不销毁 WebView（托盘二次确认退出才销毁），`focus-pill` / `pullback-card` 为纯薄视图；W2 步骤替换与删除操作不得丢失或倒扣已投入的 `step_sessions` 计时账本。
+- **凭据与导出安全**：UI 按 `SecretStoreAdapter` 实际后端如实展示，明文过渡期与浏览器开发态**严禁出现“加密存储”字样**；JSON 导出**严禁包含 API Key、本机绝对路径与图片二进制**，导入后强制重新配置 Key、重新确认联网披露且不恢复本机文件访问授权。
+- **主窗生命周期与账本保护**：主窗点关闭仅 `hide()` 到托盘不销毁 WebView（托盘二次确认退出才销毁），`focus-pill` / `pullback-card` 为纯薄视图；W2 步骤替换、双尺度重评与删除操作不得丢失或倒扣已投入的 `step_sessions` 计时账本，且重评提交必须校验结构与执行进展联合快照防覆盖。
 - **文档同步**：仅在目录结构、常用命令、对外契约或硬约束变化时同步维护本文件与 `README.md`，不记录单次任务流水账；[`docs/architecture/`](docs/architecture/README.md) 下的产品体验地图与蓝图**不随日常小改动强制同步**，由用户在大版本更新后主动通知再统一更新。

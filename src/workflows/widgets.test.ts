@@ -43,10 +43,10 @@ it('积木校验组内唯一性、数量、滑块区间和步长', () => {
 })
 
 it('新帧不走步骤分支，限制积木子集、槽位与所有嵌套文案', () => {
-  for (const f of [coach, chat, skeleton, { ...coach, widgets: [sliders, chips] }, { ...chat, widgets: [cards] }])
+  for (const f of [coach, chat, skeleton, { ...coach, widgets: [sliders] }, { ...chat, widgets: [cards] }])
     expect(validateFrame(f)).toEqual(f)
   for (const f of [
-    { ...coach, widgets: [week] }, { ...coach, widgets: [chips, sliders, cards] },
+    { ...coach, widgets: [week] }, { ...coach, widgets: [chips, sliders] },
     { ...chat, widgets: [sliders] }, { ...chat, widgets: [week] }, { ...chat, widgets: [chips, cards] },
     { ...skeleton, weekly_rhythm: chips }, { ...skeleton, horizon: '长'.repeat(41) },
     { ...chat, reply: '长'.repeat(401) }, { ...coach, known_facts: Array(7).fill('事实') },
@@ -105,7 +105,7 @@ it('三模式使用厚实静态前缀，动态偏好和记忆在尾部，旧版�
   expect(plain[2].prompt).toContain('handoff_proposal')
 })
 
-it('CHAT 每次外发前验证同意与凭据，日志只保留安全的结构化判断', async () => {
+it('CHAT 每次外发前验证同意与凭据，日志只保留统计信息', async () => {
   const logs: DebugLogEntry[] = []
   const post = vi.fn()
   const consent = vi.fn(async () => true)
@@ -121,14 +121,15 @@ it('CHAT 每次外发前验证同意与凭据，日志只保留安全的结构�
   post.mockResolvedValueOnce(response({ ...chat, analysis }))
   await client.run(spec, 'key')
   expect(logs[0].workflow).toBe('CHAT')
-  expect(JSON.parse(logs[0].trace!)).toMatchObject({ analysis })
+  expect(JSON.parse(logs[0].trace!)).toMatchObject({ node:'thought_reply', tool_calls:0 })
+  expect(logs[0].trace).not.toMatch(/analysis|上岗|filled_slots/)
   for (const extra of [
     { analysis: { ...analysis, filled_slots: { current_level: 'sk-unsafe' } } },
     { meta: { fp_lens: { essence: '密码：unsafe' } } }, { analysis: { essence: 'literal-key' } },
   ]) {
     post.mockResolvedValueOnce(response({ ...chat, ...extra }))
     await client.run(spec, 'literal-key')
-    expect(logs.at(-1)?.trace).toBeUndefined()
+    expect(logs.at(-1)?.trace).not.toMatch(/analysis|sk-unsafe|literal-key|密码/)
   }
   consent.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
   post.mockResolvedValueOnce(response({}))

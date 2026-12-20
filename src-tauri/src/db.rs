@@ -1,8 +1,12 @@
+use crate::context_reader as context;
+#[cfg(test)]
+use crate::privacy::sensitive_text;
+use crate::privacy::{redact, sensitive};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 #[cfg(test)]
 mod tests;
@@ -97,7 +101,7 @@ mod m3_tests {
     }
 }
 
-pub struct Db(Mutex<Connection>);
+pub struct Db(pub(crate) Mutex<Connection>);
 
 pub fn init(c: Connection) -> Result<Db> {
     c.execute_batch("
@@ -186,11 +190,46 @@ pub fn init(c: Connection) -> Result<Db> {
             ))?;
         }
     }
+    c.execute_batch("CREATE TABLE IF NOT EXISTS user_profile(id INTEGER PRIMARY KEY CHECK(id=1),role_stage TEXT DEFAULT '',peak_periods TEXT DEFAULT '[]',common_blockers TEXT DEFAULT '[]',current_focus_note TEXT DEFAULT '',coach_tone TEXT DEFAULT 'warm',completed_at INTEGER,updated_at INTEGER DEFAULT 0);
+    INSERT OR IGNORE INTO user_profile(id) VALUES(1);
+    CREATE TABLE IF NOT EXISTS material_library(id TEXT PRIMARY KEY NOT NULL,name TEXT,kind TEXT,source_path TEXT,managed_rel_path TEXT,user_note TEXT,linked_goal_id TEXT,mime TEXT,summary TEXT,preview_text TEXT,note_text TEXT,byte_size INTEGER,entry_count INTEGER,truncated INTEGER,redacted INTEGER,parse_warning TEXT,created_at INTEGER,updated_at INTEGER);")?;
+    let counter = "INTEGER NOT NULL DEFAULT 0";
+    for (table, key, ty) in [
+        (
+            "tasks",
+            "expected_total_min",
+            "INTEGER CHECK(expected_total_min>0)",
+        ),
+        ("tasks", "replan_count", counter),
+        ("tasks", "split_event_count", counter),
+        ("tasks", "replan_baseline_at", "INTEGER"),
+        ("tasks", "replan_baseline_splits", counter),
+        ("tasks", "stalled_replan_streak", counter),
+        (
+            "goals",
+            "weekly_budget_min",
+            "INTEGER CHECK(weekly_budget_min BETWEEN 1 AND 10080)",
+        ),
+        ("goals", "replan_count", counter),
+        ("goals", "replan_baseline_at", "INTEGER"),
+        ("goals", "stalled_replan_streak", counter),
+    ] {
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+            [table, key],
+            |r| r.get::<_, bool>(0),
+        )? {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {key} {ty}"))?;
+        }
+    }
     Ok(Db(Mutex::new(c)))
 }
 
 impl Db {
-    fn write(&self, action: impl FnOnce(&Connection) -> Result<()>) -> Result<(), String> {
+    pub(crate) fn write(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<(), String> {
         let mut c = self.0.lock().map_err(|e| e.to_string())?;
         let tx = c.transaction().map_err(|e| e.to_string())?;
         action(&tx)
@@ -200,13 +239,18 @@ impl Db {
 }
 
 fn rows(c: &Connection, query: &str) -> Result<Vec<Value>> {
+    select(c, query, [])
+}
+fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Vec<Value>> {
     use rusqlite::types::ValueRef;
     let mut stmt = c.prepare(query)?;
-    let entries = stmt.query_map([], |row| {
+    let entries = stmt.query_map(args, |row| {
         let mut obj = json!({});
         for (i, name) in row.as_ref().column_names().iter().enumerate() {
             obj[*name] = match *name {
-                "is_today_focus"
+                "truncated"
+                | "redacted"
+                | "is_today_focus"
                 | "is_deleted"
                 | "carried_from_split"
                 | "deducted_for_distraction"
@@ -214,7 +258,9 @@ fn rows(c: &Connection, query: &str) -> Result<Vec<Value>> {
                 | "guard_enabled_default"
                 | "onboarding_completed"
                 | "disclosure_accepted" => json!(row.get::<_, bool>(i)?),
-                "distraction_keywords"
+                "peak_periods"
+                | "common_blockers"
+                | "distraction_keywords"
                 | "distraction_processes"
                 | "habits"
                 | "resistance"
@@ -234,6 +280,8 @@ fn rows(c: &Connection, query: &str) -> Result<Vec<Value>> {
 
 fn load(c: &Connection) -> Result<Value> {
     Ok(json!({
+        "user_profile":rows(c,"SELECT role_stage,peak_periods,common_blockers,current_focus_note,coach_tone,completed_at,updated_at FROM user_profile")?.pop(),
+        "material_library":library(c)?,
         "goals":rows(c,"SELECT * FROM goals")?, "stages":rows(c,"SELECT * FROM stages")?,
         "tasks":rows(c,"SELECT * FROM tasks ORDER BY rowid")?,
         "micro_steps":rows(c,"SELECT * FROM micro_steps ORDER BY sort_order")?,
@@ -249,9 +297,13 @@ fn load(c: &Connection) -> Result<Value> {
 }
 
 #[tauri::command]
-pub fn db_load_state(db: State<Db>) -> Result<Value, String> {
-    let c = db.0.lock().map_err(|e| e.to_string())?;
-    load(&c).map_err(|e| e.to_string())
+pub async fn db_load_state(app: AppHandle) -> Result<Value, String> {
+    context::blocking(move || {
+        let db = app.state::<Db>();
+        let c = db.0.lock().map_err(|e| e.to_string())?;
+        load(&c).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -342,8 +394,8 @@ fn quick_start(c: &Connection, p: QuickStart) -> Result<()> {
     };
     require(!step.title.is_empty() && (1..=15).contains(&step.est_minutes))?;
     c.execute(
-        "INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,'','active',1)",
-        params![p.task_id, step.title],
+        "INSERT INTO tasks(id,title,background_summary,status,is_today_focus,expected_total_min,replan_baseline_at) VALUES(?,?,'','active',1,?,?)",
+        params![p.task_id, step.title,step.est_minutes,now_ms()],
     )?;
     insert_step(c, &p.task_id, &step, 0, 0, None)
 }
@@ -352,12 +404,21 @@ pub fn db_quick_start(db: State<Db>, payload: QuickStart) -> Result<(), String> 
     db.write(|c| quick_start(c, payload))
 }
 fn w1(c: &Connection, p: Plan) -> Result<()> {
-    require((2..=6).contains(&p.steps.len()) && !p.title.trim().is_empty())?;
+    require(!p.title.trim().is_empty())?;
+    if p.steps.is_empty() {
+        c.execute("INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,?,'pending_split',0)",params![p.id,p.title,p.background_summary])?;
+        return Ok(());
+    }
+    require((2..=6).contains(&p.steps.len()))?;
     c.execute("INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,?,'active',?)",params![p.id,p.title,p.background_summary,p.is_today_focus])?;
     for (i, s) in p.steps.iter().enumerate() {
         require((2..=60).contains(&s.est_minutes))?;
         insert_step(c, &p.id, s, i as i64, 0, None)?;
     }
+    init_task(c, &p.id)
+}
+fn init_task(c: &Connection, id: &str) -> Result<()> {
+    c.execute("UPDATE tasks SET expected_total_min=(SELECT sum(est_minutes) FROM micro_steps WHERE task_id=?1 AND NOT is_deleted),replan_baseline_at=?2,replan_baseline_splits=0 WHERE id=?1",params![id,now_ms()])?;
     Ok(())
 }
 fn active(c: &Connection) -> Result<Option<String>> {
@@ -415,7 +476,7 @@ fn settle(c: &Connection, p: Settlement) -> Result<()> {
             p.micro_step_id
         ],
     )?;
-    Ok(())
+    progress(c, &p.micro_step_id, p.completed_at.is_some(), now_ms())
 }
 fn w2(c: &Connection, p: Split) -> Result<()> {
     require((2..=3).contains(&p.steps.len()))?;
@@ -431,7 +492,7 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
         require(active(c)?.is_none())?;
     }
     if let Some(seg) = p.settlement {
-        require(seg.micro_step_id == p.id)?;
+        require(seg.micro_step_id == p.id && seg.completed_at.is_none())?;
         settle(c, seg)?;
     }
     c.execute(
@@ -452,6 +513,10 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
         require(t.micro_step_id == *first)?;
         upsert(c, t)?;
     }
+    c.execute(
+        "UPDATE tasks SET split_event_count=split_event_count+1 WHERE id=?",
+        [&task],
+    )?;
     if let Some(patch) = p.background_patch {
         c.execute("UPDATE tasks SET background_summary=trim(background_summary || char(10) || ?, char(10) || ' ') WHERE id=?",params![patch,task])?;
     }
@@ -461,6 +526,12 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    CommitReplanGoal { payload: Value },
+    CommitReplanTask { payload: Value },
+    AcknowledgePlanReview { payload: Value },
+    SaveUserProfile { payload: Value },
+    UpsertLibraryMaterial { payload: Value },
+    DeleteLibraryMaterial { payload: Value },
     UpsertThoughtThread { payload: Value },
     DeleteThoughtThread { payload: Value },
     ClearThoughtThreads,
@@ -502,6 +573,7 @@ struct StageInput {
 pub struct GoalPlan {
     #[serde(flatten)]
     detail: StagePlan,
+    weekly_budget_min: Option<i64>,
     horizon: Option<String>,
     feasibility_note: Option<String>,
     title: String,
@@ -516,14 +588,14 @@ fn db_commit_w1_long_term_goal(c: &Connection, p: GoalPlan) -> Result<()> {
             && p.background_summary.chars().count() <= 300,
     )?;
     c.execute(
-        "INSERT INTO goals(id,title,background_summary,created_at,horizon,feasibility_note,status) VALUES(?,?,?,?,?,?,'active')",
+        "INSERT INTO goals(id,title,background_summary,created_at,horizon,feasibility_note,status,weekly_budget_min,replan_baseline_at) VALUES(?,?,?,?,?,?,'active',?,?)",
         params![
             p.detail.goal_id,
             p.title,
             p.background_summary,
             p.created_at,
             p.horizon,
-            p.feasibility_note
+            p.feasibility_note,p.weekly_budget_min,p.created_at
         ],
     )?;
     for (i, s) in p.stages.iter().enumerate() {
@@ -565,7 +637,7 @@ fn db_commit_expand_task(c: &Connection, p: Plan) -> Result<()> {
         require((2..=60).contains(&s.est_minutes))?;
         insert_step(c, &p.id, s, i as i64, 0, None)?;
     }
-    Ok(())
+    init_task(c, &p.id)
 }
 fn db_save_execution_preferences(c: &Connection, p: &Value) -> Result<()> {
     require(
@@ -605,56 +677,221 @@ fn delete_parent(c: &Connection, parent: &str, id: &str) -> Result<()> {
     c.execute(&format!("UPDATE micro_steps SET is_deleted=1 WHERE task_id IN (SELECT id FROM tasks WHERE {key}=?)"),[id])?;
     require(!c.query_row("SELECT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.is_deleted)",[],|r|r.get::<_,bool>(0))?)
 }
-// The TS adapters check before IPC. Also reject credentials on direct IPC/import.
-fn sensitive_text(text: &str) -> bool {
-    if text.trim_start().starts_with(['{', '[', '"']) {
-        if let Ok(decoded) = serde_json::from_str::<Value>(text) {
-            return sensitive(&decoded);
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+const WEEK: i64 = 604800000;
+
+fn progress(c: &Connection, step: &str, completed: bool, now: i64) -> Result<()> {
+    if completed {
+        c.execute("UPDATE tasks SET stalled_replan_streak=0 WHERE id=(SELECT task_id FROM micro_steps WHERE id=?)",[step])?;
+    }
+    c.execute("UPDATE goals SET stalled_replan_streak=0 WHERE id=(SELECT t.goal_id FROM tasks t JOIN micro_steps m ON m.task_id=t.id WHERE m.id=?1)
+ AND stalled_replan_streak>0 AND (?2 OR (weekly_budget_min>0 AND coalesce(replan_baseline_at,created_at)<=?3 AND
+ (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id JOIN tasks t ON t.id=m.task_id
+ WHERE t.goal_id=goals.id AND NOT t.is_deleted AND NOT s.deducted_for_distraction AND s.ended_at BETWEEN ?3 AND ?4)>=weekly_budget_min*30))",
+ params![step,completed,now-WEEK,now])?;
+    Ok(())
+}
+
+fn task_snapshot(c: &Connection, id: &str) -> Result<Value> {
+    let mut v=select(c,"SELECT title,background_summary,replan_baseline_at,replan_baseline_splits,split_event_count,stalled_replan_streak,
+ (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=?1 AND NOT s.deducted_for_distraction) effective_total_sec
+ FROM tasks WHERE id=?1 AND NOT is_deleted AND status='active'
+ AND NOT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.task_id=?1)",[id])?.pop().ok_or(rusqlite::Error::InvalidQuery)?;
+    v["remaining_steps"]=json!(select(c,"SELECT id,title,est_minutes,status,sort_order FROM micro_steps WHERE task_id=? AND NOT is_deleted AND status IN ('todo','paused') ORDER BY sort_order",[id])?);
+    v["completed_step_ids"]=json!(select(c,"SELECT id FROM micro_steps WHERE task_id=? AND NOT is_deleted AND status='completed' ORDER BY id",[id])?.iter().map(|r|&r["id"]).collect::<Vec<_>>());
+    Ok(v)
+}
+
+fn goal_snapshot(c: &Connection, id: &str) -> Result<Value> {
+    let mut v=select(c,"SELECT title,background_summary,horizon,weekly_budget_min,replan_baseline_at,stalled_replan_streak,
+ (SELECT count(*) FROM micro_steps m JOIN tasks t ON t.id=m.task_id WHERE t.goal_id=?1 AND NOT t.is_deleted AND NOT m.is_deleted AND m.status='completed') completed_step_count,
+ (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id JOIN tasks t ON t.id=m.task_id WHERE t.goal_id=?1 AND NOT t.is_deleted AND NOT s.deducted_for_distraction) effective_total_sec,
+ (SELECT coalesce(sum(split_event_count),0) FROM tasks WHERE goal_id=?1 AND NOT is_deleted) total_split_events
+ FROM goals WHERE id=?1 AND NOT is_deleted AND status='active'
+ AND NOT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id JOIN tasks t ON t.id=m.task_id WHERE t.goal_id=?1)",[id])?.pop().ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut other = vec![];
+    let mut future = vec![];
+    for mut row in select(c,"SELECT id,title,timeframe,milestone,rhythm,sort_order,
+ status='unexpanded' AND NOT EXISTS(SELECT 1 FROM tasks WHERE stage_id=stages.id AND NOT is_deleted) AS replaceable
+ FROM stages WHERE goal_id=? AND NOT is_deleted ORDER BY sort_order",[id])? {
+        let replaceable = row.as_object_mut().unwrap().remove("replaceable");
+        if replaceable==Some(json!(1)){
+            future.push(row)
+        }else{
+            other.push(row["id"].as_str().unwrap().to_owned())
         }
     }
-    let lower = text.to_ascii_lowercase().replace("\\\"", "\"");
-    let lower = lower.replace(char::is_whitespace, " ");
-    let s = lower.as_str();
-    s.match_indices("sk-").any(|(i, _)| {
-        !s[..i].ends_with(|ch: char| ch.is_ascii_alphanumeric())
-            && s[i + 3..]
-                .starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
-    }) || s.match_indices("bearer").any(|(i, _)| {
-        let rest = &s[i + 6..];
-        rest.starts_with(char::is_whitespace) && !rest.trim().is_empty()
-    }) || [
-        "密码", "口令", "密钥", "password", "passwd", "token", "secret", "api_key", "api-key",
-        "api key", "apikey",
-    ]
-    .iter()
-    .any(|label| {
-        s.match_indices(label).any(|(i, _)| {
-            let suffix = &s[i + label.len()..];
-            if suffix.starts_with(' ') {
-                let token = suffix
-                    .trim_start()
-                    .split(|c: char| !c.is_ascii_graphic())
-                    .next()
-                    .unwrap_or_default();
-                if token.len() >= 6 && token.bytes().any(|b| b.is_ascii_digit()) {
-                    return true;
-                }
-            }
-            let rest = suffix.trim_start_matches(['"', '\'']).trim_start();
-            let value = rest.strip_prefix([':', '：', '=', '＝', '是', '为']);
-            value.is_some_and(|v| !v.trim().trim_matches(['"', '\'']).trim().is_empty())
-        })
-    })
+    other.sort();
+    v["unexpanded_stages"] = json!(future);
+    v["other_stage_ids"] = json!(other);
+    Ok(v)
 }
-fn sensitive(value: &Value) -> bool {
-    match value {
-        Value::String(s) => sensitive_text(s),
-        Value::Array(items) => items.iter().any(sensitive),
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(key, v)| sensitive_text(&format!("{key}:value")) || sensitive(v)),
-        _ => false,
+
+fn review_task(c: &Connection, p: Value, keep: bool) -> Result<()> {
+    let id = p["id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    let now = p["now"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let base = task_snapshot(c, id)?;
+    let remaining = base["remaining_steps"].as_array().unwrap();
+    let total = base["effective_total_sec"].as_i64().unwrap();
+    let expected: Option<i64> = c.query_row(
+        "SELECT expected_total_min FROM tasks WHERE id=?",
+        [id],
+        |r| r.get(0),
+    )?;
+    let over = expected.is_some_and(|e| e > 0 && total >= e.saturating_mul(90).max(1500));
+    let mut next = expected;
+    let mut stalled = false;
+    if keep {
+        require(p.get("expected_baseline_at") == Some(&base["replan_baseline_at"]))?;
+        if over {
+            next = Some(
+                (total + 59) / 60
+                    + remaining
+                        .iter()
+                        .map(|s| s["est_minutes"].as_i64().unwrap())
+                        .sum::<i64>(),
+            )
+        }
+    } else {
+        require(!remaining.is_empty() && p["base_snapshot"] == base)?;
+        let steps: Vec<Step> = serde_json::from_value(p["steps"].clone())
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        require((2..=6).contains(&steps.len()))?;
+        stalled=c.query_row("SELECT split_event_count>replan_baseline_splits OR (?2 AND EXISTS(SELECT 1 FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=?1 AND NOT s.deducted_for_distraction AND s.duration_sec>0 AND s.ended_at>coalesce(tasks.replan_baseline_at,0))) FROM tasks WHERE id=?1",params![id,over],|r|r.get(0))?;
+        c.execute("UPDATE micro_steps SET is_deleted=1 WHERE task_id=? AND status!='completed' AND NOT is_deleted",[id])?;
+        let order:i64=c.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM micro_steps WHERE task_id=? AND NOT is_deleted",[id],|r|r.get(0))?;
+        for (i, s) in steps.iter().enumerate() {
+            require((2..=60).contains(&s.est_minutes))?;
+            insert_step(c, id, s, order + i as i64, 0, None)?;
+        }
+        next = Some((total + 59) / 60 + steps.iter().map(|s| s.est_minutes).sum::<i64>());
     }
+    c.execute("UPDATE tasks SET replan_baseline_at=?,replan_baseline_splits=split_event_count,expected_total_min=?,replan_count=replan_count+?,stalled_replan_streak=stalled_replan_streak+? WHERE id=?",params![now,next,!keep,stalled,id])?;
+    Ok(())
+}
+fn review_goal(c: &Connection, p: Value, keep: bool) -> Result<()> {
+    let id = p["id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    let now = p["now"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    if keep {
+        require(p.get("expected_baseline_at").is_some())?;
+        return require(c.execute("UPDATE goals SET replan_baseline_at=?,weekly_budget_min=coalesce(?,weekly_budget_min) WHERE id=? AND NOT is_deleted AND status='active' AND replan_baseline_at IS ?",params![now,p["revised_weekly_budget_min"].as_i64(),id,p["expected_baseline_at"].as_i64()])?==1);
+    }
+    let base = goal_snapshot(c, id)?;
+    require(
+        base == p["base_snapshot"] && !base["unexpanded_stages"].as_array().unwrap().is_empty(),
+    )?;
+    let stages: Vec<StageInput> =
+        serde_json::from_value(p["stages"].clone()).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    require((1..=5).contains(&stages.len()))?;
+    for s in base["unexpanded_stages"].as_array().unwrap() {
+        c.execute(
+            "UPDATE stages SET is_deleted=1 WHERE id=?",
+            [s["id"].as_str()],
+        )?;
+    }
+    let order: i64 = c.query_row(
+        "SELECT coalesce(max(sort_order),-1)+1 FROM stages WHERE goal_id=? AND NOT is_deleted",
+        [id],
+        |r| r.get(0),
+    )?;
+    for (i, s) in stages.iter().enumerate() {
+        require(!s.title.trim().is_empty())?;
+        c.execute("INSERT INTO stages(id,goal_id,title,sort_order,timeframe,milestone,rhythm,status) VALUES(?,?,?,?,?,?,?,'unexpanded')",params![s.id,id,s.title,order+i as i64,s.timeframe,s.milestone,s.rhythm])?;
+    }
+    let at = p["reviewed_at"].as_i64().unwrap_or(now);
+    let stalled:bool=c.query_row("SELECT coalesce(weekly_budget_min>0 AND coalesce(replan_baseline_at,created_at)<=?2 AND
+ (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id JOIN tasks t ON t.id=m.task_id
+ WHERE t.goal_id=?1 AND NOT t.is_deleted AND NOT s.deducted_for_distraction AND s.ended_at BETWEEN ?2 AND ?3) BETWEEN 1 AND weekly_budget_min*30-1,0)
+ FROM goals WHERE id=?1",params![id,at-WEEK,at],|r|r.get(0))?;
+    c.execute("UPDATE goals SET horizon=CASE WHEN json_type(?1,'$.horizon') IS NULL THEN horizon ELSE ?1->>'horizon' END,
+ feasibility_note=CASE WHEN json_type(?1,'$.feasibility_note') IS NULL THEN feasibility_note ELSE ?1->>'feasibility_note' END,
+ weekly_budget_min=CASE WHEN json_type(?1,'$.weekly_budget_min') IS NULL THEN weekly_budget_min ELSE ?1->>'weekly_budget_min' END,
+ replan_baseline_at=?2,replan_count=replan_count+1,stalled_replan_streak=stalled_replan_streak+?3 WHERE id=?4",params![p.to_string(),now,stalled,id])?;
+    Ok(())
+}
+fn profile(c: &Connection, p: &Value) -> Result<()> {
+    require(
+        !sensitive(p)
+            && p["role_stage"]
+                .as_str()
+                .is_some_and(|s| s.chars().count() <= 40)
+            && p["current_focus_note"]
+                .as_str()
+                .is_some_and(|s| s.chars().count() <= 160)
+            && ["peak_periods", "common_blockers"].iter().all(|k| {
+                p[k].as_array()
+                    .is_some_and(|a| a.len() <= 5 && a.iter().all(Value::is_string))
+            })
+            && matches!(
+                p["coach_tone"].as_str(),
+                Some("warm" | "direct" | "ultra_gentle")
+            ),
+    )?;
+    c.execute("UPDATE user_profile SET role_stage=?1->>'role_stage',peak_periods=?1->>'peak_periods',common_blockers=?1->>'common_blockers',current_focus_note=?1->>'current_focus_note',coach_tone=?1->>'coach_tone',completed_at=?1->>'completed_at',updated_at=?1->>'updated_at'",[p.to_string()])?;
+    Ok(())
+}
+
+pub(crate) fn material(c: &Connection, id: &str) -> Result<Option<Value>> {
+    Ok(select(c, "SELECT * FROM material_library WHERE id=?", [id])?.pop())
+}
+pub(crate) fn put_material(c: &Connection, p: &Value, import: bool) -> Result<()> {
+    let kind = p["kind"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    require(matches!(
+        kind,
+        "file" | "folder" | "archive" | "image" | "note"
+    ))?;
+    let name = redact(p["name"].as_str().unwrap_or_default());
+    let user_note = redact(p["user_note"].as_str().unwrap_or_default());
+    require(
+        !name.trim().is_empty() && name.chars().count() <= 60 && user_note.chars().count() <= 120,
+    )?;
+    let note = (kind == "note").then(|| redact(p["note_text"].as_str().unwrap_or_default()));
+    require(note.as_ref().is_none_or(|s| s.chars().count() <= 20000))?;
+    let local = if import { &Value::Null } else { p };
+    let summary = redact(p["summary"].as_str().unwrap_or_default());
+    let verb = if import {
+        "INSERT"
+    } else {
+        "INSERT OR REPLACE"
+    };
+    c.execute(&format!("{verb} INTO material_library(id,name,kind,user_note,linked_goal_id,summary,note_text,created_at,updated_at,source_path,managed_rel_path,mime,byte_size,entry_count,truncated,redacted,parse_warning) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+ params![p["id"].as_str(),name,kind,user_note,p["linked_goal_id"].as_str(),summary,note,p["created_at"].as_i64().unwrap_or(0),p["updated_at"].as_i64().unwrap_or(0),
+ local["source_path"].as_str(),local["managed_rel_path"].as_str(),local["mime"].as_str(),local["byte_size"].as_i64(),local["entry_count"].as_i64(),local["truncated"].as_bool().unwrap_or(false),local["redacted"].as_bool().unwrap_or(false),local["parse_warning"].as_str()])?;
+    Ok(())
+}
+fn library(c: &Connection) -> Result<Vec<Value>> {
+    let mut list = rows(c, "SELECT * FROM material_library ORDER BY updated_at DESC")?;
+    let dir = c.path().and_then(|s| std::path::Path::new(s).parent());
+    for row in &mut list {
+        let ready = match row["kind"].as_str() {
+            Some("note") => {
+                row["preview_text"] = json!(row["note_text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(2000)
+                    .collect::<String>());
+                true
+            }
+            Some("image") => dir
+                .zip(row["managed_rel_path"].as_str())
+                .is_some_and(|(d, p)| d.join(p).is_file()),
+            _ => row["source_path"]
+                .as_str()
+                .is_some_and(|s| std::path::Path::new(s).exists()),
+        };
+        row["availability"] = json!(if ready { "ready" } else { "missing" });
+        row["persisted"] = json!(true);
+        row.as_object_mut()
+            .unwrap()
+            .retain(|k, v| !v.is_null() && k != "source_path" && k != "managed_rel_path");
+    }
+    Ok(list)
 }
 fn insert_thread(c: &Connection, p: &Value) -> Result<()> {
     require(
@@ -723,6 +960,21 @@ fn upsert_memory(c: &Connection, mut p: Value) -> Result<()> {
 }
 fn change(c: &Connection, p: Change) -> Result<()> {
     let n = match p {
+        Change::CommitReplanGoal { payload } => return review_goal(c, payload, false),
+        Change::CommitReplanTask { payload } => return review_task(c, payload, false),
+        Change::AcknowledgePlanReview { payload } => {
+            return match payload["entity"].as_str() {
+                Some("task") => review_task(c, payload, true),
+                Some("goal") => review_goal(c, payload, true),
+                _ => require(false),
+            }
+        }
+        Change::SaveUserProfile { payload } => return profile(c, &payload),
+        Change::UpsertLibraryMaterial { .. } => return require(false),
+        Change::DeleteLibraryMaterial { payload } => c.execute(
+            "DELETE FROM material_library WHERE id=?",
+            [payload["id"].as_str()],
+        )?,
         Change::UpsertThoughtThread { payload } => {
             c.execute(
                 "DELETE FROM thought_threads WHERE id=?",
@@ -797,11 +1049,15 @@ fn change(c: &Connection, p: Change) -> Result<()> {
             "UPDATE tasks SET is_today_focus=? WHERE id=? AND NOT is_deleted",
             params![value, id],
         )?,
-        Change::Complete { id, at } => c.execute(
-            "UPDATE micro_steps SET status='completed',completed_at=?
+        Change::Complete { id, at } => {
+            let n = c.execute(
+                "UPDATE micro_steps SET status='completed',completed_at=?
              WHERE id=? AND NOT is_deleted AND status IN ('todo','paused')",
-            params![at, id],
-        )?,
+                params![at, id],
+            )?;
+            progress(c, &id, true, at)?;
+            n
+        }
         Change::Add { id, step } => {
             require(c.query_row(
                 "SELECT NOT is_deleted AND status!='pending_split' FROM tasks WHERE id=?",
@@ -837,7 +1093,7 @@ fn change(c: &Connection, p: Change) -> Result<()> {
     require(n == 1)
 }
 fn clear(c: &Connection) -> Result<()> {
-    c.execute_batch("DELETE FROM active_timer_state;DELETE FROM step_sessions;DELETE FROM schedule_blocks;DELETE FROM micro_steps;DELETE FROM tasks;DELETE FROM stages;DELETE FROM goals;DELETE FROM thought_threads;DELETE FROM ai_memories WHERE scope='goal';")
+    c.execute_batch("DELETE FROM material_library; DELETE FROM user_profile; INSERT INTO user_profile(id) VALUES(1);DELETE FROM active_timer_state;DELETE FROM step_sessions;DELETE FROM schedule_blocks;DELETE FROM micro_steps;DELETE FROM tasks;DELETE FROM stages;DELETE FROM goals;DELETE FROM thought_threads;DELETE FROM ai_memories WHERE scope='goal';")
 }
 #[tauri::command]
 pub fn db_commit_w1_single_task(db: State<Db>, payload: Plan) -> Result<(), String> {
@@ -848,8 +1104,23 @@ pub fn db_commit_w2_split(db: State<Db>, payload: Split) -> Result<(), String> {
     db.write(|c| w2(c, payload))
 }
 #[tauri::command]
-pub fn db_change(db: State<Db>, payload: Change) -> Result<(), String> {
-    db.write(|c| change(c, payload))
+pub async fn db_change(app: AppHandle, payload: Change) -> Result<(), String> {
+    context::blocking(move || {
+        let db = app.state::<Db>();
+        match payload {
+            Change::UpsertLibraryMaterial { payload } => context::save(&app, payload, None),
+            Change::DeleteLibraryMaterial { ref payload } => {
+                context::delete(&app, payload["id"].as_str().ok_or("资料不存在")?)
+            }
+            Change::CommitReplanGoal { .. }
+            | Change::CommitReplanTask { .. }
+            | Change::AcknowledgePlanReview { .. } => db
+                .write(|c| change(c, payload))
+                .map_err(|_| "刚才你的目标或进度已有新变化，为免覆盖请按最新状态重新评估".into()),
+            _ => db.write(|c| change(c, payload)),
+        }
+    })
+    .await
 }
 #[tauri::command]
 pub fn db_upsert_active_timer(db: State<Db>, payload: Timer) -> Result<(), String> {
@@ -860,8 +1131,8 @@ pub fn db_settle_timer_sessions(db: State<Db>, payload: Settlement) -> Result<()
     db.write(|c| settle(c, payload))
 }
 #[tauri::command]
-pub fn db_clear_business_data(db: State<Db>) -> Result<(), String> {
-    db.write(clear)
+pub async fn db_clear_business_data(app: AppHandle) -> Result<(), String> {
+    context::blocking(move || context::reset(&app, clear)).await
 }
 #[tauri::command]
 pub fn db_save_settings(db: State<Db>, payload: Value) -> Result<(), String> {
@@ -897,15 +1168,15 @@ pub fn db_clear_plaintext_api_key(db: State<Db>) -> Result<(), String> {
 
 fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
     for (table,columns) in [
-        ("goals","id,title,background_summary,status,created_at,is_deleted,horizon,feasibility_note"),
+        ("goals","id,title,background_summary,status,created_at,is_deleted,horizon,feasibility_note,weekly_budget_min,replan_count,replan_baseline_at,stalled_replan_streak"),
         ("stages","id,goal_id,title,sort_order,status,is_deleted,timeframe,milestone,rhythm"),
-        ("tasks","id,goal_id,stage_id,title,background_summary,status,is_today_focus,is_deleted"),
+        ("tasks","id,goal_id,stage_id,title,background_summary,status,is_today_focus,is_deleted,expected_total_min,replan_count,split_event_count,replan_baseline_at,replan_baseline_splits,stalled_replan_streak"),
         ("micro_steps","id,task_id,title,est_minutes,stuck_count,status,sort_order,is_deleted,completed_at,split_group_id"),
         ("schedule_blocks","id,task_id,local_date,sort_order"),
         ("step_sessions","id,micro_step_id,local_date,started_at,ended_at,duration_sec,carried_from_split,deducted_for_distraction")
     ]{
         require(p[table].is_array())?;
-        let fields=columns.split(',').map(|key|if key=="is_deleted" {"coalesce(value->>'is_deleted',0)".into()} else {format!("value->>'{key}'")}).collect::<Vec<_>>().join(",");
+        let fields=columns.split(',').map(|key|if matches!(key,"is_deleted"|"replan_count"|"split_event_count"|"replan_baseline_splits"|"stalled_replan_streak") {format!("coalesce(value->>'{key}',0)")} else {format!("value->>'{key}'")}).collect::<Vec<_>>().join(",");
         c.execute(&format!("INSERT INTO {table}({columns}) SELECT {fields} FROM json_each(?)"),[p[table].to_string()])?;
     }
     if let Some(threads) = p.get("thought_threads") {
@@ -925,6 +1196,14 @@ fn import_data(c: &Connection, p: &Value) -> Result<()> {
     clear(c)?;
     c.execute("DELETE FROM ai_memories", [])?;
     insert_entities(c, p)?;
+    if let Some(row) = p.get("user_profile") {
+        profile(c, row)?
+    }
+    if let Some(list) = p.get("material_library") {
+        for row in list.as_array().ok_or(rusqlite::Error::InvalidQuery)? {
+            put_material(c, row, true)?
+        }
+    }
     if let Some(memories) = p.get("ai_memories") {
         require(memories.is_array() && !sensitive(memories))?;
         c.execute("INSERT INTO ai_memories(id,scope,goal_id,source_split_group_id,topic,difficulty,effective_strategy,cognitive_tag,use_count,created_at,updated_at)
@@ -943,8 +1222,8 @@ fn import_data(c: &Connection, p: &Value) -> Result<()> {
     db_save_execution_preferences(c, &p["execution_preferences"])
 }
 #[tauri::command]
-pub fn db_import_data(db: State<Db>, payload: Value) -> Result<(), String> {
-    db.write(|c| import_data(c, &payload))
+pub async fn db_import_data(app: AppHandle, payload: Value) -> Result<(), String> {
+    context::blocking(move || context::reset(&app, |c| import_data(c, &payload))).await
 }
 
 #[derive(Deserialize)]

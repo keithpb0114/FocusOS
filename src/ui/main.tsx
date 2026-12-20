@@ -1,8 +1,14 @@
 import { createRoot } from 'react-dom/client'
-import { Component, useEffect, useState, useRef, type ReactNode } from 'react'
+import { Component, useEffect, useLayoutEffect, useState, useRef, type ReactNode } from 'react'
 import { ExecutionPrefs } from './ExecutionPrefs'
 import { GoalTree } from './GoalTree'
-import { DraftEditor, Icebreaker, type EditorActions } from './PlanCards'
+import {
+  DraftEditor,
+  HealthSignalBanner,
+  Icebreaker,
+  ReplanPanel,
+  type EditorActions,
+} from './PlanCards'
 import {
   AnimatePresence,
   motion,
@@ -34,9 +40,11 @@ import {
   Compass,
   ArrowRight,
   RotateCcw,
+  RefreshCw,
+  Sparkles,
 } from 'lucide-react'
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
-import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
+import { desktop, resizePill, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
 import type { CardView, CardIntent, PillView, PillIntent } from '../orchestrator/distractionGuardController'
 import { GuardSettings, GuardSwitch, IdlePauseSettings, Backup } from './GuardSettings'
 import { OnboardingTour } from './OnboardingTour'
@@ -46,47 +54,152 @@ function clock(sec: number) {
   return [Math.floor(sec / 60), sec % 60].map((x) => String(x).padStart(2, '0')).join(':')
 }
 
-function Pill({ pill }: { pill: PillView }) {
+function Pill({ pill, standalone = false }: { pill: PillView; standalone?: boolean }) {
+  const capsuleRef = useRef<HTMLElement>(null)
+  const lastHeightRef = useRef(0)
   const send = (action: PillIntent['action']) => sendPill({ id: pill.id, action })
+
+  useLayoutEffect(() => {
+    if (!standalone) return
+    const el = capsuleRef.current
+    if (!el) return
+    let rafId = 0
+    const sync = () => {
+      rafId = 0
+      const height = el.getBoundingClientRect().height
+      const target = Math.ceil(height) + 10
+      if (target > 0 && target !== lastHeightRef.current) {
+        lastHeightRef.current = target
+        void resizePill(target)
+      }
+    }
+    const schedule = () => {
+      if (!rafId) rafId = requestAnimationFrame(sync)
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId)
+      }
+    }
+    const ro = new ResizeObserver(schedule)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  }, [standalone, pill.id, pill.mode, pill.title, pill.completed_title, pill.est_minutes, pill.notice])
+
   return (
     <div className="pill-shell">
       <motion.aside
-        key={pill.id}
-        initial={{ opacity: 0, y: 12, scale: 0.97 }}
+        ref={capsuleRef}
+        key={`${pill.mode}-${pill.id}`}
+        initial={{ opacity: 0, y: 8, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        className="pill-capsule"
+        transition={{ duration: 0.18 }}
+        className={`pill-capsule mode-${pill.mode}`}
       >
-        <div data-tauri-drag-region className="pill-drag" title={pill.title}>
-          <span className="guard-dot watching flex-shrink-0" style={{ pointerEvents: 'none' }} />
-          <span className="truncate text-[13.5px] font-medium" style={{ pointerEvents: 'none' }}>
-            {pill.title}
-          </span>
-        </div>
+        {pill.mode === 'next_prompt' ? (
+          <>
+            <div data-tauri-drag-region className="pill-drag pill-drag-stack" title={pill.title}>
+              <div className="pill-done-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-done-badge">
+                  <Check size={10} strokeWidth={2.8} />
+                </span>
+                <span className="truncate">刚完成：{pill.completed_title || '上一步'}</span>
+              </div>
+              <div className="pill-next-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-title">{pill.title}</span>
+                {pill.est_minutes != null && pill.est_minutes > 0 && (
+                  <span className="pill-est-chip">约 {pill.est_minutes} 分钟</span>
+                )}
+              </div>
+              {pill.notice && (
+                <span className="pill-notice-text" title={pill.notice} style={{ pointerEvents: 'none' }}>
+                  {pill.notice}
+                </span>
+              )}
+            </div>
 
-        {pill.notice && (
-          <span className="pill-notice-text" title={pill.notice}>
-            {pill.notice}
-          </span>
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('start_next')}>
+                <Play size={12} />
+                开始下一步
+              </button>
+              <button type="button" className="btn btn-glass btn-sm" onClick={() => send('dismiss_next')}>
+                先休息
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="回主窗"
+                title="回主窗"
+                onClick={() => send('main')}
+              >
+                <Maximize2 size={14} />
+              </button>
+            </div>
+          </>
+        ) : pill.mode === 'all_done' ? (
+          <>
+            <div data-tauri-drag-region className="pill-drag pill-drag-stack" title={pill.completed_title || pill.title}>
+              <div className="pill-done-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-done-badge">
+                  <Sparkles size={10} />
+                </span>
+                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                  这个任务全部完成了
+                </span>
+              </div>
+              <span className="pill-title pill-subtitle" style={{ pointerEvents: 'none' }}>
+                刚完成：{pill.completed_title || pill.title}
+              </span>
+            </div>
+
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('main')}>
+                回主窗
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => send('dismiss_next')}>
+                收起
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div data-tauri-drag-region className="pill-drag" title={pill.title}>
+              <span className="guard-dot watching mt-1 flex-shrink-0 self-start" style={{ pointerEvents: 'none' }} />
+              <div className="flex min-w-0 flex-1 flex-col gap-1" style={{ pointerEvents: 'none' }}>
+                <span className="pill-title">{pill.title}</span>
+                {pill.notice && (
+                  <span className="pill-notice-text" title={pill.notice}>
+                    {pill.notice}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <span className="font-mono text-sm font-medium tabular-nums flex-shrink-0" style={{ color: 'var(--accent-solid)' }}>
+              {clock(pill.seconds)}
+            </span>
+
+            <div className="flex flex-shrink-0 items-center gap-1">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('complete')}>
+                完成
+              </button>
+              <button type="button" className="btn btn-glass btn-sm" onClick={() => send('stuck')}>
+                卡住了
+              </button>
+              <button type="button" className="icon-btn" aria-label="暂停计时" title="暂停" onClick={() => send('pause')}>
+                <Pause size={14} />
+              </button>
+              <button type="button" className="icon-btn" aria-label="展开主窗" title="展开主窗" onClick={() => send('main')}>
+                <Maximize2 size={14} />
+              </button>
+            </div>
+          </>
         )}
-
-        <span className="font-mono text-sm font-medium tabular-nums" style={{ color: 'var(--accent-solid)' }}>
-          {clock(pill.seconds)}
-        </span>
-
-        <div className="flex flex-shrink-0 items-center gap-1">
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => send('complete')}>
-            完成
-          </button>
-          <button type="button" className="btn btn-glass btn-sm" onClick={() => send('stuck')}>
-            卡住了
-          </button>
-          <button type="button" className="icon-btn" aria-label="暂停计时" title="暂停" onClick={() => send('pause')}>
-            <Pause size={14} />
-          </button>
-          <button type="button" className="icon-btn" aria-label="展开主窗" title="展开主窗" onClick={() => send('main')}>
-            <Maximize2 size={14} />
-          </button>
-        </div>
       </motion.aside>
     </div>
   )
@@ -98,7 +211,7 @@ function PillWindow() {
   useEffect(() => {
     document.documentElement.dataset.theme = pill?.theme ?? 'light'
   }, [pill?.theme])
-  return pill ? <Pill pill={pill} /> : null
+  return pill ? <Pill pill={pill} standalone /> : null
 }
 
 function CardWindow() {
@@ -132,6 +245,9 @@ function Pullback({ view }: { view: CardView }) {
             source={view.id}
             step={view}
             loading={!!view.loading}
+            activityMessage={view.activity?.message}
+            traceSteps={view.traceSteps}
+            evidenceWarning={view.evidenceWarning}
             draft={view.draft}
             cancel={() => send('cancel')}
             confirm={(draft, _exit, card) => send('confirm', { card: card ?? draft.card })}
@@ -232,11 +348,16 @@ function Achievement({ seconds, done }: { seconds: number; done: number }) {
 function SplitPanel(
   w: EditorActions & {
     source: string
+    taskId?: string
     step: { title: string; stuck_count: number }
     loading: boolean
+    activityMessage?: string
+    traceSteps?: ReturnType<typeof useWorkspace.getState>['traceSteps']
+    evidenceWarning?: string
     draft?: Draft | null
     split: (id: string, reason?: string) => unknown
     chooseReason: (reason: string) => unknown
+    onReplanTask?: (taskId: string) => unknown
     embedded?: boolean
   },
 ) {
@@ -245,7 +366,15 @@ function SplitPanel(
   const step = w.step
 
   const content = w.draft ? (
-    <DraftEditor key={w.draft.id ?? 'draft'} draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
+    <DraftEditor
+      key={w.draft.id ?? 'draft'}
+      draft={w.draft}
+      confirm={w.confirm}
+      cancel={w.cancel}
+      traceSteps={w.traceSteps}
+      evidenceWarning={w.evidenceWarning}
+      activityMessage={w.activityMessage}
+    />
   ) : (
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
@@ -264,7 +393,7 @@ function SplitPanel(
       {w.loading ? (
         <div className="flex flex-col gap-4 py-2">
           <span role="status" className="muted-text">
-            正在把这一步拆成 2–3 个极轻的小动作…
+            {w.activityMessage || '正在把这一步拆成 2–3 个极轻的小动作…'}
           </span>
           <div className="split-pieces">
             {[0, 1, 2].map((i) => (
@@ -302,28 +431,56 @@ function SplitPanel(
             value={extra}
             onChange={(e) => setExtra(e.target.value)}
           />
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button type="button" className="btn btn-ghost" onClick={w.cancel}>
-              回到原步骤
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={!reason}
-              onClick={() => w.split(w.source, (reason + ' ' + extra).trim())}
-            >
-              再拆细一点
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div>
+              {!w.embedded && w.taskId && w.onReplanTask && (
+                <button
+                  type="button"
+                  className="btn btn-glass btn-sm"
+                  onClick={() => w.onReplanTask!(w.taskId!)}
+                >
+                  <RefreshCw size={12.5} />
+                  顺手重排剩下几步
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" className="btn btn-ghost" onClick={w.cancel}>
+                回到原步骤
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!reason}
+                onClick={() => w.split(w.source, (reason + ' ' + extra).trim())}
+              >
+                再拆细一点
+              </button>
+            </div>
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-end gap-2">
-          <button type="button" className="btn btn-ghost" onClick={w.cancel}>
-            回到原步骤
-          </button>
-          <button type="button" className="btn btn-primary" onClick={() => w.split(w.source)}>
-            再试一次
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            {!w.embedded && w.taskId && w.onReplanTask && (
+              <button
+                type="button"
+                className="btn btn-glass btn-sm"
+                onClick={() => w.onReplanTask!(w.taskId!)}
+              >
+                <RefreshCw size={12.5} />
+                顺手重排剩下几步
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className="btn btn-ghost" onClick={w.cancel}>
+              回到原步骤
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => w.split(w.source)}>
+              再试一次
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -360,9 +517,19 @@ function FocusStage() {
   const pct = totalTodaySteps > 0 ? Math.min(100, Math.round((done / totalTodaySteps) * 100)) : 0
 
   const isRunning = !!(active && !w.waiting && currentStep?.id === active)
+  const isAnyTimerRunning = !!(active && !w.waiting)
   const splitStep = w.source ? d.micro_steps.find((s) => s.id === w.source) : undefined
   const hasPendingTarget = !w.source && !!w.target
-  const inW1Flow = !w.source && !w.target && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
+  const inReplan = !!(w.replanGoalId || w.replanTaskId || w.replanDraft || w.replanTaskDraft)
+  const inW1Flow =
+    !w.source && !w.target && !inReplan && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
+  const stageHealthSignal =
+    !isAnyTimerRunning && !inReplan && !inW1Flow && !w.source && !hasPendingTarget && currentTask
+      ? (w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === currentTask.id) ??
+        (currentTask.goal_id
+          ? w.healthSignals.find((h) => h.entity === 'goal' && h.entity_id === currentTask.goal_id)
+          : undefined))
+      : undefined
 
   return (
     <div className="stage-container">
@@ -381,7 +548,7 @@ function FocusStage() {
         </motion.div>
       )}
 
-      {/* 顶部轻量横幅：有今日焦点且规划箱有待确认展开草案 */}
+      {/* 顶部轻量横幅：有此刻任务且规划箱有待确认展开草案 */}
       {hasPendingTarget && currentStep && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
@@ -411,9 +578,18 @@ function FocusStage() {
       {/* 中央绝对主角：同一时刻只呈现一件事 */}
       <div className="stage-center">
         <AnimatePresence mode="wait">
-          {w.source ? (
+          {inReplan ? (
+            <ReplanPanel key="replan" />
+          ) : w.source ? (
             splitStep ? (
-              <SplitPanel key={'split-' + w.source} {...w} step={splitStep} />
+              <SplitPanel
+                key={'split-' + w.source}
+                {...w}
+                taskId={splitStep.task_id}
+                onReplanTask={w.openReplanTask}
+                activityMessage={w.activity?.message}
+                step={splitStep}
+              />
             ) : (
               <motion.section
                 key="split-missing"
@@ -556,40 +732,63 @@ function FocusStage() {
                 >
                   <GuardSwitch label="轻提醒 · 走神时轻声拉回" />
 
-                  {!desktop && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => simulate('distraction')}
-                        >
-                          模拟走神
-                        </button>
-                      )}
-                      {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => simulate('idle')}
-                        >
-                          模拟空闲
-                        </button>
-                      )}
-                      {w.guardState === 'idle_paused' && !w.card && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => simulate('returned')}
-                        >
-                          模拟归来
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!isAnyTimerRunning && currentTask && currentTask.status === 'active' && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={w.waiting || !!w.target}
+                        onClick={() => w.openReplanTask(currentTask.id)}
+                      >
+                        <RefreshCw size={12.5} />
+                        调整剩余步骤
+                      </button>
+                    )}
+
+                    {!desktop && (
+                      <>
+                        {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => simulate('distraction')}
+                          >
+                            模拟走神
+                          </button>
+                        )}
+                        {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => simulate('idle')}
+                          >
+                            模拟空闲
+                          </button>
+                        )}
+                        {w.guardState === 'idle_paused' && !w.card && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => simulate('returned')}
+                          >
+                            模拟归来
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               </motion.section>
             )
+          )}
+        </AnimatePresence>
+
+        {/* 自然断点轻健康建议条（计时中绝对隐藏） */}
+        <AnimatePresence>
+          {stageHealthSignal && (
+            <div className="w-full">
+              <HealthSignalBanner key={stageHealthSignal.key} signal={stageHealthSignal} compact />
+            </div>
           )}
         </AnimatePresence>
       </div>
@@ -612,7 +811,7 @@ function FocusStage() {
                 onClick={() => setSwitchOpen(!switchOpen)}
               >
                 <Layers size={13} />
-                切换焦点（{focusTasks.length}）
+                切换此刻任务（{focusTasks.length}）
                 {switchOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
               </button>
 
@@ -805,8 +1004,8 @@ function SettingsDrawer() {
                   )}
                 </div>
 
-                <p className="subtle-text m-0 pt-1">
-                  使用 AI 梳理或拆解步骤时，会把当前输入的任务、背景和习惯偏好发送给 DeepSeek 处理（可能产生 API 费用）。关闭后立刻停止发送，本地计时照常使用。
+                <p className="subtle-text m-0 pt-1 leading-relaxed">
+                  开启 AI 联网并主动调用 AI 时，个人档案摘要、本次附加的材料，以及开启「允许 AI 查阅资料库」后按需翻阅到的本地资料库节选（图片仅做压缩，不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥）会发往你配置的 DeepSeek API（可能产生费用）。基于资料生成的回复、计划与 AI 记忆会保存在本地历史记录中，并可能随后续对话引用或随备份导出，你可随时在界面单独编辑或删除。关闭后立刻停止外发，本地计时照常使用。
                 </p>
                 <button
                   type="button"
@@ -1080,7 +1279,7 @@ function Dashboard() {
         {w.ready ? (
           <>
             {!desktop && w.pill && (
-              <div className="mx-auto w-full max-w-[540px] px-4 pb-1">
+              <div className="mx-auto w-full max-w-[620px] px-4 pb-1">
                 <Pill pill={w.pill} />
               </div>
             )}

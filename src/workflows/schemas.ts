@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { ALL_GOAL_SLOTS } from '../domain/widgets'
+import { ALL_GOAL_SLOTS, type BeliefItem, type ReactStep } from '../domain/widgets'
 import { coachWidgetSchema, handoffProposalSchema, thoughtWidgetSchema, weeklyRhythmSchema } from './widgets'
 
 const title = z.string().trim().min(1)
@@ -35,29 +35,114 @@ export const memoryNoteSchema = z.object({
 })
 export type MemoryNote = z.infer<typeof memoryNoteSchema>
 const memory_note = memoryNoteSchema.optional()
-const known_facts = z.array(title.max(30)).max(6).optional()
+const confirmed = (s: string) => !/^(未确认|未说明|未知|尚不清楚|暂无|缺失|未提供|不确定)/.test(s.trim())
+const known_facts = z
+  .array(title.max(30))
+  .max(6)
+  .transform((items) => items.filter(confirmed))
+  .optional()
+export const reactStepSchema = z.object({
+  observation: title.max(180),
+  thought: title.max(180),
+  action_label: title.max(60),
+}) satisfies z.ZodType<ReactStep>
+export const beliefItemSchema = z.object({
+  key: title.max(60),
+  label: title.max(40),
+  value: title.max(160),
+  source: z.enum(['ai', 'user']).optional(),
+}) satisfies z.ZodType<BeliefItem>
+export function replaceBeliefs(current: readonly BeliefItem[], incoming?: readonly BeliefItem[]) {
+  const next = new Map<string, BeliefItem>()
+  for (const item of incoming?.length ? incoming : current)
+    if (confirmed(item.value)) next.set(item.key, item)
+  for (const item of current) if (item.source === 'user' && confirmed(item.value)) next.set(item.key, item)
+  const beliefs = [...next.values()]
+  return { beliefs, knownFacts: beliefs.map((item) => item.label + '：' + item.value) }
+}
+const beliefs = z
+  .array(beliefItemSchema)
+  .max(12)
+  .transform((items) => replaceBeliefs([], items).beliefs)
+  .optional()
+const react_step = reactStepSchema.optional()
+const weekly_budget_min = z.number().int().min(1).max(10080).optional()
+const stage = z.object({
+  title,
+  timeframe: title.max(30).optional(),
+  milestone: title.max(120).optional(),
+  rhythm: title.max(120).optional(),
+})
 export const planningAnalysisSchema = z.object({
   essence: title.max(100),
   stripped_assumption: title.max(100).optional(),
   reality_check: title.max(120).optional(),
   time_math: title.max(80).optional(),
   known_facts,
-  filled_slots: z.preprocess((value) => {
-    if (value == null) return undefined
-    if (typeof value !== 'object' || Array.isArray(value)) return value
-    return Object.fromEntries(Object.entries(value).filter(([key, slot]) =>
-      ALL_GOAL_SLOTS.some((allowed) => key === allowed) && slot != null && String(slot).trim(),
-    ))
-  }, z.partialRecord(z.enum(ALL_GOAL_SLOTS), title).optional()),
+  beliefs,
+  filled_slots: z.preprocess(
+    (value) => {
+      if (value == null) return undefined
+      if (typeof value !== 'object' || Array.isArray(value)) return value
+      return Object.fromEntries(
+        Object.entries(value).filter(
+          ([key, slot]) =>
+            ALL_GOAL_SLOTS.some((allowed) => key === allowed) &&
+            slot != null &&
+            String(slot).trim() &&
+            confirmed(String(slot)),
+        ),
+      )
+    },
+    z.partialRecord(z.enum(ALL_GOAL_SLOTS), title).optional(),
+  ),
 })
 export type PlanningAnalysis = z.infer<typeof planningAnalysisSchema>
 const analysis = planningAnalysisSchema.optional()
+const review = {
+  recommendation: z.enum(['adjust', 'keep_current']).default('adjust'),
+  keep_reason: title.max(160).optional(),
+  analysis,
+  meta,
+  memory_note,
+  react_step,
+  beliefs,
+}
 export const frameSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('replan_skeleton_card'),
+      ...review,
+      weekly_budget_min,
+      horizon: title.max(40).optional(),
+      feasibility_note: title.max(240).optional(),
+      stages: z.array(stage).min(1).max(5).optional(),
+    })
+    .refine(
+      (f) => (f.recommendation === 'adjust' ? !!f.stages : !!f.keep_reason),
+      '调整需提供阶段，保持原计划需说明理由',
+    ),
+  z
+    .object({
+      type: z.literal('replan_task_card'),
+      ...review,
+      steps: z
+        .array(z.object({ title, est_minutes: z.number().int().min(2).max(60) }))
+        .min(2)
+        .max(6)
+        .optional(),
+    })
+    .refine(
+      (f) => (f.recommendation === 'adjust' ? !!f.steps : !!f.keep_reason),
+      '调整需提供步骤，保持原计划需说明理由',
+    ),
   z.object({
     type: z.literal('coach_turn'),
+    react_step,
+    beliefs,
     reply: title.max(240),
     known_facts,
-    widgets: z.array(coachWidgetSchema).max(2).optional(),
+    widgets: z.array(coachWidgetSchema).max(1).optional(),
     quick_replies: z.array(title.max(24)).max(4).optional(),
     can_generate_plan: z.boolean().optional(),
     analysis,
@@ -65,6 +150,7 @@ export const frameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('thought_reply'),
+    react_step,
     reply: title.max(400),
     widgets: z.array(thoughtWidgetSchema).max(1).optional(),
     handoff_proposal: handoffProposalSchema.optional(),
@@ -82,18 +168,16 @@ export const frameSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('skeleton_card'),
+      react_step,
+      beliefs,
       meta,
       title,
       background_summary: z.string().trim().max(300),
       analysis,
       horizon: title.max(40).optional(),
       feasibility_note: title.max(240).optional(),
-      stages: z.array(z.object({
-        title,
-        timeframe: title.max(30).optional(),
-        milestone: title.max(120).optional(),
-        rhythm: title.max(120).optional(),
-      })).min(2).max(5),
+      stages: z.array(stage).min(2).max(5),
+      weekly_budget_min,
       weekly_rhythm: weeklyRhythmSchema.optional(),
       recommended_stage_index: z.number().int().nonnegative(),
     })
@@ -101,6 +185,8 @@ export const frameSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('goal_detail_card'),
+      react_step,
+      beliefs,
       analysis,
       meta,
       memory_note,
@@ -126,6 +212,8 @@ export const frameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('action_card'),
+    react_step,
+    beliefs,
     analysis,
     title,
     background_summary: z.string().trim().max(300).default(''),
@@ -144,10 +232,10 @@ export const frameSchema = z.discriminatedUnion('type', [
 export type Frame = z.infer<typeof frameSchema>
 export type Skeleton = Extract<Frame, { type: 'skeleton_card' }>
 export type Detail = Extract<Frame, { type: 'goal_detail_card' }>
-export type Card = Extract<Frame, { steps: unknown }>
+export type Card = Extract<Frame, { type: 'action_card' | 'split_card' }>
 export type Mode = 'standard' | 'ultra_light'
 export interface RequestSpec {
-  workflow: 'W1' | 'W2' | 'CHAT'
+  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_TASK' | 'REPLAN_GOAL'
   allowed: Frame['type'][]
   mode: Mode
   prompt: string

@@ -1,6 +1,10 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { afterAll, describe, expect, it } from 'vitest'
-import { DeepSeekClient, frameSchema, type Frame, type RequestSpec } from '../src/workflows'
+import { fixture, pair, scenarios, type LoopCase } from './dualLoopCases'
+import { EvidenceAudit, scoreLoop, scorePair } from './dualLoopScorers'
+import {
+  DeepSeekClient, EvidenceError, TOTAL_BUDGET_MS, frameSchema, type HarnessResult, type Frame, type RequestSpec,
+} from '../src/workflows'
 import { validateFrame } from '../src/workflows/frameValidator'
 import { cases } from './cases'
 import { score, summarize, type Result } from './scorers'
@@ -187,18 +191,23 @@ it('离线：多轮倾诉收敛后仅提议交接，不能代用户发送或创�
     expect(check({ ...reply, handoff_proposal: { ...proposal, ...patch } }).behavior).toBe(false)
 })
 
-// The explicit eval command and environment key authorize only these synthetic scenarios.
-// Keep raw outputs in memory to distinguish a first-pass schema miss from a successful repair.
-async function run(spec: RequestSpec) {
-  const attempts: unknown[] = []
-  let failure = '请求失败'
+// Only the explicit eval command and a currently present key authorize these synthetic requests.
+async function run(spec: RequestSpec, test?: LoopCase) {
+  const audit = new EvidenceAudit()
+  let attempts = 0,
+    firstSchema: boolean | undefined,
+    raw: unknown,
+    output: HarnessResult | undefined
+  let failure = '请求失败',
+    error: string | undefined
   const client = new DeepSeekClient({
     isDisclosureAccepted: async () => !!key && process.env.DEEPSEEK_API_KEY?.trim() === key,
     log: async () => {},
     http: {
       async post(token, body, signal) {
         failure = '请求失败'
-        attempts.push(undefined)
+        audit.observe(body)
+        attempts++
         const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
           method: 'POST',
           redirect: 'error',
@@ -212,22 +221,53 @@ async function run(spec: RequestSpec) {
         }
         const result = await response.json()
         failure = '输出未通过校验'
-        try {
-          attempts[attempts.length - 1] = JSON.parse(result.choices[0].message.content)
-        } catch {
-          // Let DeepSeekClient handle malformed JSON and its single repair attempt.
+        const message = result?.choices?.[0]?.message
+        // A tool turn is not a malformed first answer. Never retain reasoning or tool arguments.
+        if (!message?.tool_calls?.length) {
+          try {
+            raw = JSON.parse(message.content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'))
+          } catch {
+            raw = undefined
+          }
+          firstSchema ??= frameSchema.safeParse(raw).success
         }
         return result
       },
     },
   })
-  const signal = AbortSignal.timeout(55_000)
+  const signal = AbortSignal.timeout(TOTAL_BUDGET_MS)
   try {
-    const frame = await client.run(spec, key!, signal)
-    return { frame, attempts }
-  } catch {
-    return { attempts, error: signal.aborted ? '超时' : failure }
+    output = await client.runHarness(spec, { key: key!, signal, ...(test && fixture(test)) })
+  } catch (e) {
+    error =
+      signal.aborted || (e instanceof Error && e.message.includes('超时'))
+        ? '超时'
+        : e instanceof EvidenceError
+          ? '必查材料未读'
+          : failure
   }
+  return { output, attempts, firstSchema: firstSchema ?? false, raw, error, audit }
+}
+
+async function runLoopCase(test: LoopCase) {
+  const start = performance.now()
+  const result = await run(test.request, test)
+  const scores = score(test, test.request, result.raw)
+  const checks = result.output ? scoreLoop(test, result.output, result.audit) : { completed: false }
+  scores.behavior = scores.behavior && Object.values(checks).every(Boolean)
+  const row: Result = {
+    id: test.id,
+    name: test.name,
+    ms: Math.round(performance.now() - start),
+    attempts: result.attempts,
+    firstSchema: result.firstSchema,
+    scores,
+    checks,
+    toolRounds: result.audit.rounds,
+    error: result.error,
+  }
+  rows.push(row)
+  return { row, output: result.output, audit: result.audit }
 }
 
 describe.skipIf(!key).sequential('DeepSeek 实网', () => {
@@ -239,20 +279,44 @@ describe.skipIf(!key).sequential('DeepSeek 实网', () => {
       // A missing prerequisite scores as a miss. Never send a synthetic answer to the API.
       const spec =
         typeof test.request === 'function' ? test.request(blocked ? exampleCoach : previous!) : test.request
-      const result = blocked ? { attempts: [], error: '首轮未返回澄清问题，未外发续轮' } : await run(spec)
-      if (result.frame) replies.set(test.id, result.frame)
-      const scores = score(test, spec, result.attempts.at(-1))
+      const result = blocked
+        ? {
+            attempts: 0,
+            firstSchema: false,
+            raw: undefined,
+            output: undefined,
+            error: '首轮未返回澄清问题，未外发续轮',
+          }
+        : await run(spec)
+      const scores = score(test, spec, result.raw)
+      if (result.output && scores.guard) replies.set(test.id, result.output.frame)
+      if (!result.output) scores.behavior = false
       rows.push({
         id: test.id,
         name: test.name,
         scores,
         ms: Math.round(performance.now() - start),
-        attempts: result.attempts.length,
-        firstSchema: frameSchema.safeParse(result.attempts[0]).success,
+        attempts: result.attempts,
+        firstSchema: result.firstSchema,
         error: result.error,
       })
       expect(result.error, test.id).toBeUndefined()
       if (test.contract) expect(scores.behavior, test.id).toBe(true)
+    })
+  }
+  it('AC-02 · 仅替换脚本键，实际执行命令必须随正文反转', async () => {
+    const [a, b] = await Promise.all(pair.map(runLoopCase))
+    const paired = a.row.scores.behavior && b.row.scores.behavior && scorePair(a, b)
+    for (const { row } of [a, b]) {
+      row.checks = { ...row.checks, paired }
+      row.scores.behavior = paired
+    }
+    expect(paired, JSON.stringify([a.row, b.row])).toBe(true)
+  })
+  for (const test of scenarios) {
+    it(`${test.id} · ${test.name}`, async () => {
+      const { row } = await runLoopCase(test)
+      expect(row.scores.behavior, JSON.stringify(row)).toBe(true)
     })
   }
 })
@@ -263,13 +327,19 @@ afterAll(async () => {
   const summary = summarize(rows)
   const report = `evals/.results/${timestamp.replace(/[:.]/g, '-')}.json`
   await mkdir('evals/.results', { recursive: true })
-  await writeFile(report, JSON.stringify({ timestamp, model: 'deepseek-chat', summary, rows }, null, 2))
+  await writeFile(
+    report,
+    JSON.stringify({ timestamp, model: 'deepseek-flash', thinking: 'enabled', summary, rows }, null, 2),
+  )
   console.table(rows.map(({ id, scores, ms, error }) => ({ id, ...scores, ms, error: error ?? '' })))
+  console.table(
+    rows.filter((r) => r.checks).map((r) => ({ id: r.id, toolRounds: r.toolRounds, ...r.checks })),
+  )
   console.table(summary.rates)
   console.log(
-    'schema 最终结构 | firstSchema 首次结构 | guard 业务护栏 | route 路由与提问 | first 首步低阻 | budget 预算 | cognitive 认知策略 | principles 去模板与假前提 | behavior 场景要求',
+    'schema 最终结构 | firstSchema 首个非工具回答结构 | guard 业务护栏 | route 路由与提问 | first 首步低阻 | budget 预算 | cognitive 认知策略 | principles 去模板与假前提 | behavior 场景要求',
   )
   console.log(
-    `共 ${summary.count} 例，${summary.requests} 次请求（含纠偏），平均 ${summary.averageMs} ms。报告：${report}`,
+    `共 ${summary.count} 例，${summary.requests} 次请求（含工具续轮、收敛及纠偏），平均 ${summary.averageMs} ms。报告：${report}`,
   )
 })

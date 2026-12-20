@@ -1,3 +1,4 @@
+import type { HarnessActivity, HarnessTraceEntry } from '../workflows'
 import type { DesktopBridge, Detection } from '../adapters/desktopBridge'
 import type { DataState, Theme } from '../domain/entities'
 import type { Draft } from './confirmGateways'
@@ -15,6 +16,9 @@ export type CardState = {
   message: string
   reason?: string
   draft?: Draft & { card: Extract<Draft['card'], { type: 'split_card' }> }
+  activity?: HarnessActivity
+  traceSteps?: HarnessTraceEntry[]
+  evidenceWarning?: string
   loading?: boolean
   error?: string
 }
@@ -24,8 +28,20 @@ export type CardIntent = {
   reason?: string
   card?: Draft['card']
 }
-export type PillView = { id: string; title: string; seconds: number; theme: Theme; notice?: string }
-export type PillIntent = { id: string; action: 'pause' | 'complete' | 'stuck' | 'main' }
+export type PillView = {
+  mode: 'running' | 'next_prompt' | 'all_done'
+  id: string
+  title: string
+  seconds: number
+  theme: Theme
+  est_minutes?: number
+  completed_title?: string
+  notice?: string
+}
+export type PillIntent = {
+  id: string
+  action: 'pause' | 'complete' | 'stuck' | 'main' | 'start_next' | 'dismiss_next'
+}
 
 export class DistractionGuardController {
   state: GuardState = 'off'

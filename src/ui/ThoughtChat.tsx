@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   AlertCircle,
@@ -16,12 +16,15 @@ import {
   Square,
   Target,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react'
-import { useWorkspace } from '../orchestrator/useFocusStore'
+import { useWorkspace, type ContextSourceMeta } from '../orchestrator/useFocusStore'
 import type { HandoffProposal } from '../domain/widgets'
 import type { ThoughtThread } from '../domain/entities'
 import { DynamicCanvas } from './DynamicCanvas'
+import { AiThinkingCard, ContextMaterialsBar } from './PlanCards'
+import { MaterialPreviewModal } from './MaterialLibrary'
 
 const STARTER_PROMPTS = [
   '脑子里同时挂了好几件事，感觉有点乱',
@@ -136,6 +139,9 @@ export function ThoughtChat() {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [dismissedError, setDismissedError] = useState('')
+  const [browserDragOver, setBrowserDragOver] = useState(false)
+  const [previewMaterial, setPreviewMaterial] = useState<ContextSourceMeta | null>(null)
+  const [imageTipVisible, setImageTipVisible] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -151,6 +157,13 @@ export function ThoughtChat() {
   const latestAssistantId = lastMessage?.role === 'assistant' ? lastMessage.id : null
   const aiReady = w.hasKey && w.data.settings.disclosure_accepted
   const visibleError = w.thoughtError && w.thoughtError !== dismissedError ? w.thoughtError : ''
+  const sources = w.activeThreadId
+    ? (w.thoughtSourcesByThread[w.activeThreadId] ?? [])
+    : w.draftThoughtSources
+  const isThoughtScope =
+    w.activeContextTarget.scope === 'thought_draft' ||
+    w.activeContextTarget.scope === 'thought_thread'
+  const isDragging = browserDragOver || (w.dragHover && isThoughtScope)
 
   useEffect(() => {
     if (!w.thoughtError) setDismissedError('')
@@ -213,6 +226,25 @@ export function ThoughtChat() {
     await w.acceptHandoff(activeThread.id, proposal)
   }
 
+  function handleComposerPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const imgItem = items.find((item) => item.type.startsWith('image/'))
+    if (imgItem) {
+      const file = imgItem.getAsFile()
+      if (file) {
+        e.preventDefault()
+        setImageTipVisible(true)
+        void w.addContextImage(file)
+        return
+      }
+    }
+    const pasted = e.clipboardData?.getData('text') ?? ''
+    if (pasted.length > 1200) {
+      e.preventDefault()
+      void w.addContextPaste(pasted)
+    }
+  }
+
   const headerTitle = activeThread
     ? activeThread.title
     : w.activeThreadId && w.thoughtSending
@@ -220,7 +252,44 @@ export function ThoughtChat() {
       : '新对话'
 
   return (
-    <section className="glass-card thought-chat-shell" aria-label="理清思绪聊天室">
+    <>
+    <section
+      className={`glass-card thought-chat-shell relative ${isDragging ? 'drag-active' : ''}`}
+      aria-label="理清思绪聊天室"
+      onDragOver={(e) => {
+        e.preventDefault()
+        setBrowserDragOver(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setBrowserDragOver(false)
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        setBrowserDragOver(false)
+        if (e.dataTransfer?.files?.length) {
+          void w.dropContextFiles(e.dataTransfer)
+        }
+      }}
+    >
+      {/* 拖拽高亮覆层 */}
+      <AnimatePresence>
+        {isDragging && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="drag-drop-overlay"
+          >
+            <div className="drag-drop-badge">
+              <Upload size={22} style={{ color: 'var(--accent-solid)' }} />
+              <span className="text-[15px] font-semibold">松开手，把资料带进这段对话</span>
+              <span className="subtle-text">支持文档、代码、文件夹、压缩包与截图</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
       {/* 顶部轻量会话条 */}
       <header className="thought-topbar">
         <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -430,6 +499,12 @@ export function ThoughtChat() {
                     </div>
                   ) : (
                     <div className="flex w-full max-w-[88%] flex-col gap-2.5">
+                      <AiThinkingCard
+                        reactStep={msg.react_step}
+                        traceSteps={w.thoughtTraces[msg.id]?.traceSteps ?? []}
+                        evidenceWarning={w.thoughtTraces[msg.id]?.evidenceWarning}
+                      />
+
                       <div className="thought-bubble thought-bubble-ai">
                         <div className="mb-1.5 flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium" style={{ color: 'var(--accent-solid)' }}>
@@ -481,7 +556,16 @@ export function ThoughtChat() {
                     <span />
                     <span />
                   </div>
-                  <span className="muted-text">正在认真倾听并帮你理清思路…</span>
+                  <span className="muted-text min-w-0 flex-1 truncate">
+                    {w.thoughtActivity?.message || '正在认真倾听并帮你理清思路…'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm flex-shrink-0"
+                    onClick={() => w.cancelThoughtSend()}
+                  >
+                    取消
+                  </button>
                 </div>
               </motion.div>
             )}
@@ -535,15 +619,27 @@ export function ThoughtChat() {
           </div>
         )}
 
+        {/* 多格式材料芯片条 + 资料库开关 */}
+        <ContextMaterialsBar
+          sources={sources}
+          disabled={w.thoughtSending}
+          compact
+          imageTipVisible={imageTipVisible}
+          onImageAdded={() => setImageTipVisible(true)}
+          onDismissImageTip={() => setImageTipVisible(false)}
+          onPreview={setPreviewMaterial}
+        />
+
         <div className="thought-composer">
           <textarea
             ref={textareaRef}
             rows={1}
             className="thought-textarea scroll-area"
             aria-label="写下你的想法"
-            placeholder="想到什么就说什么，不用整理格式…"
+            placeholder="想到什么就说什么，也支持拖拽文件或 Ctrl+V 粘贴截图…"
             value={w.thoughtDraft}
             disabled={w.thoughtSending}
+            onPaste={handleComposerPaste}
             onChange={(e) => w.setThoughtDraft(e.target.value)}
             onKeyDown={(e) => {
               if (
@@ -583,5 +679,11 @@ export function ThoughtChat() {
         </div>
       </footer>
     </section>
+
+    <MaterialPreviewModal
+      source={previewMaterial}
+      onClose={() => setPreviewMaterial(null)}
+    />
+    </>
   )
 }
