@@ -1,9 +1,19 @@
 import { create } from 'zustand'
+import type { ContextDrop, ContextSourceMeta, ContextTarget, LibraryEdit } from '../domain/context'
+import type { UserProfile } from '../domain/entities'
+import { planHealth, taskSnapshot, goalSnapshot, type PlanHealthSignal } from '../domain/planHealth'
+import { BrowserContextBridge, TauriContextBridge } from '../adapters/contextBridge'
+import { harnessOptions, type HarnessBinding } from './harnessHost'
 import type { HandoffProposal } from '../domain/widgets'
 import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import type { DesktopBridge } from '../adapters/desktopBridge'
 import type {
-  AiMemoryEntry, MemoryScope, ExecutionPreferences, GuardSettings, ThoughtMessage, ThoughtThread,
+  AiMemoryEntry,
+  MemoryScope,
+  ExecutionPreferences,
+  GuardSettings,
+  ThoughtMessage,
+  ThoughtThread,
 } from '../domain/entities'
 import {
   DistractionGuardController,
@@ -12,6 +22,7 @@ import {
   type CardView,
   type GuardState,
   type PillView,
+  type PillIntent,
 } from './distractionGuardController'
 import { bridge, desktop, listenMain, WindowSync } from './windowSync'
 import { exportData, parseBackup } from './dataPortability'
@@ -33,6 +44,14 @@ import { TauriHttpAdapter, ViteProxyHttpAdapter } from '../adapters/httpAdapter'
 import { splitSessionAcrossMidnight, toLocalDateString } from '../domain/time'
 import {
   DeepSeekClient,
+  checkpointW1,
+  restoreW1,
+  restoreCorrections,
+  correctBelief,
+  requestReplanGoal,
+  requestReplanTask,
+  type HarnessTraceEntry,
+  type HarnessActivity,
   answerW1,
   answerCoachW1,
   discussSkeletonW1,
@@ -54,7 +73,17 @@ import {
   type Frame,
   type RequestSpec,
 } from '../workflows'
-import { confirmDraft, remember, type Draft, type Exit } from './confirmGateways'
+import {
+  confirmDraft,
+  remember,
+  confirmReplanDraft,
+  confirmReplanTaskDraft,
+  confirmKeepCurrentPlan,
+  type ReplanDraft,
+  type ReplanTaskDraft,
+  type Draft,
+  type Exit,
+} from './confirmGateways'
 import { TimerService } from './timerService'
 
 interface FocusState {
@@ -133,14 +162,53 @@ const runtime = detectRuntime()
 export const useFocusStore = createFocusStore(bridge, runtime)
 
 export { reasons }
-export type { Draft, W1, Skeleton }
-export type PlannerTab = 'tasks' | 'goals' | 'chat'
+export type {
+  Draft,
+  W1,
+  Skeleton,
+  ReplanDraft,
+  ReplanTaskDraft,
+  PlanHealthSignal,
+  ContextTarget,
+  ContextSourceMeta,
+  HarnessTraceEntry,
+  HarnessActivity,
+}
+export type PlannerTab = 'tasks' | 'goals' | 'chat' | 'library'
+export type SourceScope = Exclude<ContextTarget['scope'], 'none'>
+type Trace = { traceSteps: HarnessTraceEntry[]; evidenceWarning?: string }
+type Review = ReplanDraft | ReplanTaskDraft
+type ReviewRequest = Omit<ReplanDraft, 'card'> | Omit<ReplanTaskDraft, 'card'>
+export const contextBridge = desktop
+  ? new TauriContextBridge()
+  : new BrowserContextBridge((command, edit) => new BrowserStorageAdapter().write(command, edit))
 type Page = '今日焦点' | '目标清单' | '设置中心'
 function locationFor(page: Page) {
   return { page, tab: page === '目标清单' ? 'plan' : 'focus' } as const
 }
 const initial = {
   data: emptyData(),
+  planningSources: [] as ContextSourceMeta[],
+  draftThoughtSources: [] as ContextSourceMeta[],
+  thoughtSourcesByThread: {} as Record<string, ContextSourceMeta[]>,
+  activeContextTarget: { scope: 'none', generation: 0 } as ContextTarget,
+  dragHover: false,
+  allowLibraryAccess: true,
+  activity: null as HarnessActivity | null,
+  traceSteps: [] as HarnessTraceEntry[],
+  evidenceWarning: undefined as string | undefined,
+  thoughtActivity: null as HarnessActivity | null,
+  thoughtTraces: {} as Record<string, Trace>,
+  planningInput: '',
+  replanGoalId: null as string | null,
+  replanTaskId: null as string | null,
+  replanDraft: null as ReplanDraft | null,
+  replanTaskDraft: null as ReplanTaskDraft | null,
+  replanUpdate: '',
+  pending: false,
+  healthSignals: [] as PlanHealthSignal[],
+  dismissedHealthKeys: [] as string[],
+  pillFollowUp: null as PillView | null,
   composeOpen: false,
   composeMode: 'single_task' as W1['mode'],
   plannerTab: 'tasks' as PlannerTab,
@@ -177,18 +245,79 @@ const initial = {
 }
 
 export function isMainPlanningBusy(
-  s: Pick<typeof initial, 'loading' | 'refining' | 'flow' | 'frame' | 'draft' | 'source' | 'target'>,
+  s: Pick<
+    typeof initial,
+    | 'loading'
+    | 'refining'
+    | 'flow'
+    | 'frame'
+    | 'draft'
+    | 'source'
+    | 'target'
+    | 'replanGoalId'
+    | 'replanTaskId'
+    | 'pending'
+  >,
 ) {
-  return s.loading || s.refining || !!s.flow || !!s.frame || !!s.draft || !!s.source || !!s.target
+  return (
+    s.loading ||
+    s.refining ||
+    s.pending ||
+    !!s.replanGoalId ||
+    !!s.replanTaskId ||
+    !!s.flow ||
+    !!s.frame ||
+    !!s.draft ||
+    !!s.source ||
+    !!s.target
+  )
 }
 
 type Handoff = { threadId: string; mode: HandoffProposal['target_mode']; accepted: boolean }
 
-function workspace(set: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
+function workspace(update: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
+  function set(patch: Partial<typeof initial>) {
+    const before = get()
+    if (timer?.current && !timer.waiting && before.healthSignals.length) patch.healthSignals = []
+    const after = { ...before, ...patch }
+    const target = targetFor(after)
+    const current = before.activeContextTarget
+    if (
+      !patch.activeContextTarget &&
+      (target.scope !== current.scope || target.threadId !== current.threadId)
+    ) {
+      patch.activeContextTarget = { ...target, generation: current.generation + 1 }
+      patch.dragHover = false
+    }
+    update(patch)
+    if (patch.activeContextTarget)
+      void contextBridge
+        .setDropTarget(patch.activeContextTarget)
+        .catch(() => update({ error: '暂时无法接收拖入的资料' }))
+  }
+  function targetFor(s: typeof initial): Omit<ContextTarget, 'generation'> {
+    if (s.settingsOpen || s.tourOpen || !s.ready) return { scope: 'none' }
+    if (s.page === '目标清单' && s.plannerTab === 'library') return { scope: 'library' }
+    if (s.page === '目标清单' && s.plannerTab === 'chat')
+      return s.activeThreadId
+        ? { scope: 'thought_thread', threadId: s.activeThreadId }
+        : { scope: 'thought_draft' }
+    if (s.page === '今日焦点') {
+      const selected = s.data.active_timer_state?.micro_step_id || s.selected
+      const focus = new Set(s.data.tasks.filter((t) => !t.is_deleted && t.is_today_focus).map((t) => t.id))
+      const hasStep = s.data.micro_steps.some(
+        (m) => !m.is_deleted && m.status !== 'completed' && (m.id === selected || focus.has(m.task_id)),
+      )
+      if (s.composeOpen || isMainPlanningBusy(s) || !hasStep) return { scope: 'planning' }
+    }
+    if (s.target) return { scope: 'planning' }
+    return { scope: 'none' }
+  }
   let db: StorageAdapter, secrets: SecretStoreAdapter, timer: TimerService, client: DeepSeekClient
   let guard: DistractionGuardController
   const windows = new WindowSync()
   let windowSession = 0
+  let lastHealthCheck = 0
   let unlistenMaximized: (() => void) | undefined
   async function watchMaximized(session: number) {
     if (session !== windowSession || unlistenMaximized) return
@@ -204,11 +333,14 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   let serial = Promise.resolve()
   let mainAbort: AbortController | null = null
+  let borrowing: { threadId: string; ids: Set<string> } | null = null
   type ThoughtSend = {
     id: string
     text: string
     controller: AbortController
     isNew: boolean
+    migrated?: boolean
+    evictedId?: string
     committed?: boolean
     rollback?: () => Promise<void>
     reverting?: Promise<void>
@@ -219,11 +351,212 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     revoked = false
   function enqueueResult<T>(action: () => Promise<T>) {
     const result = serial.then(action)
-    serial = result.then(() => {}, () => {})
+    serial = result.then(
+      () => {},
+      () => {},
+    )
     return result
   }
   function enqueue(action: () => Promise<void>) {
     return enqueueResult(action).catch((error) => set({ error: String(error) }))
+  }
+  const sameTarget = (a: ContextTarget, b: ContextTarget) =>
+    a.generation === b.generation && a.scope === b.scope && a.threadId === b.threadId
+  function renewTarget() {
+    set({
+      activeContextTarget: { ...targetFor(get()), generation: get().activeContextTarget.generation + 1 },
+      dragHover: false,
+    })
+  }
+  function sourcesFor(target: ContextTarget) {
+    const s = get()
+    if (target.scope === 'planning') return s.planningSources
+    if (target.scope === 'thought_draft') return s.draftThoughtSources
+    return target.threadId ? (s.thoughtSourcesByThread[target.threadId] ?? []) : []
+  }
+  function setSources(target: ContextTarget, rows: ContextSourceMeta[]) {
+    if (target.scope === 'planning') set({ planningSources: rows })
+    if (target.scope === 'thought_draft') set({ draftThoughtSources: rows })
+    if (target.scope === 'thought_thread' && target.threadId) {
+      const byThread = { ...get().thoughtSourcesByThread }
+      if (rows.length) byThread[target.threadId] = rows
+      else delete byThread[target.threadId]
+      set({ thoughtSourcesByThread: byThread })
+    }
+  }
+  function allSources() {
+    const s = get()
+    return [...s.planningSources, ...s.draftThoughtSources, ...Object.values(s.thoughtSourcesByThread).flat()]
+  }
+  // Each mounted scope owns one reference. A borrowed handoff is an ordinary planning reference.
+  function release(rows: ContextSourceMeta[]) {
+    const live = new Set(allSources().map((s) => s.id))
+    const ids = [...new Set(rows.map((s) => s.id))].filter((id) => !live.has(id))
+    if (ids.length) void contextBridge.revoke(ids).catch(() => {})
+  }
+  function removeThreadSources(id: string) {
+    const rows = get().thoughtSourcesByThread[id] ?? []
+    setSources({ scope: 'thought_thread', threadId: id, generation: 0 }, [])
+    release(rows)
+  }
+  function releaseBorrow() {
+    if (!borrowing) return
+    const { ids } = borrowing
+    borrowing = null
+    const rows = get().planningSources
+    set({ planningSources: rows.filter((s) => !ids.has(s.id)) })
+    release(rows)
+  }
+  function interruptPlanning() {
+    if (!get().loading) return
+    if (get().refining) return cancelRefine()
+    stopMain()
+    set({ loading: false, activity: null })
+  }
+  function interruptLibrary(id?: string) {
+    const s = get()
+    const library = s.allowLibraryAccess && s.data.material_library.some((m) => !id || m.id === id)
+    const affected = (rows: ContextSourceMeta[]) => library || (!!id && rows.some((row) => row.id === id))
+    if (affected(s.planningSources)) interruptPlanning()
+    if (sending && affected(s.thoughtSourcesByThread[sending.id] ?? [])) stopThought(false)
+    if (cardRequest && library) cardRequest.controller.abort()
+  }
+  function removeContextSource(id: string, target = get().activeContextTarget) {
+    const rows = sourcesFor(target)
+    if (!rows.some((s) => s.id === id)) return
+    if (target.scope === 'planning') interruptPlanning()
+    if (target.threadId && borrowing?.threadId === target.threadId && borrowing.ids.has(id))
+      interruptPlanning()
+    const sendingHere =
+      sending &&
+      (sending.id === target.threadId ||
+        (sending.isNew && !sending.migrated && target.scope === 'thought_draft'))
+    if (sendingHere) sending?.controller.abort()
+    setSources(
+      target,
+      rows.filter((s) => s.id !== id),
+    )
+    if (sendingHere) stopThought(false)
+    release(rows)
+  }
+  function replaceMaterial(id: string, material?: ContextSourceMeta) {
+    const replace = (rows: ContextSourceMeta[]) =>
+      rows.flatMap((s) => (s.id !== id ? [s] : material ? [material] : []))
+    const s = get()
+    set({
+      planningSources: replace(s.planningSources),
+      draftThoughtSources: replace(s.draftThoughtSources),
+      thoughtSourcesByThread: Object.fromEntries(
+        Object.entries(s.thoughtSourcesByThread).map(([key, rows]) => [key, replace(rows)]),
+      ),
+    })
+  }
+  function mount(target: ContextTarget, rows: ContextSourceMeta[]) {
+    const existing = sourcesFor(target)
+    const next = [...new Map([...existing, ...rows].map((m) => [m.id, m])).values()]
+    if (next.length > 8 || next.filter((m) => m.kind === 'image').length > 4)
+      throw new Error('一次最多添加 8 份资料，其中图片最多 4 张')
+    if (next.some((m) => m.availability === 'missing')) throw new Error('请先重新关联缺失的资料')
+    if (
+      (target.scope === 'planning' && (get().loading || get().pending)) ||
+      (target.threadId && target.threadId === sending?.id)
+    )
+      throw new Error('请等本次回复完成后再添加资料')
+    setSources(target, next)
+  }
+  async function receiveDrop({ capturedTarget, sources, error }: ContextDrop) {
+    if (!sameTarget(get().activeContextTarget, capturedTarget) || capturedTarget.scope === 'none') {
+      release(sources)
+      return false
+    }
+    try {
+      if (error) throw new Error(error)
+      if (capturedTarget.scope === 'library') {
+        await enqueueResult(async () => {
+          try {
+            for (const row of sources) {
+              if (!sameTarget(get().activeContextTarget, capturedTarget)) break
+              await db.write('upsert_library_material', { id: row.id })
+            }
+          } finally {
+            await refresh()
+          }
+        })
+        release(sources)
+      } else mount(capturedTarget, sources)
+      return true
+    } catch (e) {
+      release(sources)
+      set({ error: String(e) })
+      return false
+    }
+  }
+  async function acquire(read: () => Promise<ContextSourceMeta[]>, target = get().activeContextTarget) {
+    try {
+      return await receiveDrop({ capturedTarget: target, sources: await read() })
+    } catch (error) {
+      if (sameTarget(target, get().activeContextTarget)) set({ error: String(error) })
+      return false
+    }
+  }
+  function attachLibraryMaterial(id: string, target = get().activeContextTarget) {
+    const row = get().data.material_library.find((s) => s.id === id)
+    if (
+      !row ||
+      target.scope === 'library' ||
+      target.scope === 'none' ||
+      !sameTarget(target, get().activeContextTarget)
+    )
+      return false
+    try {
+      mount(target, [row])
+      return true
+    } catch (error) {
+      set({ error: String(error) })
+      return false
+    }
+  }
+  function changeMaterial(id: string, write: () => Promise<void>) {
+    interruptLibrary(id)
+    return mutate(async () => {
+      interruptLibrary(id)
+      await write()
+      const row = (await db.load()).material_library.find((m) => m.id === id)
+      const references = allSources().filter((s) => s.id === id)
+      replaceMaterial(id, row)
+      if (!row) release(references)
+    }, true)
+  }
+  function saveLibraryMaterial(edit: LibraryEdit) {
+    return changeMaterial(edit.id, () => db.write('upsert_library_material', edit))
+  }
+  function setAllowLibraryAccess(value: boolean) {
+    if (!value && get().allowLibraryAccess) interruptLibrary()
+    set({ allowLibraryAccess: value })
+  }
+  function runAI(
+    spec: RequestSpec,
+    key: string,
+    controller: AbortController,
+    sources: ContextSourceMeta[],
+    binding: HarnessBinding,
+    onActivity: (a: HarnessActivity) => void,
+  ) {
+    return harnessOptions(
+      contextBridge,
+      get().data,
+      sources,
+      get().allowLibraryAccess,
+      binding,
+      {
+        key,
+        signal: controller.signal,
+        onActivity: (a) => {
+          if (!controller.signal.aborted) onActivity(a)
+        },
+      },
+      get().seconds,
+    ).then((options) => client.runHarness(spec, options))
   }
   let pillNotice: { id: string; message: string } | undefined
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
@@ -250,26 +583,55 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     const id = timer.current?.micro_step_id
     const step = get().data.micro_steps.find((s) => s.id === id)
     if (pillNotice && (timer.waiting || pillNotice.id !== step?.id)) clearNotice()
-    const pill =
+    let follow = get().pillFollowUp
+    if (follow) {
+      const next = get().data.micro_steps.find((s) => s.id === follow?.id && !s.is_deleted)
+      if (
+        timer.current ||
+        guard.card ||
+        !next ||
+        (follow.mode === 'next_prompt' && next.status === 'completed')
+      )
+        follow = null
+      else follow = { ...follow, title: next.title, theme }
+    }
+    const pill: PillView | null =
       step && !timer.waiting
         ? {
+            mode: 'running',
+            est_minutes: step.est_minutes,
             id: step.id,
             title: step.title,
             seconds: progress(get()).duration(step.id),
             theme,
             notice: pillNotice?.message,
           }
-        : null
+        : follow
     const card = guard.card ? { ...guard.card, theme } : null
-    set({ guardState: guard.state, card, pill, ...(card && { tourOpen: false }) })
+    set({
+      guardState: guard.state,
+      card,
+      pill,
+      pillFollowUp: follow,
+      healthSignals: health(),
+      ...(card && { tourOpen: false }),
+    })
     await windows.publish(pill, card, force)
+  }
+  function health() {
+    const s = get()
+    if ((timer.current && !timer.waiting) || guard.locked || s.waiting) return []
+    return planHealth(s.data, Date.now(), false).filter((item) => !s.dismissedHealthKeys.includes(item.key))
   }
   async function refresh() {
     const data = await db.load()
     data.settings.api_key = null
     await guard.sync(data)
     set({
-      data, seconds: timer.seconds, waiting: timer.waiting, today: toLocalDateString(),
+      data,
+      seconds: timer.seconds,
+      waiting: timer.waiting,
+      today: toLocalDateString(),
       ...(timer.waiting && { tourOpen: false }),
     })
     await publish()
@@ -289,6 +651,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     generation++
     mainAbort?.abort()
     mainAbort = null
+    releaseBorrow()
+    set({ activity: null })
   }
   function cancelRefine() {
     if (!get().refining) return
@@ -309,8 +673,33 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     })
   }
   function cancel() {
+    if (get().pending) return
+    if (
+      get().loading &&
+      !borrowing &&
+      !get().source &&
+      !get().target &&
+      !get().replanGoalId &&
+      !get().replanTaskId
+    )
+      return interruptPlanning()
+    resetPlanning()
+  }
+  function resetPlanning() {
     stopMain()
+    const rows = get().planningSources
     set({
+      planningSources: [],
+      planningInput: '',
+      activity: null,
+      traceSteps: [],
+      evidenceWarning: undefined,
+      replanGoalId: null,
+      replanTaskId: null,
+      replanDraft: null,
+      replanTaskDraft: null,
+      replanUpdate: '',
+      pending: false,
       composeOpen: false,
       loading: false,
       refining: false,
@@ -324,6 +713,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       target: undefined,
       error: '',
     })
+    release(rows)
+    renewTarget()
   }
   async function ask(
     spec: RequestSpec,
@@ -333,16 +724,31 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       target,
       revision,
       handoff,
+      review,
       reason,
     }: {
       source?: string
       target?: Draft['target']
       handoff?: Handoff
+      review?: ReviewRequest
       revision?: { snapshot: Draft; feedback: string }
       reason?: string
     } = {},
   ) {
-    if (get().loading) return
+    if (get().loading || get().pending) return
+    const before = get()
+    const snapshotFrame =
+      revision?.snapshot.card ??
+      (before.frame?.type === 'skeleton_card'
+        ? (flow?.pendingSkeleton ?? flow?.skeleton ?? before.frame)
+        : before.frame)
+    const checkpoint = flow
+      ? {
+          ...checkpointW1(before.flow, snapshotFrame, flow.history[0]),
+          traceSteps: before.traceSteps,
+          evidenceWarning: before.evidenceWarning,
+        }
+      : null
     const token = ++generation
     const controller = new AbortController()
     mainAbort = controller
@@ -351,9 +757,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     const discussing = pending && get().frame?.type === 'skeleton_card'
     set({
       loading: true,
+      activity: null,
       refining: !!revision || !!pending,
       // Commit the discussion text only on success; a cancelled edit must not steer the next request.
-      ...(discussing && { flow: { ...get().flow!, stage: 'discussing_skeleton', pendingSkeleton: pending }, frame: pending }),
+      ...(discussing && {
+        flow: { ...get().flow!, stage: 'discussing_skeleton', pendingSkeleton: pending },
+        frame: pending,
+      }),
       error: '',
       source,
       target,
@@ -364,9 +774,35 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         ? await enqueueResult(async () => chatKey((await db.load()).settings.disclosure_accepted))
         : await secrets.get()
       if (token !== generation) return
-      const frame = await client.run(spec, key ?? '', controller.signal)
+      const data = get().data
+      const taskId =
+        review?.entity === 'task'
+          ? review.id
+          : (target?.task_id ?? data.micro_steps.find((s) => s.id === source)?.task_id)
+      const goalId =
+        review?.entity === 'goal'
+          ? review.id
+          : (target?.goal_id ?? data.tasks.find((t) => t.id === taskId)?.goal_id ?? undefined)
+      const { frame, traceSteps, evidenceWarning } = await runAI(
+        spec,
+        key ?? '',
+        controller,
+        get().planningSources,
+        { boundTaskId: taskId, boundGoalId: goalId },
+        (activity) => {
+          if (token === generation) set({ activity })
+        },
+      )
       if (token !== generation) return
-      if (flow) {
+      if (review) {
+        if (review.entity === 'goal' && frame.type === 'replan_skeleton_card')
+          set({ replanDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
+        if (review.entity === 'task' && frame.type === 'replan_task_card')
+          set({ replanTaskDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
+        return
+      }
+      if (flow && checkpoint) {
+        flow = { ...flow, checkpoints: [...(before.flow?.checkpoints ?? []), checkpoint].slice(-10) }
         flow = withMeta({ ...flow, explicitBudgetMin: spec.explicitBudgetMin }, frame)
         if (revision) flow.refineHistory = [...flow.refineHistory, revision.feedback].slice(-3)
       }
@@ -382,7 +818,15 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
               target,
             }
           : null
-      const result = { frame, draft, flow, previousDraft: revision?.snapshot ?? null, previousFlow }
+      const result = {
+        frame,
+        draft,
+        flow,
+        traceSteps,
+        evidenceWarning,
+        previousDraft: revision?.snapshot ?? null,
+        previousFlow,
+      }
       if (!handoff) return set(result)
       if (token !== generation) return
       await enqueueResult(async () => {
@@ -401,9 +845,15 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         const data = get().data
         const threads = [updated, ...data.thought_threads.filter((t) => t.id !== updated.id)]
         handoff.accepted = true
+        borrowing = null
         set({
-          ...result, data: { ...data, thought_threads: threads },
-          ...locationFor('今日焦点'), settingsOpen: false, composeOpen: true, composeMode: handoff.mode, thoughtError: '',
+          ...result,
+          data: { ...data, thought_threads: threads },
+          ...locationFor('今日焦点'),
+          settingsOpen: false,
+          composeOpen: true,
+          composeMode: handoff.mode,
+          thoughtError: '',
         })
       })
     } catch (error) {
@@ -416,7 +866,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     } finally {
       if (token === generation) {
         mainAbort = null
-        set({ loading: false, refining: false })
+        if (handoff && !handoff.accepted) releaseBorrow()
+        set({ loading: false, refining: false, activity: null })
       }
     }
   }
@@ -452,11 +903,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   function undoRefine() {
     const { previousDraft, previousFlow, loading } = get()
-    if (!previousDraft || loading) return
+    if (!previousDraft || loading || get().pending) return
     set({
       draft: { ...previousDraft, id: crypto.randomUUID() },
       frame: previousDraft.card,
-      flow: previousFlow,
+      flow: previousFlow && get().flow ? restoreCorrections(previousFlow, get().flow!) : previousFlow,
+      traceSteps: get().flow?.checkpoints.at(-1)?.traceSteps ?? [],
+      evidenceWarning: get().flow?.checkpoints.at(-1)?.evidenceWarning,
       previousFlow: null,
       previousDraft: null,
       error: '',
@@ -473,11 +926,16 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   function advance(flow: W1, skip = false, handoff?: Handoff) {
     return ask(requestW1(flow, skip, prefs(), get().data.ai_memories), flow, { handoff })
   }
-  function submitWidgetResponse(summaryText: string, structuredPayload?: Record<string, unknown>, forcePlan = false) {
+  function submitWidgetResponse(
+    summaryText: string,
+    structuredPayload?: Record<string, unknown>,
+    forcePlan = false,
+  ) {
     const { flow, frame, loading } = get()
     if (!flow || loading) return
     if (frame?.type === 'question') return advance(answerW1(flow, frame.question, summaryText), forcePlan)
-    if (frame?.type === 'coach_turn') return advance(answerCoachW1(flow, summaryText, structuredPayload), forcePlan)
+    if (frame?.type === 'coach_turn')
+      return advance(answerCoachW1(flow, summaryText, structuredPayload), forcePlan)
   }
   function discussSkeleton(editedSkeleton: Skeleton, message: string) {
     const { flow, frame, loading } = get()
@@ -505,8 +963,19 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     pending.controller.abort()
     if (!discard && pending.rollback) pending.reverting = enqueue(pending.rollback)
     const active = get().activeThreadId === pending.id
+    if (pending.migrated && !discard) {
+      const rows = get().thoughtSourcesByThread[pending.id] ?? []
+      const byThread = { ...get().thoughtSourcesByThread }
+      delete byThread[pending.id]
+      set({
+        thoughtSourcesByThread: byThread,
+        ...(!get().draftThoughtSources.length && { draftThoughtSources: rows }),
+      })
+      release(rows)
+    }
     set({
       thoughtSending: false,
+      thoughtActivity: null,
       ...(active && pending.isNew && { activeThreadId: null }),
       ...(!discard && active && { thoughtDraft: pending.text }),
     })
@@ -516,15 +985,39 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   }
   function resetThoughts() {
     stopThought(true)
-    set({ activeThreadId: null, thoughtError: '', thoughtDraft: '', composeOpen: false })
+    cardRequest?.controller.abort()
+    stopMain()
+    const rows = allSources()
+    set({
+      activeThreadId: null,
+      thoughtError: '',
+      thoughtDraft: '',
+      composeOpen: false,
+      draftThoughtSources: [],
+      thoughtSourcesByThread: {},
+      thoughtTraces: {},
+      thoughtActivity: null,
+      allowLibraryAccess: true,
+      dismissedHealthKeys: [],
+      pillFollowUp: null,
+    })
+    release(rows)
   }
   function newThoughtThread() {
     // Allocate on the first message so opening a blank chat cannot evict an old thread.
-    set({ activeThreadId: null, thoughtError: '', thoughtDraft: '' })
+    const old = get().draftThoughtSources
+    set({ activeThreadId: null, thoughtError: '', thoughtDraft: '', draftThoughtSources: [] })
+    release(old)
+    renewTarget()
   }
   async function deleteThoughtThread(id: string) {
     if (sending?.id === id) stopThought(true)
-    if (get().activeThreadId === id) newThoughtThread()
+    if (borrowing?.threadId === id) interruptPlanning()
+    if (get().activeThreadId === id) set({ activeThreadId: null, thoughtError: '', thoughtDraft: '' })
+    removeThreadSources(id)
+    const traces = { ...get().thoughtTraces }
+    for (const m of get().data.thought_threads.find((t) => t.id === id)?.messages ?? []) delete traces[m.id]
+    set({ thoughtTraces: traces })
     try {
       await enqueueResult(async () => {
         await db.write('delete_thought_thread', { id })
@@ -543,7 +1036,11 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     if (!key?.trim()) throw new Error('请先在设置中心保存 DeepSeek API Key')
     return key
   }
-  async function sendThought(text: string, widgetSummary?: string, origin: 'chat' | 'home' | 'planning' = 'chat'): Promise<boolean> {
+  async function sendThought(
+    text: string,
+    widgetSummary?: string,
+    origin: 'chat' | 'home' | 'planning' = 'chat',
+  ): Promise<boolean> {
     if (sending) return false
     const fromHome = origin !== 'chat'
     const planningToken = generation
@@ -571,23 +1068,41 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
           ? data.thought_threads.find((t) => t.id === id)
           : { id, title: content.slice(0, 24), messages: [], created_at: now, updated_at: now }
         if (!current) throw new Error('聊天会话已删除')
-        if (origin === 'planning') {
-          if (generation !== planningToken) return
-          cancel()
-        }
+        if (origin === 'planning' && generation !== planningToken) return
+        const fromPlanning =
+          origin === 'planning' ||
+          (origin === 'home' && !isMainPlanningBusy(get()) && get().activeContextTarget.scope === 'planning')
+        const attached = fromPlanning
+          ? get().planningSources
+          : !selected && origin === 'chat'
+            ? get().draftThoughtSources
+            : []
+        pending.migrated = attached.length > 0
         opened = true
         set({
-          activeThreadId: id, thoughtDraft: text,
+          ...(pending.migrated && {
+            thoughtSourcesByThread: { ...get().thoughtSourcesByThread, [id]: attached },
+            ...(origin === 'chat' ? { draftThoughtSources: [] } : { planningSources: [] }),
+          }),
+          activeThreadId: id,
+          thoughtDraft: text,
           ...(fromHome && {
-            ...locationFor('目标清单'), plannerTab: 'chat', composeOpen: false,
-            composeMode: 'brain_dump', settingsOpen: false, error: '',
+            ...locationFor('目标清单'),
+            plannerTab: 'chat',
+            composeOpen: false,
+            composeMode: 'brain_dump',
+            settingsOpen: false,
+            error: '',
           }),
         })
+        if (origin === 'planning') resetPlanning()
         if (sending !== pending) return
         const userId = crypto.randomUUID()
         const assistantId = crypto.randomUUID()
         const thread = appendMessage(current, { id: userId, role: 'user', content, created_at: now })
-        const evicted = !selected && data.thought_threads.length === 20 ? data.thought_threads.at(-1) : undefined
+        const evicted =
+          !selected && data.thought_threads.length === 20 ? data.thought_threads.at(-1) : undefined
+        pending.evictedId = evicted?.id
         pending.rollback = async () => {
           const saved = (await db.load()).thought_threads.find((t) => t.id === id)
           const lastId = saved?.messages.at(-1)?.id
@@ -607,19 +1122,43 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       if (!prepared || sending !== pending) return false
       const spec = requestThoughtChat(prepared.thread.messages, prefs(), get().data.ai_memories)
       // DeepSeekClient awaits its own queued log write. Never hold the queue across this call.
-      const frame = await client.run(spec, prepared.key, pending.controller.signal)
+      const { frame, traceSteps, evidenceWarning } = await runAI(
+        spec,
+        prepared.key,
+        pending.controller,
+        get().thoughtSourcesByThread[id] ?? [],
+        {},
+        (thoughtActivity) => {
+          if (sending === pending) set({ thoughtActivity })
+        },
+      )
       if (sending !== pending || frame.type !== 'thought_reply') return false
       return await enqueueResult(async () => {
         const current = (await db.load()).thought_threads.find((t) => t.id === id)
         if (sending !== pending || !current || current.messages.at(-1)?.id !== prepared.userId) return false
         const next = appendMessage(current, {
-          id: prepared.assistantId, role: 'assistant', content: frame.reply,
-          widgets: frame.widgets, handoff_proposal: frame.handoff_proposal, created_at: Date.now(),
+          id: prepared.assistantId,
+          role: 'assistant',
+          content: frame.reply,
+          widgets: frame.widgets,
+          handoff_proposal: frame.handoff_proposal,
+          react_step: frame.react_step,
+          created_at: Date.now(),
         })
         await db.write('upsert_thought_thread', next)
         if (sending !== pending) return false
         pending.committed = true
         pending.rollback = undefined
+        if (pending.evictedId) removeThreadSources(pending.evictedId)
+        const liveMessages = new Set(
+          [...get().data.thought_threads.filter((t) => t.id !== id), next].flatMap((t) =>
+            t.messages.map((m) => m.id),
+          ),
+        )
+        const traces = Object.fromEntries(
+          Object.entries(get().thoughtTraces).filter(([id]) => liveMessages.has(id)),
+        )
+        set({ thoughtTraces: { ...traces, [prepared.assistantId]: { traceSteps, evidenceWarning } } })
         if (get().thoughtDraft === text) set({ thoughtDraft: '' })
         const note = frame.memory_note
         if (note && note.scope !== 'goal') {
@@ -640,7 +1179,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         if (pending.rollback) stopThought(false)
         else {
           sending = null
-          set({ thoughtSending: false })
+          set({ thoughtSending: false, thoughtActivity: null })
         }
       }
       await pending.reverting
@@ -656,7 +1195,11 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
   async function switchToThoughtChat(extraText = '') {
     const { flow, frame, thoughtSending, draft, source, target } = get()
     if (draft || source || target) return
-    if (flow && (flow.stage === 'discussing_skeleton' || (frame?.type !== 'coach_turn' && frame?.type !== 'question'))) return
+    if (
+      flow &&
+      (flow.stage === 'discussing_skeleton' || (frame?.type !== 'coach_turn' && frame?.type !== 'question'))
+    )
+      return
     if (thoughtSending) return set({ error: '请先等待聊天回复或取消发送' })
     const history = (flow?.history ?? []).map((entry) => {
       if (!entry.startsWith('{')) return entry
@@ -673,12 +1216,20 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     if (hasSensitiveCredential(lines)) return set({ error: '请移除敏感凭据后再转入聊天' })
     const summary = lines.join('\n')
     if (summary) return sendThought(summary, undefined, 'planning')
-    cancel()
+    const sources = get().planningSources
+    set({ planningSources: [] })
+    resetPlanning()
     newThoughtThread()
+    set({ draftThoughtSources: sources })
     set({ ...locationFor('目标清单'), plannerTab: 'chat', composeMode: 'brain_dump', settingsOpen: false })
   }
   async function acceptHandoff(threadId: string, proposal: HandoffProposal, protocol: W1Protocol = 'v2') {
-    const busy = () => isMainPlanningBusy(get()) || guard.locked || get().waiting || get().thoughtSending
+    const busy = () =>
+      isMainPlanningBusy(get()) ||
+      !!get().planningSources.length ||
+      guard.locked ||
+      get().waiting ||
+      get().thoughtSending
     const blocked = '请先完成或取消当前规划草案，再转入新规划'
     if (busy()) {
       set({ thoughtError: blocked })
@@ -695,6 +1246,9 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     }
     const flow = beginW1(target_mode, carried_context, prefs().step_mode, protocol, carried_context)
     const handoff = { threadId, mode: target_mode, accepted: false }
+    const rows = get().thoughtSourcesByThread[threadId] ?? []
+    borrowing = { threadId, ids: new Set(rows.map((s) => s.id)) }
+    set({ planningSources: [...rows] })
     await advance(flow, false, handoff)
     return handoff.accepted
   }
@@ -721,15 +1275,33 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     view.loading = true
     view.error = ''
     try {
-      const key = await secrets.get()
+      const key = await enqueueResult(() => secrets.get())
       if (guard.card !== view || controller.signal.aborted) return
-      const frame = await client.run(spec, key ?? '', controller.signal)
-      if (guard.card === view && frame.type === 'split_card')
-        view.draft = { id: crypto.randomUUID(), source: view.id, reason, mode: spec.mode, card: frame }
+      const data = get().data
+      const taskId = data.micro_steps.find((s) => s.id === view.id)?.task_id
+      const output = await runAI(
+        spec,
+        key ?? '',
+        controller,
+        [],
+        { boundTaskId: taskId, boundGoalId: data.tasks.find((t) => t.id === taskId)?.goal_id ?? undefined },
+        (activity) => {
+          if (guard.card === view) {
+            view.activity = activity
+            void enqueue(() => publish())
+          }
+        },
+      )
+      if (guard.card === view && !controller.signal.aborted && output.frame.type === 'split_card') {
+        view.traceSteps = output.traceSteps
+        view.evidenceWarning = output.evidenceWarning
+        view.draft = { id: crypto.randomUUID(), source: view.id, reason, mode: spec.mode, card: output.frame }
+      }
     } catch (e) {
       if (!controller.signal.aborted && guard.card === view) view.error = String(e)
     } finally {
       if (cardRequest?.controller === controller) cardRequest = null
+      view.activity = undefined
       view.loading = false
       if (guard.card === view) void enqueue(() => publish())
     }
@@ -782,7 +1354,246 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     })
     return saved
   }
+  function editBelief(key: string, value: string, label?: string) {
+    const { flow, pending, loading } = get()
+    if (!flow || pending || loading) return
+    if (hasSensitiveCredential(value)) return set({ error: '请先移除敏感凭据' })
+    set({ flow: correctBelief(flow, key, value, label) })
+  }
+
+  function stepBackPlanning() {
+    const { flow, pending, draft, loading } = get()
+    if (pending || draft?.pending) return
+    if (loading) {
+      interruptPlanning()
+      return
+    }
+    const checkpoint = flow?.checkpoints.at(-1)
+    if (!flow || !checkpoint) return
+    const previous = restoreW1(flow, checkpoint)
+    const frame = checkpoint.frame
+    const restored =
+      frame?.type === 'action_card' || frame?.type === 'goal_detail_card'
+        ? { id: crypto.randomUUID(), card: frame, skeleton: previous?.skeleton, mode: flow.pace }
+        : null
+    set({
+      flow: previous,
+      frame,
+      draft: restored,
+      composeOpen: true,
+      composeMode: previous?.mode ?? flow.mode,
+      planningInput: checkpoint.input,
+      previousDraft: null,
+      previousFlow: null,
+      error: '',
+      traceSteps: checkpoint.traceSteps ?? [],
+      evidenceWarning: checkpoint.evidenceWarning,
+    })
+  }
+  function reviewBase(entity: 'task' | 'goal', id: string): ReviewRequest {
+    const { data } = get()
+    const timed = data.micro_steps.find((s) => s.id === timer.current?.micro_step_id)
+    const reviewed_at = Date.now()
+    if (entity === 'task') {
+      const t = data.tasks.find((t) => t.id === id && !t.is_deleted && t.status === 'active')
+      if (!t) throw new Error('这项任务已不可调整')
+      if (timed?.task_id === id) throw new Error('请先暂停这项任务的计时')
+      const base_snapshot = taskSnapshot(data, t)
+      if (!base_snapshot.remaining_steps.length) throw new Error('没有待调整的步骤')
+      return { id, entity, base_snapshot, reviewed_at }
+    }
+    const g = data.goals.find((g) => g.id === id && !g.is_deleted && g.status === 'active')
+    if (!g) throw new Error('这个目标已不可调整')
+    if (timed && data.tasks.some((t) => t.id === timed.task_id && t.goal_id === id))
+      throw new Error('请先暂停这个目标的计时')
+    const base_snapshot = goalSnapshot(data, g)
+    if (!base_snapshot.unexpanded_stages.length) throw new Error('没有待展开的阶段')
+    return { id, entity, base_snapshot, reviewed_at }
+  }
+  function openReview(entity: 'goal' | 'task', id: string) {
+    const s = get()
+    const fromSplit =
+      entity === 'task' &&
+      !!s.source &&
+      s.data.micro_steps.some((m) => m.id === s.source && !m.is_deleted && m.task_id === id)
+    if (s.pending || s.draft?.pending || s.waiting || guard.locked || (isMainPlanningBusy(s) && !fromSplit)) {
+      set({ error: '请先处理当前计时或规划草案' })
+      return false
+    }
+    try {
+      reviewBase(entity, id)
+    } catch (error) {
+      set({ error: String(error) })
+      return false
+    }
+    stopMain()
+    set({
+      ...locationFor('今日焦点'),
+      settingsOpen: false,
+      composeOpen: true,
+      replanGoalId: entity === 'goal' ? id : null,
+      replanTaskId: entity === 'task' ? id : null,
+      replanUpdate: '',
+      replanDraft: null,
+      replanTaskDraft: null,
+      source: '',
+      reason: '',
+      draft: null,
+      flow: null,
+      frame: null,
+      loading: false,
+      refining: false,
+      previousFlow: null,
+      previousDraft: null,
+      traceSteps: [],
+      evidenceWarning: undefined,
+      error: '',
+    })
+    renewTarget()
+    return true
+  }
+  async function submitReplan(update = get().replanUpdate) {
+    const { data, replanGoalId, replanTaskId, loading, pending } = get()
+    const id = replanGoalId ?? replanTaskId
+    if (!id || loading || pending || guard.locked || timer.waiting) return
+    try {
+      const review = reviewBase(replanGoalId ? 'goal' : 'task', id)
+      const spec =
+        review.entity === 'goal'
+          ? requestReplanGoal(
+              data,
+              data.goals.find((g) => g.id === id)!,
+              update,
+              review.reviewed_at,
+            )
+          : requestReplanTask(
+              data,
+              data.tasks.find((t) => t.id === id)!,
+              update,
+            )
+      set({ replanUpdate: update })
+      await ask(spec, null, { review })
+    } catch (error) {
+      set({ error: String(error) })
+    }
+  }
+  function saveReview(draft: Review, write: () => Promise<void>) {
+    const current = () => draft === get().replanDraft || draft === get().replanTaskDraft
+    if (!current() || get().loading || get().pending || draft.pending || draft.committed)
+      return Promise.resolve()
+    set({ pending: true })
+    return mutate(async () => {
+      if (!current()) return
+      await write()
+      if (draft.committed) {
+        resetPlanning()
+        set({
+          ...locationFor('目标清单'),
+          plannerTab: draft.entity === 'goal' ? 'goals' : 'tasks',
+          selected: '',
+        })
+      }
+    }).finally(() => set({ pending: false }))
+  }
+  function dismissHealthSignal(key: string) {
+    const s = get()
+    if (!s.dismissedHealthKeys.includes(key))
+      set({
+        dismissedHealthKeys: [...s.dismissedHealthKeys, key],
+        healthSignals: s.healthSignals.filter((h) => h.key !== key),
+      })
+  }
+  function openHealthThought(signal: PlanHealthSignal) {
+    const s = get()
+    const latest = health().find((h) => h.key === signal.key)
+    if (s.thoughtSending || !latest) return
+    const item = (signal.entity === 'goal' ? s.data.goals : s.data.tasks).find(
+      (t) => t.id === signal.entity_id,
+    )
+    if (!item) return
+    dismissHealthSignal(signal.key)
+    newThoughtThread()
+    set({
+      ...locationFor('目标清单'),
+      plannerTab: 'chat',
+      settingsOpen: false,
+      thoughtDraft: '关于「' + item.title + '」，' + latest.detail + '我想先理一理，看看哪里最难开始。',
+    })
+  }
+  async function finishRunning(id: string) {
+    if (get().source === id) cancel()
+    await timer.pause(true)
+    await boost(id)
+    // Do not publish between settlement and the follow-up; mutate refreshes exactly once.
+    const data = await db.load()
+    const completed = data.micro_steps.find((s) => s.id === id)!
+    const todo = data.micro_steps
+      .filter((s) => s.task_id === completed.task_id && !s.is_deleted && s.status !== 'completed')
+      .sort((a, b) => a.sort_order - b.sort_order)
+    const next = todo.find((s) => s.sort_order > completed.sort_order) ?? todo[0]
+    const target = next ?? completed
+    const seconds = data.step_sessions.reduce(
+      (n, s) => n + (s.micro_step_id === target.id && !s.deducted_for_distraction ? s.duration_sec : 0),
+      0,
+    )
+    set({
+      selected: next?.id ?? '',
+      pillFollowUp: {
+        id: target.id,
+        title: target.title,
+        theme: data.settings.theme,
+        mode: next ? 'next_prompt' : 'all_done',
+        completed_title: completed.title,
+        est_minutes: next?.est_minutes,
+        seconds,
+      },
+    })
+  }
+  function pillIntent(p: PillIntent) {
+    if (p.action === 'main')
+      return mutate(async () => {
+        if (get().pill?.id !== p.id) return
+        set({ pillFollowUp: null })
+        await bridge.openMain()
+      }, true)
+    if (p.action === 'dismiss_next')
+      return mutate(async () => {
+        if (get().pillFollowUp?.id === p.id) set({ pillFollowUp: null })
+      }, true)
+    if (p.action === 'start_next')
+      return mutate(async () => {
+        const follow = get().pillFollowUp
+        if (!follow || follow.mode !== 'next_prompt' || follow.id !== p.id || timer.current || guard.locked)
+          return
+        if (isMainPlanningBusy(get()))
+          return set({ pillFollowUp: { ...follow, notice: '请先完成或取消当前规划' } })
+        const data = await db.load()
+        if (!data.micro_steps.some((s) => s.id === p.id && !s.is_deleted && s.status !== 'completed'))
+          return set({ pillFollowUp: null })
+        await timer.start(p.id)
+        set({ pillFollowUp: null, selected: p.id, composeOpen: false })
+      }, true)
+    return mutate(async () => {
+      if (timer.current?.micro_step_id !== p.id || timer.waiting) return
+      if (p.action === 'stuck') {
+        await count('普通卡住')
+        await guard.split(get().data, p.id)
+        if (guard.card) void askCard(guard.card)
+      } else if (p.action === 'complete') await finishRunning(p.id)
+      else if (p.action === 'pause') {
+        if (get().source === p.id) cancel()
+        await timer.pause()
+        set({ selected: p.id, pillFollowUp: null })
+      }
+    })
+  }
   async function connect() {
+    await bridge.on<boolean>('context:drag_hover', (hover) =>
+      set({ dragHover: hover && get().activeContextTarget.scope !== 'none' }),
+    )
+    await bridge.on<ContextDrop>('context:dropped', (drop) => {
+      void receiveDrop(drop)
+    })
     await listenMain({
       ready: () => enqueue(() => publish(true)),
       detected: (e) => mutate(() => guard.detected(get().data, e), true),
@@ -791,25 +1602,57 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       tray: () => configure({ guard_enabled_default: !get().data.settings.guard_enabled_default }),
       close: () => guard.card && cardIntent({ token: guard.card.token, action: 'cancel' }),
       card: cardIntent,
-      pill: (p) =>
-        mutate(async () => {
-          if (timer.current?.micro_step_id !== p.id || timer.waiting) return
-          if (p.action === 'main') return bridge.openMain()
-          if (p.action === 'stuck') {
-            await count('普通卡住')
-            await guard.split(get().data, p.id)
-            if (guard.card) void askCard(guard.card)
-          } else if (p.action === 'pause' || p.action === 'complete') {
-            if (get().source === p.id) cancel()
-            await timer.pause(p.action === 'complete')
-            if (p.action === 'complete') await boost(p.id)
-            set({ selected: p.action === 'pause' ? p.id : '' })
-          }
-        }),
+      pill: pillIntent,
     })
   }
   return {
     ...initial,
+    saveUserProfile: (patch: Partial<UserProfile>) =>
+      mutate(async () => {
+        const profile = { ...get().data.user_profile, ...patch, updated_at: Date.now() }
+        if (hasSensitiveCredential(profile)) throw new Error('档案不能包含敏感凭据')
+        await db.write('save_user_profile', profile)
+      }, true),
+    setAllowLibraryAccess,
+    pickContextFiles: () => acquire(() => contextBridge.pickFiles()),
+    pickContextFolder: () => acquire(() => contextBridge.pickFolder()),
+    addContextPaste: (text: string, name?: string) =>
+      acquire(async () => [await contextBridge.registerPaste(text, name)]),
+    addContextImage: (file: File) => acquire(async () => [await contextBridge.registerImage(file)]),
+    dropContextFiles: (data: DataTransfer) =>
+      contextBridge instanceof BrowserContextBridge
+        ? acquire(() => contextBridge.registerDrop(data))
+        : Promise.resolve(false),
+    attachLibraryMaterial,
+    removeContextSource,
+    saveLibraryMaterial,
+    addLibraryNote: (name: string, note_text: string, user_note = '') =>
+      saveLibraryMaterial({ id: crypto.randomUUID(), name, note_text, user_note }),
+    saveToLibrary: (id: string, user_note?: string) => saveLibraryMaterial({ id, user_note }),
+    deleteLibraryMaterial: (id: string) =>
+      changeMaterial(id, () => db.write('delete_library_material', { id })),
+    relinkLibraryMaterial: (id: string) => changeMaterial(id, () => contextBridge.relink(id)),
+    previewMaterial: (id: string, subpath?: string) => contextBridge.readExcerpt(id, subpath, 0, 2000),
+    listMaterialEntries: (id: string, subpath?: string) => contextBridge.listEntries(id, subpath),
+    editBelief,
+    removeBelief: (key: string) => editBelief(key, ''),
+    stepBackPlanning,
+    openReplanGoal: (id: string) => openReview('goal', id),
+    openReplanTask: (id: string) => openReview('task', id),
+    replanGoal: (id: string, update = '') =>
+      get().replanGoalId === id || openReview('goal', id) ? submitReplan(update) : Promise.resolve(),
+    replanTask: (id: string, update = '') =>
+      get().replanTaskId === id || openReview('task', id) ? submitReplan(update) : Promise.resolve(),
+    setReplanUpdate: (replanUpdate: string) => set({ replanUpdate }),
+    submitReplan,
+    confirmReplanDraft: (draft: ReplanDraft, edited?: ReplanDraft['card']) =>
+      saveReview(draft, () => confirmReplanDraft(db, draft, edited)),
+    confirmReplanTaskDraft: (draft: ReplanTaskDraft, edited?: ReplanTaskDraft['card']) =>
+      saveReview(draft, () => confirmReplanTaskDraft(db, timer, draft, edited)),
+    confirmKeepCurrentPlan: (draft: Review, weeklyBudgetMin?: number) =>
+      saveReview(draft, () => confirmKeepCurrentPlan(db, draft, weeklyBudgetMin)),
+    dismissHealthSignal,
+    openHealthThought,
     configure,
     submitWidgetResponse,
     discussSkeleton,
@@ -833,12 +1676,16 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         return false
       }
       set({
-        ...locationFor('今日焦点'), settingsOpen: false,
-        composeOpen: true, composeMode: mode ?? s.composeMode, error: '',
+        ...locationFor('今日焦点'),
+        settingsOpen: false,
+        composeOpen: true,
+        composeMode: mode ?? s.composeMode,
+        error: '',
       })
+      renewTarget()
       return true
     },
-    closeNewPlanning: () => set({ composeOpen: false }),
+    closeNewPlanning: () => (isMainPlanningBusy(get()) ? set({ composeOpen: false }) : cancel()),
     setPlannerTab(plannerTab: PlannerTab) {
       if (!get().refining) set({ plannerTab })
     },
@@ -867,8 +1714,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       const s = get()
       const { waiting, data, card, guardState } = s
       if (
-        isMainPlanningBusy(s) || s.composeOpen || s.thoughtSending ||
-        waiting || data.active_timer_state || card || guardState === 'idle_paused'
+        isMainPlanningBusy(s) ||
+        s.composeOpen ||
+        s.thoughtSending ||
+        waiting ||
+        data.active_timer_state ||
+        card ||
+        guardState === 'idle_paused'
       ) {
         set({ error: '请先完成或暂停当前操作，再查看使用引导' })
         return false
@@ -900,7 +1752,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         }
         set({ hasKey: false })
         resetThoughts()
-        cancel()
+        resetPlanning()
         await guard.reset()
         await db.write('import_data', backup)
         revoked = true
@@ -944,8 +1796,14 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         const { data, waiting, card, guardState } = get()
         const tourOpen =
           !data.settings.onboarding_completed &&
-          !data.goals.length && !data.stages.length && !data.tasks.length && !data.micro_steps.length &&
-          !waiting && !data.active_timer_state && !card && guardState !== 'idle_paused'
+          !data.goals.length &&
+          !data.stages.length &&
+          !data.tasks.length &&
+          !data.micro_steps.length &&
+          !waiting &&
+          !data.active_timer_state &&
+          !card &&
+          guardState !== 'idle_paused'
         set({ ready: true, encrypted: secrets.isEncrypted, hasKey, tourOpen })
       })
     },
@@ -961,6 +1819,10 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         const today = toLocalDateString()
         const card = guard.card
         await guard.tick(get().data)
+        if (!timer.current && Date.now() - lastHealthCheck >= 60000) {
+          lastHealthCheck = Date.now()
+          set({ healthSignals: health() })
+        }
         if (timer.seconds !== get().seconds || today !== get().today || guard.card !== card) {
           set({ seconds: timer.seconds, today })
           await publish()
@@ -972,10 +1834,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     setSettingsOpen: (settingsOpen: boolean) => set({ settingsOpen }),
     navigate(page: Page) {
       const s = get()
-      if (!s.refining) set({
-        ...locationFor(page), settingsOpen: page === '设置中心',
-        ...(page !== '今日焦点' && s.composeOpen && !isMainPlanningBusy(s) && { composeOpen: false }),
-      })
+      if (page !== '今日焦点' && s.composeOpen && !isMainPlanningBusy(s)) resetPlanning()
+      if (!s.refining)
+        set({
+          ...locationFor(page),
+          settingsOpen: page === '设置中心',
+          ...(page !== '今日焦点' && s.composeOpen && !isMainPlanningBusy(s) && { composeOpen: false }),
+        })
     },
     dismiss: () => set({ error: '' }),
 
@@ -984,6 +1849,7 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         if (!title.trim()) throw new Error('请输入任务标题')
         if (timer.current) throw new Error('请先暂停当前计时')
         if (isMainPlanningBusy(get())) throw new Error('请先完成或取消当前草案')
+        if (get().planningSources.length) resetPlanning()
         const stepId = crypto.randomUUID()
         await db.write('quick_start', {
           task_id: crypto.randomUUID(),
@@ -997,20 +1863,26 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     start: (id: string) =>
       mutate(async () => {
         if (isMainPlanningBusy(get())) throw new Error('请先完成或取消当前规划，再开始计时')
+        if (get().planningSources.length) resetPlanning()
         await timer.start(id)
         set({ ...locationFor('今日焦点'), selected: id, composeOpen: false })
       }),
     pause: () => mutate(() => timer.pause()),
     complete: (id: string) =>
       mutate(async () => {
-        if (timer.current?.micro_step_id === id) await timer.pause(true)
+        if (timer.current?.micro_step_id === id) return finishRunning(id)
         else await db.write('change', { kind: 'complete', id, at: Date.now() })
         await boost(id)
         set({ selected: '' })
       }),
     change: (p: Change) =>
       mutate(async () => {
-        if (p.kind === 'delete' && timer.current?.micro_step_id === p.id) await timer.pause()
+        if (p.kind === 'delete') {
+          if (get().source === p.id) cancel()
+          if (timer.current?.micro_step_id === p.id) await timer.pause()
+        }
+        if (p.kind === 'delete' || p.kind === 'delete_parent' || p.kind === 'complete')
+          set({ pillFollowUp: null })
         if (p.kind === 'delete_parent') {
           const { data, source, target } = get()
           const children = new Set(
@@ -1025,16 +1897,27 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
             await timer.pause()
             await guard.reset()
           }
-          if (inside(source) || target?.[`${p.parent}_id`] === p.id) cancel()
+          if (
+            inside(source) ||
+            target?.[`${p.parent}_id`] === p.id ||
+            children.has(get().replanTaskId ?? '') ||
+            (p.parent === 'goal' && get().replanGoalId === p.id)
+          )
+            resetPlanning()
           if (inside(get().selected)) set({ selected: '' })
         }
         await db.write('change', p)
         if (p.kind === 'complete') await boost(p.id)
       }),
     add: (id: string, title: string) =>
-      mutate(() =>
-        db.write('change', { kind: 'add', id, step: { id: crypto.randomUUID(), title, est_minutes: 5 } }),
-      ),
+      mutate(async () => {
+        await db.write('change', {
+          kind: 'add',
+          id,
+          step: { id: crypto.randomUUID(), title, est_minutes: 5 },
+        })
+        set({ pillFollowUp: null })
+      }),
     saveKey: (key: string) =>
       mutate(async () => {
         if (key) await secrets.set(key)
@@ -1053,16 +1936,21 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     clear() {
       return mutate(async () => {
         resetThoughts()
-        cancel()
+        resetPlanning()
         await guard.reset()
         await timer.clear()
         set({ selected: '' })
       })
     },
     cancel,
-    begin(mode: W1['mode'], input: string, pace: W1['pace'] = prefs().step_mode, protocol: W1Protocol = 'v2') {
-      if (get().loading) return Promise.resolve()
-      set({ composeMode: mode })
+    begin(
+      mode: W1['mode'],
+      input: string,
+      pace: W1['pace'] = prefs().step_mode,
+      protocol: W1Protocol = 'v2',
+    ) {
+      if (isMainPlanningBusy(get())) return Promise.resolve()
+      set({ composeMode: mode, planningInput: input })
       return advance(beginW1(mode, input, pace, protocol))
     },
     answer: (answer: string, skip = false) => submitWidgetResponse(answer, undefined, skip),
@@ -1073,7 +1961,8 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
     switchFlow: (answer: string, mode: W1['mode']) => {
       const { flow, frame } = get()
       if (!flow || (frame?.type !== 'question' && frame?.type !== 'coach_turn')) return
-      const next = frame.type === 'question' ? answerW1(flow, frame.question, answer) : answerCoachW1(flow, answer)
+      const next =
+        frame.type === 'question' ? answerW1(flow, frame.question, answer) : answerCoachW1(flow, answer)
       return advance(switchFlow(next, mode))
     },
     pick: async (item: string, mode: 'single_task' | 'long_term_goal') => {
@@ -1094,7 +1983,13 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
       const goal = data.goals.find((g) => g.id === goal_id)!
       const stage = data.stages.find((s) => s.id === stage_id)
       const spec = task_id
-        ? requestExpandTask(goal, stage, data.tasks.find((t) => t.id === task_id)!, prefs(), data.ai_memories)
+        ? requestExpandTask(
+            goal,
+            stage,
+            data.tasks.find((t) => t.id === task_id)!,
+            prefs(),
+            data.ai_memories,
+          )
         : requestExpandStage(goal, stage!, data.stages, prefs(), data.ai_memories)
       return ask(spec, null, { target: { goal_id, stage_id, task_id } })
     },
@@ -1105,26 +2000,39 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
         set({ reason })
       }),
     split: async (id: string, reason = '') => {
-      let request: Promise<void> | undefined
+      let request: RequestSpec | null = null
+      const started = generation
       await enqueue(async () => {
+        if (started !== generation) return
         const { data, loading, source, target } = get()
-        if (loading || guard.locked || target || !data.micro_steps.some((s) => s.id === id && !s.is_deleted))
+        if (
+          loading ||
+          guard.locked ||
+          target ||
+          get().pending ||
+          (isMainPlanningBusy(get()) && source !== id) ||
+          !data.micro_steps.some((s) => s.id === id && !s.is_deleted && s.status !== 'completed')
+        )
           return
+        const token = generation
+        set({ source: id })
         const choice = reasons.find((r) => reason.startsWith(r))
         if (choice && get().reason !== choice) {
           await count(choice)
+          if (token !== generation) return
           set({ reason: choice })
         } else if (!reason && source !== id) await count('普通卡住')
-        const spec = splitSpec(id, reason)
-        if (spec) request = ask(spec, null, { source: id, reason })
-        else set({ source: id, error: '' })
+        if (token !== generation || get().source !== id || get().pending) return
+        request = splitSpec(id, reason)
+        if (!request) set({ source: id, error: '' })
       })
-      await request
+      if (request && generation === started && get().source === id && !guard.locked)
+        await ask(request, null, { source: id, reason })
     },
     confirm: (draft: Draft, exit?: Exit, editedCard?: Draft['card']) => {
-      if (get().draft !== draft) return Promise.resolve()
+      if (get().draft !== draft || get().pending) return Promise.resolve()
       stopMain()
-      set({ loading: false, refining: false })
+      set({ loading: false, refining: false, pending: true })
       return mutate(async () => {
         if (get().draft !== draft) return
         if (editedCard && editedCard.type === draft.card.type)
@@ -1140,9 +2048,9 @@ function workspace(set: (state: Partial<typeof initial>) => void, get: () => typ
               selected: exit === 'later' ? '' : id,
             })
         } finally {
-          if (draft.committed) cancel()
+          if (draft.committed) resetPlanning()
         }
-      })
+      }).finally(() => set({ pending: false }))
     },
   }
 }

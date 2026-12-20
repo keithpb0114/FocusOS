@@ -1,7 +1,10 @@
 import { hasMemoryCredential } from '../domain/memoryPrivacy'
+import type { GoalReplanSnapshot, TaskReplanSnapshot } from '../domain/entities'
 import type { StorageAdapter } from '../adapters/storageAdapter'
 import {
   PLAN_STEP_LIMITS,
+  frameSchema,
+  type Frame,
   memoryNoteSchema,
   type MemoryNote,
   type Card,
@@ -24,6 +27,105 @@ export interface Draft {
   pending?: boolean
 }
 export type Exit = 'start' | 'today' | 'later'
+
+interface Review {
+  id: string
+  reviewed_at: number
+  pending?: boolean
+  committed?: boolean
+}
+export interface ReplanDraft extends Review {
+  entity: 'goal'
+  base_snapshot: GoalReplanSnapshot
+  card: Extract<Frame, { type: 'replan_skeleton_card' }>
+}
+export interface ReplanTaskDraft extends Review {
+  entity: 'task'
+  base_snapshot: TaskReplanSnapshot
+  card: Extract<Frame, { type: 'replan_task_card' }>
+}
+
+async function commitReview(draft: Review, write: () => Promise<void>) {
+  if (draft.pending || draft.committed) return
+  draft.pending = true
+  try {
+    await write()
+    draft.committed = true
+  } finally {
+    draft.pending = false
+  }
+}
+
+export function confirmReplanDraft(db: StorageAdapter, draft: ReplanDraft, edited = draft.card) {
+  return commitReview(draft, async () => {
+    const card = frameSchema.safeParse(edited).data
+    if (
+      draft.card.recommendation !== 'adjust' ||
+      card?.type !== 'replan_skeleton_card' ||
+      card.recommendation !== 'adjust' ||
+      !card.stages
+    )
+      throw new Error('请检查要替换的阶段')
+    await db.write('commit_replan_goal', {
+      id: draft.id,
+      base_snapshot: draft.base_snapshot,
+      reviewed_at: draft.reviewed_at,
+      now: Date.now(),
+      horizon: card.horizon,
+      feasibility_note: card.feasibility_note,
+      weekly_budget_min: card.weekly_budget_min,
+      stages: card.stages.map((s) => ({ ...s, id: crypto.randomUUID() })),
+    })
+    if (draft.card.memory_note) await remember(db, draft.card.memory_note, draft.id).catch(() => {})
+  })
+}
+export function confirmReplanTaskDraft(
+  db: StorageAdapter,
+  timer: TimerService,
+  draft: ReplanTaskDraft,
+  edited = draft.card,
+) {
+  return commitReview(draft, async () => {
+    const card = frameSchema.safeParse(edited).data
+    if (
+      draft.card.recommendation !== 'adjust' ||
+      card?.type !== 'replan_task_card' ||
+      card.recommendation !== 'adjust' ||
+      !card.steps
+    )
+      throw new Error('请检查要替换的步骤')
+    const data = await db.load()
+    if (data.micro_steps.some((s) => s.task_id === draft.id && s.id === timer.current?.micro_step_id))
+      throw new Error('请先暂停这项任务的计时')
+    await db.write('commit_replan_task', {
+      id: draft.id,
+      base_snapshot: draft.base_snapshot,
+      now: Date.now(),
+      steps: card.steps.map((s) => ({ ...s, id: crypto.randomUUID() })),
+    })
+    if (draft.card.memory_note)
+      await remember(
+        db,
+        draft.card.memory_note,
+        data.tasks.find((t) => t.id === draft.id)?.goal_id ?? undefined,
+      ).catch(() => {})
+  })
+}
+export function confirmKeepCurrentPlan(
+  db: StorageAdapter,
+  draft: ReplanDraft | ReplanTaskDraft,
+  revisedWeeklyBudgetMin?: number,
+) {
+  return commitReview(draft, () =>
+    db.write('acknowledge_plan_review', {
+      id: draft.id,
+      entity: draft.entity,
+      expected_baseline_at: draft.base_snapshot.replan_baseline_at,
+      now: Date.now(),
+      ...(draft.entity === 'goal' && { revised_weekly_budget_min: revisedWeeklyBudgetMin }),
+    }),
+  )
+}
 export async function remember(db: StorageAdapter, note: MemoryNote, goalId?: string, source?: string) {
   const parsed = memoryNoteSchema.safeParse(note)
   if (!parsed.success || (note.scope === 'goal' && !goalId)) return
@@ -118,6 +220,7 @@ export async function confirmDraft(
           title: skeleton.title.trim(),
           background_summary: skeleton.background_summary,
           horizon: skeleton.horizon ?? null,
+          weekly_budget_min: skeleton.weekly_budget_min,
           feasibility_note: skeleton.feasibility_note ?? null,
           stages,
           stage_id: stages[skeleton.recommended_stage_index].id,
