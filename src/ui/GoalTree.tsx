@@ -16,11 +16,13 @@ import {
   ListTodo,
   Target,
   MessageCircle,
+  FolderOpen,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
 import { useWorkspace, type PlannerTab } from '../orchestrator/useFocusStore'
 import { DraftEditor } from './PlanCards'
 import { ThoughtChat } from './ThoughtChat'
+import { MaterialLibrary } from './MaterialLibrary'
 
 function InlineEdit({
   value,
@@ -616,17 +618,19 @@ export function GoalTree() {
   const goals = w.data.goals.filter((g) => !g.is_deleted)
   const standaloneTasks = w.data.tasks.filter((t) => !t.is_deleted && t.goal_id === null)
   const threadCount = w.data.thought_threads.length
+  const libraryCount = w.data.material_library.length
   const isChat = w.plannerTab === 'chat'
+  const isLibrary = w.plannerTab === 'library'
   const lockHint = w.refining ? '正在调整步骤，请等待完成或先取消本次调整' : undefined
   const targetKey = w.target
     ? `${w.target.goal_id}:${w.target.stage_id ?? ''}:${w.target.task_id ?? ''}`
     : ''
 
   useEffect(() => {
-    if (targetKey && !isChat) {
+    if (targetKey && !isChat && !isLibrary) {
       scrollRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' })
     }
-  }, [targetKey, isChat])
+  }, [targetKey, isChat, isLibrary])
 
   const tabs: {
     key: PlannerTab
@@ -638,6 +642,7 @@ export function GoalTree() {
     { key: 'tasks', label: '眼前的事', icon: ListTodo, count: standaloneTasks.length },
     { key: 'goals', label: '长期目标', icon: Target, count: goals.length },
     { key: 'chat', label: '理清思绪', icon: MessageCircle, count: threadCount, pulse: w.thoughtSending },
+    { key: 'library', label: '资料库', icon: FolderOpen, count: libraryCount },
   ]
 
   return (
@@ -651,7 +656,9 @@ export function GoalTree() {
                 ? '管理眼前要推进的独立事务，随时设为今日焦点。'
                 : w.plannerTab === 'goals'
                   ? '查看多尺度长期路线图、阶段里程碑与节奏安排。'
-                  : '把杂乱念头摊开聊透，有眉目后再带着上下文转入规划。'}
+                  : w.plannerTab === 'library'
+                    ? '集中管理常用文档、项目目录、截图与文字备忘，全部保存在本地。'
+                    : '把杂乱念头摊开聊透，有眉目后再带着上下文转入规划。'}
             </p>
           </div>
           <button
@@ -727,7 +734,7 @@ export function GoalTree() {
         </div>
 
         {/* 规划箱局部展开草案（tasks / goals 下可见） */}
-        {!isChat && (w.target || (w.loading && !w.source && !w.flow)) && (
+        {!isChat && !isLibrary && (w.target || (w.loading && !w.source && !w.flow)) && (
           <motion.section
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -744,11 +751,14 @@ export function GoalTree() {
                 onCancelRefine={w.cancelRefine}
                 canUndoRefine={!!w.previousDraft}
                 onUndoRefine={w.undoRefine}
+                traceSteps={w.traceSteps}
+                evidenceWarning={w.evidenceWarning}
+                activityMessage={w.activity?.message}
               />
             ) : (
               <div className="flex items-center justify-between gap-3">
                 <span role="status" className="muted-text">
-                  正在展开这个阶段的具体步骤…
+                  {w.activity?.message || '正在展开这个阶段的具体步骤…'}
                 </span>
                 <button type="button" className="btn btn-ghost btn-sm" onClick={w.cancel}>
                   取消
@@ -835,6 +845,8 @@ export function GoalTree() {
               ))}
             </div>
           )
+        ) : w.plannerTab === 'library' ? (
+          <MaterialLibrary />
         ) : (
           <ThoughtChat />
         )}

@@ -132,6 +132,9 @@ function Pullback({ view }: { view: CardView }) {
             source={view.id}
             step={view}
             loading={!!view.loading}
+            activityMessage={view.activity?.message}
+            traceSteps={view.traceSteps}
+            evidenceWarning={view.evidenceWarning}
             draft={view.draft}
             cancel={() => send('cancel')}
             confirm={(draft, _exit, card) => send('confirm', { card: card ?? draft.card })}
@@ -234,6 +237,9 @@ function SplitPanel(
     source: string
     step: { title: string; stuck_count: number }
     loading: boolean
+    activityMessage?: string
+    traceSteps?: ReturnType<typeof useWorkspace.getState>['traceSteps']
+    evidenceWarning?: string
     draft?: Draft | null
     split: (id: string, reason?: string) => unknown
     chooseReason: (reason: string) => unknown
@@ -245,7 +251,15 @@ function SplitPanel(
   const step = w.step
 
   const content = w.draft ? (
-    <DraftEditor key={w.draft.id ?? 'draft'} draft={w.draft} confirm={w.confirm} cancel={w.cancel} />
+    <DraftEditor
+      key={w.draft.id ?? 'draft'}
+      draft={w.draft}
+      confirm={w.confirm}
+      cancel={w.cancel}
+      traceSteps={w.traceSteps}
+      evidenceWarning={w.evidenceWarning}
+      activityMessage={w.activityMessage}
+    />
   ) : (
     <div className="flex flex-col gap-5">
       <div className="flex items-start justify-between gap-3">
@@ -264,7 +278,7 @@ function SplitPanel(
       {w.loading ? (
         <div className="flex flex-col gap-4 py-2">
           <span role="status" className="muted-text">
-            正在把这一步拆成 2–3 个极轻的小动作…
+            {w.activityMessage || '正在把这一步拆成 2–3 个极轻的小动作…'}
           </span>
           <div className="split-pieces">
             {[0, 1, 2].map((i) => (
@@ -413,7 +427,12 @@ function FocusStage() {
         <AnimatePresence mode="wait">
           {w.source ? (
             splitStep ? (
-              <SplitPanel key={'split-' + w.source} {...w} step={splitStep} />
+              <SplitPanel
+                key={'split-' + w.source}
+                {...w}
+                activityMessage={w.activity?.message}
+                step={splitStep}
+              />
             ) : (
               <motion.section
                 key="split-missing"
@@ -805,8 +824,8 @@ function SettingsDrawer() {
                   )}
                 </div>
 
-                <p className="subtle-text m-0 pt-1">
-                  使用 AI 梳理或拆解步骤时，会把当前输入的任务、背景和习惯偏好发送给 DeepSeek 处理（可能产生 API 费用）。关闭后立刻停止发送，本地计时照常使用。
+                <p className="subtle-text m-0 pt-1 leading-relaxed">
+                  开启 AI 联网并主动调用 AI 时，个人档案摘要、本次附加的材料，以及开启「允许 AI 查阅资料库」后按需翻阅到的本地资料库节选（图片仅做压缩，不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥）会发往你配置的 DeepSeek API（可能产生费用）。基于资料生成的回复、计划与 AI 记忆会保存在本地历史记录中，并可能随后续对话引用或随备份导出，你可随时在界面单独编辑或删除。关闭后立刻停止外发，本地计时照常使用。
                 </p>
                 <button
                   type="button"

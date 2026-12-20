@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import {
   AlertTriangle,
@@ -14,11 +14,21 @@ import {
 } from 'lucide-react'
 import type { InteractiveWidget } from '../domain/widgets'
 
+export interface CanvasDraftState {
+  hasSelection: boolean
+  hasSlider: boolean
+  sliderDirty: boolean
+  summaryText: string
+  structuredPayload: Record<string, unknown>
+}
+
 export interface DynamicCanvasProps {
   widgets: InteractiveWidget[]
   disabled?: boolean
   readOnly?: boolean
+  hideSubmitBar?: boolean
   submitLabel?: string
+  onDraftChange?: (draft: CanvasDraftState) => void
   onSubmit?: (summaryText: string, structuredPayload: Record<string, unknown>) => void
 }
 
@@ -110,10 +120,14 @@ export function DynamicCanvas({
   widgets,
   disabled = false,
   readOnly = false,
+  hideSubmitBar = false,
   submitLabel = '确认以上选择并继续',
+  onDraftChange,
   onSubmit,
 }: DynamicCanvasProps) {
   const locked = disabled || readOnly
+  const onDraftChangeRef = useRef(onDraftChange)
+  onDraftChangeRef.current = onDraftChange
 
   // chip_matrix: key = `${widgetIdx}:${group.id}` -> selected options
   const [chipSelected, setChipSelected] = useState<Record<string, string[]>>({})
@@ -130,6 +144,7 @@ export function DynamicCanvas({
     return map
   }, [widgets])
   const [sliderValues, setSliderValues] = useState<Record<string, number>>(initialSliders)
+  const [sliderDirty, setSliderDirty] = useState(false)
 
   // tradeoff_cards: key = widgetIdx -> option id
   const [tradeoffSelected, setTradeoffSelected] = useState<Record<number, string>>({})
@@ -150,27 +165,10 @@ export function DynamicCanvas({
     })
   }
 
-  const selectionCount = useMemo(() => {
-    let count = 0
-    widgets.forEach((w, wi) => {
-      if (w.kind === 'chip_matrix') {
-        for (const g of w.groups) {
-          const key = `${wi}:${g.id}`
-          if ((chipSelected[key]?.length ?? 0) > 0 || (chipCustom[key]?.trim().length ?? 0) > 0) count++
-        }
-      } else if (w.kind === 'tradeoff_cards') {
-        if (tradeoffSelected[wi]) count++
-      }
-    })
-    return count
-  }, [widgets, chipSelected, chipCustom, tradeoffSelected])
-
-  const canSubmit = !locked && hasInteractive && (selectionCount > 0 || hasSlider)
-
-  function handleSubmit() {
-    if (!canSubmit || !onSubmit) return
+  const draftState = useMemo<CanvasDraftState>(() => {
     const summaryParts: string[] = []
     const payload: Record<string, unknown> = {}
+    let selectionCount = 0
 
     widgets.forEach((w, wi) => {
       if (w.kind === 'chip_matrix') {
@@ -180,6 +178,7 @@ export function DynamicCanvas({
           const custom = chipCustom[key]?.trim() ?? ''
           const items = custom ? [...picked, custom] : picked
           if (items.length === 0) continue
+          selectionCount++
           summaryParts.push(`${g.label}：${items.join('、')}`)
           payload[g.id] = g.multi ? items : items.join(' / ')
         }
@@ -204,15 +203,31 @@ export function DynamicCanvas({
         const selectedId = tradeoffSelected[wi]
         const opt = w.options.find((o) => o.id === selectedId)
         if (opt) {
+          selectionCount++
           summaryParts.push(`选择方案「${opt.title}」（${opt.commitment}）`)
           payload.tradeoff = opt.title
         }
       }
     })
 
-    const summaryText = summaryParts.join('；').trim()
-    if (!summaryText) return
-    onSubmit(summaryText, payload)
+    return {
+      hasSelection: selectionCount > 0,
+      hasSlider,
+      sliderDirty,
+      summaryText: summaryParts.join('；').trim(),
+      structuredPayload: payload,
+    }
+  }, [widgets, chipSelected, chipCustom, sliderValues, sliderDirty, tradeoffSelected, hasSlider])
+
+  useEffect(() => {
+    onDraftChangeRef.current?.(draftState)
+  }, [draftState])
+
+  const canSubmit = !locked && hasInteractive && (draftState.hasSelection || hasSlider)
+
+  function handleSubmit() {
+    if (!canSubmit || !onSubmit || !draftState.summaryText) return
+    onSubmit(draftState.summaryText, draftState.structuredPayload)
   }
 
   if (widgets.length === 0) return null
@@ -340,6 +355,7 @@ export function DynamicCanvas({
                         style={{ '--slider-pct': `${pct}%` } as React.CSSProperties}
                         onChange={(e) => {
                           const next = Number(e.target.value)
+                          setSliderDirty(true)
                           setSliderValues((prev) => ({ ...prev, [`${wi}:${slider.id}`]: next }))
                         }}
                       />
@@ -479,11 +495,11 @@ export function DynamicCanvas({
         )
       })}
 
-      {!readOnly && hasInteractive && onSubmit && (
+      {!readOnly && !hideSubmitBar && hasInteractive && onSubmit && (
         <div className="canvas-submit-bar">
           <span className="subtle-text inline-flex items-center gap-1.5">
             <Sparkles size={12} style={{ color: 'var(--accent-solid)' }} />
-            {canSubmit ? '选好后一键提交给教练继续推演' : '点选上方选项或调整滑块后提交'}
+            {canSubmit ? '选好后一键提交继续' : '点选上方选项或调整滑块后提交'}
           </span>
           <button
             type="button"
