@@ -43,7 +43,21 @@ export function imageSize(bytes: Uint8Array) {
   const magic = String.fromCharCode(...bytes.subarray(0, 16))
   if (magic.startsWith('\x89PNG\r\n\x1a\n') && magic.endsWith('IHDR'))
     return boundedImage(v.getUint32(16), v.getUint32(20))
-  if (/^GIF8[79]a/.test(magic)) return boundedImage(u(6), u(8))
+  if (/^GIF8[79]a/.test(magic)) {
+    ensure(bytes.length >= 13)
+    const screen = boundedImage(u(6), u(8))
+    const packed = bytes[10]
+    let i = 13 + (packed & 0x80 ? 3 * (2 << (packed & 7)) : 0)
+    while (bytes[i] === 0x21) {
+      i += 2 // extension introducer and label
+      while (bytes[i]) i += 1 + bytes[i]
+      ensure(bytes[i++] === 0)
+    }
+    ensure(bytes[i] === 0x2c && i + 10 <= bytes.length)
+    const [w, h] = boundedImage(u(i + 5), u(i + 7))
+    boundedImage(u(i + 1) + w, u(i + 3) + h)
+    return screen
+  }
   if (magic.startsWith('BM'))
     return v.getUint32(14, true) === 12
       ? boundedImage(u(18), u(20))
@@ -83,7 +97,8 @@ function encodeImage(canvas: HTMLCanvasElement, limit: number) {
 async function image(file: File) {
   ensure(file.size <= 20 * MiB, '图片超过 20 MB，请缩小后再添加')
   const head = new Uint8Array(await file.slice(0, 64 * KiB).arrayBuffer())
-  imageSize(head)
+  // GIF extensions before the first frame can exceed the usual header window.
+  imageSize(head[0] === 0x47 && file.size > head.length ? new Uint8Array(await file.arrayBuffer()) : head)
   const mime = ({ 137: 'image/png', 255: 'image/jpeg', 82: 'image/webp' } as Record<number, string>)[head[0]]
   const bitmap = await createImageBitmap(file)
   try {

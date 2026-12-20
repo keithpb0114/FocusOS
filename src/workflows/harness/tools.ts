@@ -269,8 +269,10 @@ export async function executeTool(
         if (source?.kind === 'image' && scope.attachedSourceIds.has(a.source_id) && !scope.requiredSourceIds.has(a.source_id)) {
           const images = directContent(source)?.images
           if (images) return done([{
-            id, mode: 'full',
-            text: `该图片（共 ${images.length} 段高清图）已直接附在用户消息中，请直接查看图片内容`,
+            id,
+            mode: source.truncated ? 'partial' : 'full',
+            truncated: !!source.truncated,
+            text: `该图片（共 ${images.length} 段高清图）已直接附在用户消息中，请直接查看图片内容。${source.parse_warning ?? ''}`,
           }])
         }
         const r = await host.readExcerpt(

@@ -324,6 +324,22 @@ it('AC-07 越权、无效、重复和超出并行数都闭合 ID，先脱敏再�
 const tiles = ['data:image/png;base64,AAAA', 'data:image/webp;base64,BBBB', 'data:image/jpeg;base64,CCCC']
 const blocks = tiles.map((url) => ({ type: 'image_url', image_url: { url } }))
 
+it('截断长图直注后再次翻阅仍保留截断证据和提示', async () => {
+  const { post, options, run, body, host } = setup()
+  const warning = '仅截取前 4 段，尾部未覆盖'
+  options.scope = createHarnessScope([{
+    ...a, kind: 'image', image_data_urls: [...tiles, tiles[0]], truncated: true, parse_warning: warning,
+  }])
+  post.mockResolvedValueOnce(tools(call('read')))
+  const result = await run()
+  expect(host.readExcerpt).not.toHaveBeenCalled()
+  expect(sourcePayload(body(1).messages.at(-1).content)).toMatchObject({
+    coverage: 'partial', truncated: true, content: expect.stringContaining(warning),
+  })
+  expect(result.traceSteps[0].status).toBe('partial')
+  expect(result.evidenceSummary[0]).toMatchObject({ direct_injected: true, state: 'truncated' })
+})
+
 it('长图全部直注，翻阅已附图片不重复读取或显示未命中', async () => {
   const { post, options, run, body, host } = setup()
   options.scope = createHarnessScope([{ ...a, kind: 'image', image_data_urls: tiles, image_data_url: tiles[0] }])

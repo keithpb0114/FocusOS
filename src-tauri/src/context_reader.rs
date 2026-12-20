@@ -241,6 +241,25 @@ mod tests {
         assert!(office(&bomb).is_err());
     }
     #[test]
+    fn gif_first_frame_is_bounded_before_decode() {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend_from_slice(&[
+            10, 0, 10, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x21, 0xfe, 2, 1, 2, 1, 3, 0, 0x2c,
+            0, 0, 0, 0, 10, 0, 10, 0, 0,
+        ]);
+        check_gif_frame(&gif).unwrap();
+        assert!(check_gif_frame(&gif[..gif.len() - 1]).is_err());
+        gif[32..34].copy_from_slice(&5000u16.to_le_bytes());
+        gif[34..36].copy_from_slice(&5001u16.to_le_bytes());
+        assert_eq!(
+            Source::image("bad.gif", &gif).err().as_deref(),
+            Some("图片尺寸过大或无法识别")
+        );
+        gif[34..36].copy_from_slice(&5000u16.to_le_bytes());
+        gif[28] = 1;
+        assert!(check_gif_frame(&gif).is_err());
+    }
+    #[test]
     fn images_keep_png_and_slice_with_overlap() {
         for (w, h, count) in [
             (800, 600, 1),
@@ -866,6 +885,32 @@ fn office(path: &Path) -> Out<String> {
     Ok(out)
 }
 
+fn check_gif_frame(bytes: &[u8]) -> Out<()> {
+    let packed = *bytes.get(10).ok_or(WARNING)?;
+    let mut i = 13;
+    if packed & 0x80 != 0 {
+        i += 3 * (2 << (packed & 7));
+    }
+    while bytes.get(i) == Some(&0x21) {
+        i += 2; // extension introducer and label
+        loop {
+            let size = usize::from(*bytes.get(i).ok_or(WARNING)?);
+            i += 1 + size;
+            if size == 0 {
+                break;
+            }
+        }
+    }
+    let descriptor = bytes.get(i..i + 10).ok_or(WARNING)?;
+    check(descriptor[0] == 0x2c)?;
+    let field = |n: usize| u64::from(u16::from_le_bytes([descriptor[n], descriptor[n + 1]]));
+    let (left, top, w, h) = (field(1), field(3), field(5), field(7));
+    if w == 0 || h == 0 || w * h > 25_000_000 || (left + w) * (top + h) > 25_000_000 {
+        return Err("图片尺寸过大或无法识别".into());
+    }
+    Ok(())
+}
+
 fn image_url(format: &str, bytes: &[u8]) -> String {
     format!("data:image/{format};base64,{}", STANDARD.encode(bytes))
 }
@@ -1486,6 +1531,9 @@ impl Source {
         }
         let reader = safe(ImageReader::new(Cursor::new(bytes)).with_guessed_format())?;
         let format = reader.format().ok_or(WARNING)?;
+        if format == ImageFormat::Gif {
+            check_gif_frame(bytes)?;
+        }
         let (w, h) = safe(reader.into_dimensions())?;
         if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 25_000_000 {
             return Err("图片尺寸过大或无法识别".into());

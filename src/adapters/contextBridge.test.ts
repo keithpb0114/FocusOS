@@ -323,6 +323,30 @@ it('Office 流式回调读取、超限拒绝；图片头在解码前拦截', asy
   expect(() => imageSize(pngHead(5000, 5001))).toThrow()
 })
 
+it('GIF 小画布不能绕过首帧尺寸和偏移校验，解码前拒绝', async () => {
+  const gif = new Uint8Array([
+    ...strToU8('GIF89a'), 10, 0, 10, 0, 0x80, 0, 0,
+    0, 0, 0, 255, 255, 255, 0x21, 0xfe, 2, 1, 2, 1, 3, 0,
+    0x2c, 0, 0, 0, 0, 10, 0, 10, 0, 0,
+  ])
+  expect(imageSize(gif)).toEqual([10, 10])
+  expect(() => imageSize(gif.slice(0, -1))).toThrow()
+  const v = new DataView(gif.buffer)
+  v.setUint16(32, 5000, true)
+  v.setUint16(34, 5001, true)
+  const decode = vi.fn()
+  vi.stubGlobal('createImageBitmap', decode)
+  try {
+    await expect(context.registerImage(new File([gif], 'bad.gif'))).rejects.toThrow('图片尺寸过大')
+    expect(decode).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  v.setUint16(34, 5000, true)
+  gif[28] = 1
+  expect(() => imageSize(gif)).toThrow('图片尺寸过大')
+})
+
 function pngHead(width: number, height: number) {
   const head = new Uint8Array(24)
   head.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82])
