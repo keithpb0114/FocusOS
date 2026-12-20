@@ -23,6 +23,14 @@ it('凭据与多行私钥先整体脱敏，截断私钥不能泄漏，搜索与�
   await context.revoke([source.id])
   await expect(context.readExcerpt(source.id)).rejects.toThrow()
 })
+it.each(['password=hidden', '/home/alice/file'])('脱敏占位符不能被偏移或长度切成证据：%s', async (value) => {
+  const source = await context.registerPaste(value)
+  expect(source.preview_text).toMatch(/^\[(已隐去|本机路径)\]$/)
+  expect((await context.readExcerpt(source.id, undefined, 1)).text).toBe('')
+  expect((await context.readExcerpt(source.id, undefined, 0, 3)).text).toBe('')
+  const mixed = await context.registerPaste(value + '\n正文')
+  expect((await context.readExcerpt(mixed.id, undefined, 1)).text.trim()).toBe('正文')
+})
 it('资料库独立白名单、旧档案兼容、导入清空路径和同 ID 内存授权', async () => {
   let value = ''
   const db = new BrowserStorageAdapter({
@@ -99,7 +107,7 @@ it('ZIP 流式解压、目录过滤、超膨胀和代码大小边界', async () 
       'bomb.txt': 'A'.repeat(100000),
     }),
   ])
-  expect(await context.listEntries(m.id)).toEqual(['ok.md', 'bomb.txt'])
+  expect(await context.listEntries(m.id)).toEqual({ entries: ['ok.md', 'bomb.txt'], truncated: false })
   expect((await context.readExcerpt(m.id, 'ok.md')).text).toContain('文档')
   expect(await context.searchText(m.id, 'inner_private')).toEqual([])
   await expect(context.readExcerpt(m.id, 'bomb.txt')).rejects.toThrow()
@@ -111,6 +119,15 @@ it('ZIP 流式解压、目录过滤、超膨胀和代码大小边界', async () 
   expect(code.truncated).toBe(true)
   expect(await context.searchText(code.id, 'tail')).toEqual([])
   expect(pdf.parse_warning).toContain('桌面版')
+})
+it('121 项目录和深度限制均显式返回截断标志', async () => {
+  const [folder] = await context.registerFiles([
+    zip(Object.fromEntries(Array.from({ length: 121 }, (_, i) => ['src/' + i + '.ts', 'ok']))),
+  ])
+  const listing = await context.listEntries(folder.id)
+  expect(listing.entries).toHaveLength(120)
+  expect(listing.truncated).toBe(true)
+  expect(await context.listEntries(folder.id, '', 1)).toEqual({ entries: [], truncated: true })
 })
 it('浏览器文件夹跳过黑名单和深层目录，列表与搜索分开限额', async () => {
   const files = [
@@ -126,7 +143,9 @@ it('浏览器文件夹跳过黑名单和深层目录，列表与搜索分开限�
   })
   const [folder] = await context.registerFiles(files)
   expect(folder.entry_count).toBe(125)
-  expect(await context.listEntries(folder.id)).toHaveLength(120)
+  const listing = await context.listEntries(folder.id)
+  expect(listing.entries).toHaveLength(120)
+  expect(listing.truncated).toBe(true)
   expect(await context.searchText(folder.id, 'hidden')).toEqual([])
   expect(await context.searchText(folder.id, '124.ts')).toHaveLength(1)
   await expect(context.readExcerpt(folder.id, '../outside')).rejects.toThrow()

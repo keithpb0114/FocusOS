@@ -653,9 +653,20 @@ export function MaterialLibrary() {
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
     if (!files.length) return
+    const initialTarget = useWorkspace.getState().activeContextTarget
+    const isSameTarget = () => {
+      const current = useWorkspace.getState().activeContextTarget
+      return (
+        current.scope === initialTarget.scope &&
+        current.threadId === initialTarget.threadId &&
+        current.generation === initialTarget.generation
+      )
+    }
     setImageTipVisible(true)
     for (const file of files) {
-      await w.addContextImage(file)
+      if (!isSameTarget()) break
+      const ok = await w.addContextImage(file)
+      if (!ok || !isSameTarget()) break
     }
   }
 

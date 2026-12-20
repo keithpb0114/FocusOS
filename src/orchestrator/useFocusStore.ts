@@ -289,7 +289,15 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       patch.activeContextTarget = { ...target, generation: current.generation + 1 }
       patch.dragHover = false
     }
+    const abandoned =
+      current.scope === 'planning' &&
+      target.scope !== 'planning' &&
+      !isMainPlanningBusy(before) &&
+      !patch.planningSources &&
+      before.planningSources.length
+    if (abandoned) patch.planningSources = []
     update(patch)
+    if (abandoned) release(before.planningSources)
     if (patch.activeContextTarget)
       void contextBridge
         .setDropTarget(patch.activeContextTarget)
@@ -1428,6 +1436,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     }
     stopMain()
     set({
+      planningSources: [],
       ...locationFor('今日焦点'),
       settingsOpen: false,
       composeOpen: true,
@@ -1449,6 +1458,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       evidenceWarning: undefined,
       error: '',
     })
+    release(s.planningSources)
     renewTarget()
     return true
   }
@@ -1633,7 +1643,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       changeMaterial(id, () => db.write('delete_library_material', { id })),
     relinkLibraryMaterial: (id: string) => changeMaterial(id, () => contextBridge.relink(id)),
     previewMaterial: (id: string, subpath?: string) => contextBridge.readExcerpt(id, subpath, 0, 2000),
-    listMaterialEntries: (id: string, subpath?: string) => contextBridge.listEntries(id, subpath),
+    listMaterialEntries: async (id: string, subpath?: string) =>
+      (await contextBridge.listEntries(id, subpath)).entries,
     editBelief,
     removeBelief: (key: string) => editBelief(key, ''),
     stepBackPlanning,
@@ -1980,6 +1991,10 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       const { data } = get()
       if (guard.locked || get().waiting) return set({ error: '请先处理当前计时' })
       if (isMainPlanningBusy(get())) return set({ error: '请先完成或取消当前草案' })
+      const previousSources = get().planningSources
+      set({ planningSources: [] })
+      release(previousSources)
+      renewTarget()
       const goal = data.goals.find((g) => g.id === goal_id)!
       const stage = data.stages.find((s) => s.id === stage_id)
       const spec = task_id

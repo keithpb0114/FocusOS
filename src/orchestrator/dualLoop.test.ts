@@ -64,14 +64,14 @@ async function setup() {
     })
     return { ready: () => vi.waitFor(() => expect(signal).toBeDefined()), aborted: () => signal.aborted }
   }
-  async function goal() {
+  async function goal(exit: 'today' | 'later' = 'today') {
     respond(coach)
     await w.begin('long_term_goal', '写报告')
     respond(skeleton)
     await w.answer('时间明确', true)
     respond(detail)
     await w.refine(skeleton)
-    await w.confirm(state().draft!, 'today')
+    await w.confirm(state().draft!, exit)
     const data = state().data
     return {
       taskId: data.tasks[0].id,
@@ -141,6 +141,63 @@ it('W1 直注档案、短文，必查长文经受控工具取得，活动与脚�
   expect(JSON.stringify(state().flow)).not.toMatch(/重要正文|仅同轮/)
   w.cancel()
   await expect(contextBridge.readExcerpt(short.id)).rejects.toThrow()
+})
+it('必查材料全文脱敏后从偏移 1 读取，成品仍被拦截并提示缺失正文', async () => {
+  const { w, state, post, respond } = await setup()
+  await w.addContextPaste('password=hidden', '脱敏材料')
+  const [source] = state().planningSources
+  const tool = {
+    id: 'offset',
+    type: 'function',
+    function: {
+      name: 'read_attached_excerpt',
+      arguments: JSON.stringify({ source_id: source.id, start_offset: 1 }),
+    },
+  }
+  post.mockResolvedValueOnce(Response.json({
+    choices: [{ message: { content: null, reasoning_content: '查阅', tool_calls: [tool] } }],
+  }))
+  respond(action)
+  respond(action)
+  await w.begin('single_task', '写报告')
+  expect(state().draft).toBeNull()
+  expect(state().traceSteps).toMatchObject([{ status: 'empty' }])
+  expect(state().evidenceWarning).toContain('脱敏材料')
+})
+it.each(['navigate', 'openPlanner', 'expand'] as const)('首页未提交材料不随 %s 进入无关阶段', async (via) => {
+  const { w, state, goal, contextBridge, respond, body } = await setup()
+  const { goalId } = await goal('later')
+  const stage = state().data.stages.find((s) => s.status === 'unexpanded')!
+  w.navigate('今日焦点')
+  w.setAllowLibraryAccess(false)
+  expect(state().composeOpen).toBe(false)
+  await w.addContextPaste('仅供首页的私有材料')
+  const [source] = state().planningSources
+  if (via === 'navigate') w.navigate('目标清单')
+  if (via === 'openPlanner') w.openPlanner('goals')
+  if (via !== 'expand') expect(state().planningSources).toEqual([])
+  respond(detail)
+  await w.expand(goalId, stage.id)
+  expect(state().draft?.target?.goal_id).toBe(goalId)
+  expect(JSON.stringify(body())).not.toContain('仅供首页的私有材料')
+  expect(state().planningSources).toEqual([])
+  await expect(contextBridge.readExcerpt(source.id)).rejects.toThrow()
+})
+it('新重评不继承首页材料，进入重评后显式挂载的材料跨导航保留', async () => {
+  const { w, state, goal, contextBridge } = await setup()
+  const { goalId, taskId } = await goal('later')
+  for (const open of [() => w.openReplanGoal(goalId), () => w.openReplanTask(taskId)]) {
+    w.navigate('今日焦点')
+    await w.addContextPaste('旧材料')
+    const [old] = state().planningSources
+    expect(open()).toBe(true)
+    expect(state().planningSources).toEqual([])
+    await expect(contextBridge.readExcerpt(old.id)).rejects.toThrow()
+    await w.addContextPaste('重评材料')
+    w.openPlanner('goals')
+    expect(state().planningSources).toHaveLength(1)
+    w.cancel()
+  }
 })
 it('原生拖放校验代际，资料库开关关闭仍可显式挂载；删除先中止在途请求', async () => {
   const { w, state, bridge, contextBridge, slow, respond, body } = await setup()

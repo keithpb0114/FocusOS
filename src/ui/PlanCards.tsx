@@ -510,9 +510,20 @@ export function ContextMaterialsBar({
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
     if (!files.length) return
+    const initialTarget = useWorkspace.getState().activeContextTarget
+    const isSameTarget = () => {
+      const current = useWorkspace.getState().activeContextTarget
+      return (
+        current.scope === initialTarget.scope &&
+        current.threadId === initialTarget.threadId &&
+        current.generation === initialTarget.generation
+      )
+    }
     onImageAdded()
     for (const file of files) {
-      await w.addContextImage(file)
+      if (!isSameTarget()) break
+      const ok = await w.addContextImage(file)
+      if (!ok || !isSameTarget()) break
     }
   }
 
@@ -2496,11 +2507,13 @@ function formatBudgetLabel(min?: number | null) {
 function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
   const w = useWorkspace()
   const isKeep = draft.card.recommendation === 'keep_current'
+  const baseWeeklyBudget = draft.base_snapshot.weekly_budget_min
   const [horizon, setHorizon] = useState(draft.card.horizon ?? draft.base_snapshot.horizon ?? '')
   const [feasibility, setFeasibility] = useState(draft.card.feasibility_note ?? '')
   const [weeklyBudgetText, setWeeklyBudgetText] = useState(
-    String(draft.card.weekly_budget_min ?? draft.base_snapshot.weekly_budget_min ?? ''),
+    String(isKeep ? (baseWeeklyBudget ?? '') : (draft.card.weekly_budget_min ?? baseWeeklyBudget ?? '')),
   )
+  const [budgetCalibrated, setBudgetCalibrated] = useState(false)
   const [stages, setStages] = useState(
     () =>
       draft.card.stages?.map((s) => ({
@@ -2514,9 +2527,14 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
+    const keepMode = draft.card.recommendation === 'keep_current'
+    const baseBudget = draft.base_snapshot.weekly_budget_min
     setHorizon(draft.card.horizon ?? draft.base_snapshot.horizon ?? '')
     setFeasibility(draft.card.feasibility_note ?? '')
-    setWeeklyBudgetText(String(draft.card.weekly_budget_min ?? draft.base_snapshot.weekly_budget_min ?? ''))
+    setWeeklyBudgetText(
+      String(keepMode ? (baseBudget ?? '') : (draft.card.weekly_budget_min ?? baseBudget ?? '')),
+    )
+    setBudgetCalibrated(false)
     setStages(
       draft.card.stages?.map((s) => ({
         title: s.title,
@@ -2535,6 +2553,7 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
     return Number.isInteger(n) && n >= 1 && n <= 10080 ? n : NaN
   })()
   const budgetInvalid = Number.isNaN(parsedBudget)
+  const keepBudgetInvalid = isKeep && budgetCalibrated && budgetInvalid
   const adjustInvalid =
     budgetInvalid ||
     stages.length < 1 ||
@@ -2542,10 +2561,16 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
     stages.some((s) => !s.title.trim())
 
   async function handleKeep() {
-    if (busy || budgetInvalid) return
+    if (busy || keepBudgetInvalid) return
     setSaving(true)
     try {
-      await w.confirmKeepCurrentPlan(draft, parsedBudget)
+      if (!isKeep) {
+        await w.confirmKeepCurrentPlan(draft)
+        return
+      }
+      const revisedWeeklyBudgetMin =
+        budgetCalibrated && parsedBudget !== undefined ? parsedBudget : undefined
+      await w.confirmKeepCurrentPlan(draft, revisedWeeklyBudgetMin)
     } finally {
       setSaving(false)
     }
@@ -2626,31 +2651,61 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
             <p className="muted-text m-0 leading-relaxed">{draft.card.feasibility_note}</p>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <label className="flex flex-wrap items-center gap-2 text-[12.5px]" style={{ color: 'var(--text-2)' }}>
-              <span>顺手校准每周预算（分钟，选填）</span>
-              <input
-                type="number"
-                min={1}
-                max={10080}
-                disabled={busy}
-                aria-label="校准每周投入预算分钟数"
-                className="field-input text-center tabular-nums"
-                style={{ width: 92, padding: '6px 8px', fontSize: 13 }}
-                placeholder="如 300"
-                value={weeklyBudgetText}
-                onChange={(e) => setWeeklyBudgetText(e.target.value)}
-              />
-            </label>
-            {parsedBudget && !budgetInvalid && (
-              <span className="subtle-text">{formatBudgetLabel(parsedBudget)}</span>
+          <div className="flex flex-col gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                className="inline-flex cursor-pointer items-center gap-2 text-[12.5px] select-none"
+                style={{ color: 'var(--text-2)' }}
+              >
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={budgetCalibrated}
+                  onChange={(e) => {
+                    const checked = e.target.checked
+                    setBudgetCalibrated(checked)
+                    if (!checked) {
+                      setWeeklyBudgetText(String(baseWeeklyBudget ?? ''))
+                    }
+                  }}
+                  style={{ accentColor: 'var(--accent-solid)' }}
+                />
+                <span>顺手校准每周预算</span>
+              </label>
+              {!budgetCalibrated && (
+                <span className="subtle-text">
+                  {baseWeeklyBudget ? `当前：${formatBudgetLabel(baseWeeklyBudget)}` : '当前未设置预算'}
+                </span>
+              )}
+            </div>
+            {budgetCalibrated && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pl-5">
+                <label className="flex flex-wrap items-center gap-2 text-[12.5px]" style={{ color: 'var(--text-2)' }}>
+                  <span>每周投入（分钟）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    disabled={busy}
+                    aria-label="校准每周投入预算分钟数"
+                    className="field-input text-center tabular-nums"
+                    style={{ width: 92, padding: '6px 8px', fontSize: 13 }}
+                    placeholder="如 300"
+                    value={weeklyBudgetText}
+                    onChange={(e) => setWeeklyBudgetText(e.target.value)}
+                  />
+                </label>
+                {parsedBudget && !budgetInvalid && (
+                  <span className="subtle-text">{formatBudgetLabel(parsedBudget)}</span>
+                )}
+              </div>
+            )}
+            {keepBudgetInvalid && (
+              <span className="pl-5 text-xs" style={{ color: 'var(--danger-text)' }}>
+                每周预算请输入 1 到 10080 之间的整数分钟，或留空保持不变。
+              </span>
             )}
           </div>
-          {budgetInvalid && (
-            <span className="text-xs" style={{ color: 'var(--danger-text)' }}>
-              每周预算请输入 1 到 10080 之间的整数分钟，或留空保持不变。
-            </span>
-          )}
         </div>
       ) : (
         <fieldset disabled={busy} className="m-0 flex flex-col gap-3.5 border-0 p-0">
@@ -2843,7 +2898,7 @@ function ReplanGoalReviewCard({ draft }: { draft: ReplanDraft }) {
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy || budgetInvalid}
+              disabled={busy || keepBudgetInvalid}
               onClick={() => void handleKeep()}
             >
               <Check size={14} />

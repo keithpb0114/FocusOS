@@ -118,15 +118,14 @@ export class ToolBudget {
     let partial = !!result.failedIds?.length
     for (const part of result.parts) {
       const clean = redactContext(part.text)
-      if (!substantive(clean)) continue
       const prefix = (out ? '\n' : '') + (part.id ? '[' + part.id + '] ' : '')
       const space = room - out.length - prefix.length
       if (space <= 0) {
         partial = true
         break
       }
+      if (!substantive(clean, space)) continue
       const body = clean.slice(0, space)
-      if (!substantive(body)) continue
       const clipped = !!part.truncated || body.length < clean.length
       out += prefix + body
       partial ||= clipped || part.mode === 'partial'
@@ -211,15 +210,21 @@ export async function executeTool(
               })),
           )
         }
-        const entries = await host.listEntries(
+        const listing = await host.listEntries(
           args.source_id,
           args.subpath ?? '',
           args.max_depth ?? 4,
           signal,
         )
-        return done([
-          { text: entries.slice(0, 120).join('\n'), mode: 'list', id, truncated: entries.length > 120 },
-        ])
+        // Offline evaluation hosts may supply an uncapped array.
+        const { entries, truncated } = Array.isArray(listing) ? { entries: listing, truncated: false } : listing
+        const partial = truncated || entries.length > 120
+        if (partial) {
+          trace.status = 'partial'
+          trace.label += '（已截断）'
+        }
+        const text = (partial ? '（目录已截断）\n' : '') + entries.slice(0, 120).join('\n')
+        return done([{ text, mode: 'list', id, truncated: partial }])
       }
       case 'read_attached_excerpt': {
         const a = schemas[name].parse(raw)

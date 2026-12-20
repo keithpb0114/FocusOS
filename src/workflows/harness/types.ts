@@ -40,7 +40,9 @@ export interface HarnessScope {
 }
 
 export interface HarnessToolHost {
-  listEntries(id: string, subpath: string, maxDepth: number, signal: AbortSignal): Promise<string[]>
+  listEntries(id: string, subpath: string, maxDepth: number, signal: AbortSignal): Promise<
+    { entries: string[]; truncated: boolean } | string[]
+  >
   readExcerpt(
     id: string,
     subpath: string | undefined,

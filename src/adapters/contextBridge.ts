@@ -103,10 +103,12 @@ function directory(bytes: Uint8Array, office: boolean) {
   while (end >= 0 && end >= bytes.length - 65557 && n(end) !== 0x06054b50) end--
   ensure(end >= 0 && n(end) === 0x06054b50 && u(end + 10) <= 500)
   const entries = new Map<string, Entry>()
+  let truncated = u(end + 10) > 400
   let i = n(end + 16)
   for (let k = 0; k < u(end + 10); k++) {
     ensure(n(i) === 0x02014b50)
     const name = new TextDecoder().decode(bytes.subarray(i + 46, i + 46 + u(i + 28)))
+    if (name.split('/').length > 4) truncated = true
     const local = n(i + 42),
       packed = n(i + 20),
       size = n(i + 24),
@@ -125,7 +127,7 @@ function directory(bytes: Uint8Array, office: boolean) {
     }
     i += 46 + u(i + 28) + u(i + 30) + u(i + 32)
   }
-  return entries
+  return { entries, truncated }
 }
 function unpack(bytes: Uint8Array, e: Entry, limit: number, charge: (n: number) => void, partial = false) {
   const { offset, packed, size, method } = e
@@ -156,7 +158,7 @@ function unpack(bytes: Uint8Array, e: Entry, limit: number, charge: (n: number) 
 function officeText(bytes: Uint8Array) {
   let total = 0
   const chunks: string[] = []
-  for (const [path, e] of directory(bytes, true)) {
+  for (const [path, e] of directory(bytes, true).entries) {
     const xml = text(
       unpack(bytes, e, 2 * MiB, (n) => {
         total += n
@@ -186,10 +188,20 @@ function get(id: string) {
   ensure(s, '资料已失效，请重新关联')
   return s
 }
+// Only emit whole redaction markers, including at offset and budget boundaries.
+function excerpt(text: string, start: number, end: number) {
+  for (const match of text.matchAll(/\[已隐去\]|\[本机路径\]/g)) {
+    const left = match.index, right = left + match[0].length
+    if (left >= end) break
+    if (left < start && start < right) start = right
+    if (left < end && end < right) end = left
+  }
+  return text.slice(start, end)
+}
 function register(s: Source, body?: string, limit = 60000) {
   if (body !== undefined) {
     const clean = redactContext(body)
-    s.body = clean.slice(0, limit)
+    s.body = excerpt(clean, 0, limit)
     s.meta.redacted = body !== clean
     s.meta.truncated = !!s.meta.truncated || clean.length > limit
     s.meta.preview_text = s.body.slice(0, 2000)
@@ -222,9 +234,9 @@ async function registerFile(file: File) {
     ensure(file.size <= (zip ? 15 : 10) * MiB)
     const bytes = new Uint8Array(await file.arrayBuffer())
     if (!zip) return register({ meta: m }, officeText(bytes))
-    const entries = directory(bytes, false)
+    const { entries, truncated } = directory(bytes, false)
     return register({
-      meta: { ...m, kind: 'archive', summary: entries.size + ' 项资料', entry_count: entries.size },
+      meta: { ...m, kind: 'archive', truncated, summary: entries.size + ' 项资料', entry_count: entries.size },
       zip: { bytes, entries, used: 0, cache: new Map() },
     })
   }
@@ -235,11 +247,13 @@ function registerFolder(files: File[]) {
   const root = files[0]?.webkitRelativePath.split('/')[0]
   ensure(root && safe(root))
   const map = new Map<string, File>()
+  let truncated = files.length > 400
   for (const f of files.slice(0, 400)) {
     const path = f.webkitRelativePath.slice(root.length + 1)
+    if (path.split('/').length > 4) truncated = true
     if (f.webkitRelativePath.startsWith(root + '/') && safe(path) && !archive.test(path)) map.set(path, f)
   }
-  return folderSource(root, map, files.length > 400)
+  return folderSource(root, map, truncated)
 }
 function folderSource(root: string, files: Map<string, File>, truncated: boolean) {
   return register({
@@ -250,7 +264,7 @@ function folderSource(root: string, files: Map<string, File>, truncated: boolean
 async function droppedFolder(root: FileSystemDirectoryEntry) {
   ensure(safe(root.name))
   const files = new Map<string, File>()
-  let visited = 0
+  let visited = 0, depthLimited = false
   async function walk(dir: FileSystemDirectoryEntry, prefix: string, depth: number) {
     const reader = dir.createReader()
     while (visited < 400) {
@@ -262,6 +276,7 @@ async function droppedFolder(root: FileSystemDirectoryEntry) {
         if (visited++ >= 400) return
         const path = prefix + child.name
         if (!safe(path)) continue
+        if (child.isDirectory && depth >= 4) depthLimited = true
         if (child.isDirectory && depth < 4)
           await walk(child as FileSystemDirectoryEntry, path + '/', depth + 1)
         if (child.isFile && !archive.test(path)) {
@@ -274,7 +289,7 @@ async function droppedFolder(root: FileSystemDirectoryEntry) {
     }
   }
   await walk(root, '', 1)
-  return folderSource(root.name, files, visited >= 400)
+  return folderSource(root.name, files, depthLimited || visited >= 400)
 }
 function paths(s: Source) {
   return [...(s.files?.keys() ?? s.zip?.entries.keys() ?? [])]
@@ -355,7 +370,7 @@ export interface ContextBridge {
   pickFolder(): Promise<ContextSourceMeta[]>
   registerPaste(text: string, name?: string): Promise<ContextSourceMeta>
   registerImage(file: File): Promise<ContextSourceMeta>
-  listEntries(id: string, subpath?: string, maxDepth?: number): Promise<string[]>
+  listEntries(id: string, subpath?: string, maxDepth?: number): Promise<{ entries: string[]; truncated: boolean }>
   readExcerpt(id: string, subpath?: string, startOffset?: number, maxChars?: number): Promise<ContextExcerpt>
   searchText(id: string, query: string, maxHits?: number): Promise<ContextExcerpt[]>
   revoke(ids: string[]): Promise<void>
@@ -419,11 +434,10 @@ export class BrowserContextBridge implements ContextBridge {
     return registerFile(file)
   }
   async listEntries(id: string, subpath = '', maxDepth = 4) {
-    return paths(get(id))
-      .filter(
-        (p) => (!subpath || p.startsWith(subpath + '/')) && p.split('/').length <= Math.min(maxDepth, 4),
-      )
-      .slice(0, 120)
+    const s = get(id)
+    const matching = paths(s).filter((p) => !subpath || p.startsWith(subpath + '/'))
+    const entries = matching.filter((p) => p.split('/').length <= Math.min(maxDepth, 4)).slice(0, 120)
+    return { entries, truncated: !!s.meta.truncated || entries.length < matching.length }
   }
   async readExcerpt(id: string, subpath?: string, startOffset = 0, maxChars = 3500) {
     const s = get(id)
@@ -432,7 +446,7 @@ export class BrowserContextBridge implements ContextBridge {
       end = start + Math.max(0, Math.min(3500, maxChars))
     const size = subpath ? (s.files?.get(subpath)?.size ?? s.zip?.entries.get(subpath)?.size) : undefined
     return {
-      text: content.slice(start, end),
+      text: excerpt(content, start, end),
       subpath,
       truncated: content.length > end || (size != null ? size > 64 * KiB : !!s.meta.truncated),
       parse_warning: s.meta.parse_warning,
@@ -452,7 +466,7 @@ export class BrowserContextBridge implements ContextBridge {
         const index = clean.indexOf(query)
         if (index >= 0)
           hits.push({
-            text: clean.slice(Math.max(0, index - 80), index + 160),
+            text: excerpt(clean, Math.max(0, index - 80), index + 160),
             subpath: path,
             truncated: true,
           })
@@ -499,7 +513,7 @@ export class TauriContextBridge implements ContextBridge {
     })
   }
   listEntries(id: string, subpath = '', maxDepth = 4) {
-    return invoke<string[]>('list_context_entries', { id, subpath, maxDepth })
+    return invoke<{ entries: string[]; truncated: boolean }>('list_context_entries', { id, subpath, maxDepth })
   }
   readExcerpt(id: string, subpath?: string, startOffset = 0, maxChars = 3500) {
     return invoke<ContextExcerpt>('read_context_excerpt', { id, subpath, startOffset, maxChars })

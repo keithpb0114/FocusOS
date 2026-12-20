@@ -62,6 +62,30 @@ mod tests {
         }
     }
     #[test]
+    fn offset_cannot_turn_redactions_into_evidence() {
+        for body in [redact("password=hidden"), redact("/home/abc")] {
+            assert_eq!(excerpt(&body, 1, 3500), "");
+            assert_eq!(excerpt(&body, 0, 3), "");
+            assert_eq!(excerpt(&format!("{body}正文"), 1, 3500), "正文");
+            assert_eq!(excerpt(&body, 0, 3500), body);
+        }
+    }
+    #[test]
+    fn listing_reports_entry_and_depth_limits() {
+        let dir = Dir::new();
+        for i in 0..121 {
+            fs::write(dir.0.join(format!("{i}.txt")), "ok").unwrap();
+        }
+        let page = folder(&dir.0).unwrap().page("", 4);
+        assert_eq!(page["entries"].as_array().unwrap().len(), 120);
+        assert_eq!(page["truncated"], true);
+        let paths = Listing {
+            entries: vec!["src/main.rs".into()],
+            truncated: false,
+        };
+        assert_eq!(paths.page("", 1)["truncated"], true);
+    }
+    #[test]
     fn bounded_code_folder_zip_and_office() {
         let dir = Dir::new();
         let main = dir.0.join("main.rs");
@@ -74,7 +98,9 @@ mod tests {
         fs::write(dir.0.join("a/b/c/d/too_deep"), "no").unwrap();
         fs::create_dir_all(dir.0.join("node_modules")).unwrap();
         fs::write(dir.0.join("node_modules/x"), "no").unwrap();
-        assert_eq!(folder(&dir.0).unwrap(), vec!["main.rs"]);
+        let listing = folder(&dir.0).unwrap();
+        assert!(listing.truncated);
+        assert_eq!(listing.entries, vec!["main.rs"]);
         let zip = dir.zip(
             "code.zip",
             &[
@@ -85,7 +111,7 @@ mod tests {
                 ("bomb.txt", &"A".repeat(120000)),
             ],
         );
-        let entries = zip_names(&zip).unwrap();
+        let entries = zip_names(&zip).unwrap().entries;
         assert_eq!(entries.len(), 2);
         let mut used = 0;
         let (body, _) = zip_text(&zip, "src/a.ts", &mut used).unwrap();
@@ -224,17 +250,35 @@ fn regular(path: &Path) -> bool {
     }
     !m.is_symlink() && (m.is_file() || m.is_dir())
 }
-fn folder(root: &Path) -> Out<Vec<String>> {
-    fn walk(
-        root: &Path,
-        dir: &Path,
-        depth: u8,
-        left: &mut usize,
-        out: &mut Vec<String>,
-    ) -> Out<()> {
+#[derive(Default)]
+struct Listing {
+    entries: Vec<String>,
+    truncated: bool,
+}
+impl Listing {
+    fn page(self, subpath: &str, max_depth: usize) -> Value {
+        let prefix = format!("{subpath}/");
+        let mut truncated = self.truncated;
+        let mut entries = Vec::new();
+        for path in self.entries {
+            if !subpath.is_empty() && !path.starts_with(&prefix) {
+                continue;
+            }
+            if entries.len() >= 120 || path.split('/').count() > max_depth.min(4) {
+                truncated = true;
+            } else {
+                entries.push(path);
+            }
+        }
+        json!({"entries": entries, "truncated": truncated})
+    }
+}
+fn folder(root: &Path) -> Out<Listing> {
+    fn walk(root: &Path, dir: &Path, depth: u8, left: &mut usize, out: &mut Listing) -> Out<()> {
         let listing = safe(fs::read_dir(dir))?;
         for item in listing {
             if *left == 0 {
+                out.truncated = true;
                 break;
             }
             *left -= 1;
@@ -250,11 +294,13 @@ fn folder(root: &Path) -> Out<Vec<String>> {
             if real.is_dir() {
                 if depth < 4 {
                     let _ = walk(root, &real, depth + 1, left, out);
+                } else {
+                    out.truncated = true;
                 }
             } else {
                 let subpath = relative.to_string_lossy().replace('\\', "/");
                 if virtual_file(&subpath) {
-                    out.push(subpath)
+                    out.entries.push(subpath)
                 }
             }
         }
@@ -262,7 +308,7 @@ fn folder(root: &Path) -> Out<Vec<String>> {
     }
     check(regular(root))?;
     let root = safe(root.canonicalize())?;
-    let mut out = vec![];
+    let mut out = Listing::default();
     walk(&root, &root, 1, &mut 400, &mut out)?;
     Ok(out)
 }
@@ -303,13 +349,20 @@ fn archive(path: &Path, office: bool) -> Out<ZipArchive<File>> {
     check(z.len() <= 500)?;
     Ok(z)
 }
-fn zip_names(path: &Path) -> Out<Vec<String>> {
+fn zip_names(path: &Path) -> Out<Listing> {
     let z = archive(path, false)?;
-    Ok((0..z.len().min(400))
-        .filter_map(|i| z.name_for_index(i))
-        .filter(|s| virtual_file(s))
-        .map(str::to_owned)
-        .collect())
+    let mut listing = Listing {
+        entries: vec![],
+        truncated: z.len() > 400,
+    };
+    for name in (0..z.len().min(400)).filter_map(|i| z.name_for_index(i)) {
+        if name.split('/').count() > 4 {
+            listing.truncated = true;
+        } else if virtual_file(name) {
+            listing.entries.push(name.to_owned());
+        }
+    }
+    Ok(listing)
 }
 fn zip_text(path: &Path, name: &str, used: &mut u64) -> Out<(String, bool)> {
     let mut z = archive(path, false)?;
@@ -602,7 +655,7 @@ impl Source {
         let clean = redact(text);
         self.meta["redacted"] = json!(clean != text);
         self.meta["truncated"] = json!(truncated || clean.chars().count() > limit);
-        self.body = clipped(&clean, limit);
+        self.body = excerpt(&clean, 0, limit);
         self.meta["summary"] = json!(clipped(&self.body, 120));
         self.meta["preview_text"] = json!(clipped(&self.body, 2000));
     }
@@ -649,20 +702,20 @@ impl Source {
         }
         s.path = Some(path);
         if matches!(s.meta["kind"].as_str(), Some("archive" | "folder")) {
-            let n = s.entries()?.len();
+            let n = s.entries()?.entries.len();
             s.meta["entry_count"] = json!(n);
             s.meta["summary"] = json!(format!("{n} 项资料"));
         }
         Ok(s)
     }
-    fn entries(&self) -> Out<Vec<String>> {
+    fn entries(&self) -> Out<Listing> {
         if let Some(path) = &self.path {
             check(regular(path) && safe(path.canonicalize())? == *path)?;
         }
         match self.meta["kind"].as_str() {
             Some("archive") => zip_names(self.path.as_ref().ok_or(MISSING)?),
             Some("folder") => folder(self.path.as_ref().ok_or(MISSING)?),
-            _ => Ok(vec![]),
+            _ => Ok(Listing::default()),
         }
     }
     fn read(&self, app: &AppHandle, id: &str, sub: &str) -> Out<(String, bool)> {
@@ -1003,20 +1056,27 @@ pub async fn list_context_entries(
     id: String,
     subpath: String,
     max_depth: usize,
-) -> Out<Vec<String>> {
-    blocking(move || {
-        let s = resolve(&app, &id)?;
-        let prefix = format!("{subpath}/");
-        Ok(s.entries()?
-            .into_iter()
-            .filter(|p| {
-                (subpath.is_empty() || p.starts_with(&prefix))
-                    && p.split('/').count() <= max_depth.min(4)
-            })
-            .take(120)
-            .collect())
-    })
-    .await
+) -> Out<Value> {
+    blocking(move || Ok(resolve(&app, &id)?.entries()?.page(&subpath, max_depth))).await
+}
+// Keep offsets in characters; exclude markers intersected by either boundary.
+fn excerpt(body: &str, start: usize, limit: usize) -> String {
+    let chars: Vec<char> = body.chars().collect();
+    let boundary = |offset: usize, is_start: bool| {
+        let at = offset.min(chars.len());
+        for marker in ["[已隐去]", "[本机路径]"] {
+            let token: Vec<char> = marker.chars().collect();
+            for i in at.saturating_sub(token.len() - 1)..at {
+                if chars[i..].starts_with(&token) {
+                    return if is_start { i + token.len() } else { i };
+                }
+            }
+        }
+        at
+    };
+    let left = boundary(start, true);
+    let right = boundary(start.saturating_add(limit), false);
+    chars[left.min(right)..right].iter().collect()
 }
 #[tauri::command]
 pub async fn read_context_excerpt(
@@ -1030,14 +1090,10 @@ pub async fn read_context_excerpt(
         let s = resolve(&app, &id)?;
         let sub = subpath.as_deref().unwrap_or_default();
         if !sub.is_empty() {
-            check(s.entries()?.iter().any(|p| p == sub))?
+            check(s.entries()?.entries.iter().any(|p| p == sub))?
         }
         let (body, truncated) = s.read(&app, &id, sub)?;
-        let text: String = body
-            .chars()
-            .skip(start_offset)
-            .take(max_chars.min(3500))
-            .collect();
+        let text = excerpt(&body, start_offset, max_chars.min(3500));
         let more = body.chars().count() > start_offset.saturating_add(max_chars.min(3500));
         let mut result = json!({"text":text,"truncated":truncated||more});
         if let Some(path) = subpath {
@@ -1062,7 +1118,7 @@ pub async fn search_context_text(
     blocking(move || {
         check(!query.trim().is_empty())?;
         let s = resolve(&app, &id)?;
-        let mut entries = s.entries()?;
+        let mut entries = s.entries()?.entries;
         if !s.body.is_empty() {
             entries.push(String::new())
         }
@@ -1085,11 +1141,7 @@ pub async fn search_context_text(
                 continue;
             };
             if let Some(i) = text.find(&query) {
-                let excerpt: String = text
-                    .chars()
-                    .skip(text[..i].chars().count().saturating_sub(80))
-                    .take(240)
-                    .collect();
+                let excerpt = excerpt(&text, text[..i].chars().count().saturating_sub(80), 240);
                 let mut hit = json!({"text":excerpt,"truncated":true});
                 if !path.is_empty() {
                     hit["subpath"] = json!(path)

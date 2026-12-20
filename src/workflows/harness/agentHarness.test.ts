@@ -48,7 +48,7 @@ function setup() {
     consent = vi.fn().mockResolvedValue(true)
   const client = new DeepSeekClient({ http: { post }, isDisclosureAccepted: consent, log })
   const host = {
-    listEntries: vi.fn<HarnessToolHost['listEntries']>().mockResolvedValue(['src/main.ts']),
+    listEntries: vi.fn<HarnessToolHost['listEntries']>().mockResolvedValue({ entries: ['src/main.ts'], truncated: false }),
     readExcerpt: vi.fn<HarnessToolHost['readExcerpt']>().mockResolvedValue(text('正文事实')),
     searchText: vi.fn<HarnessToolHost['searchText']>().mockResolvedValue([]),
     inspectWorkspace: vi.fn<HarnessToolHost['inspectWorkspace']>().mockResolvedValue('工作区事实'),
@@ -148,6 +148,29 @@ it('AC-01 格式修复和允许 question 的路径同样执行门禁，空白最
   post.mockResolvedValue(reply(' '))
   await expect(run()).rejects.toThrow(/JSON/)
   expect(post).toHaveBeenCalledTimes(8)
+})
+
+it('AC-01 偏移跳过占位符或预算切入占位符均不能解锁成品', async () => {
+  for (const value of ['', ' '.repeat(3459) + '[本机路径]预算外正文']) {
+    const { post, run, host } = setup()
+    host.readExcerpt.mockResolvedValue(text(value))
+    post.mockResolvedValueOnce(tools(call('offset', 'read_attached_excerpt', { source_id: 'A', start_offset: 1 })))
+    const result = await run(['question', 'action_card'])
+    expect(result.frame.type).toBe('question')
+    expect(result.evidenceWarning).toContain('材料甲')
+    expect(result.evidenceSummary.find((m) => m.source_id === 'A')?.state).toBe('unread')
+  }
+})
+
+it('AC-03 121 项目录在适配层裁至 120 项后工具和脚印仍标明已截断', async () => {
+  const { host, post, run, body } = setup()
+  const names = Array.from({ length: 121 }, (_, i) => i + '.ts')
+  host.listEntries.mockResolvedValue({ entries: names.slice(0, 120), truncated: true })
+  post.mockResolvedValueOnce(tools(call('list', 'list_attached_files', { source_id: 'A' })))
+  const result = await run(['question', 'action_card'])
+  expect(result.traceSteps).toMatchObject([{ status: 'partial', label: expect.stringContaining('已截断') }])
+  expect(body(1).messages.at(-1).content).toContain('目录已截断')
+  expect(result.evidenceSummary.find((m) => m.source_id === 'A')?.state).toBe('listed_only')
 })
 
 it('AC-03 失败、无命中、截断、部分覆盖分别记录，缺失源点名提示', async () => {
