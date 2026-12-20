@@ -151,12 +151,13 @@ function unpack(bytes: Uint8Array, e: Entry, limit: number, charge: (n: number) 
   ensure(method === 0 || method === 8)
   ensure(size <= cap && (partial || size <= limit), bomb)
   const out = new Uint8Array(Math.min(size, limit))
-  let used = 0
+  let used = 0, produced = 0
   function consume(chunk: Uint8Array) {
     const take = partial ? Math.min(chunk.length, limit - used) : chunk.length
     // Account for the full callback, including bytes beyond the requested prefix.
     charge(chunk.length)
-    ensure(used + chunk.length <= size && used + chunk.length <= cap && used + take <= out.length, bomb)
+    produced += chunk.length
+    ensure(produced <= size && produced <= cap && used + take <= out.length, bomb)
     out.set(chunk.subarray(0, take), used)
     used += take
   }
@@ -165,13 +166,25 @@ function unpack(bytes: Uint8Array, e: Entry, limit: number, charge: (n: number) 
     consume(bytes.subarray(offset, offset + out.length))
   } else {
     const stream = new Inflate(consume)
+    // fflate 0.8 keeps unread bytes in p and a bit cursor in s.p after push.
+    // The callback's final flag only reflects the caller's input, not DEFLATE EOF.
+    const state = stream as unknown as { p: Uint8Array; s: { p: number; f: number; l?: Uint16Array } }
+    ensure(packed > 0)
     for (let i = 0; i < packed; i += 64) {
       try {
         stream.push(bytes.subarray(offset + i, offset + Math.min(i + 64, packed)), i + 64 >= packed)
       } catch (err) {
         throw new Error(err instanceof Error && err.message === bomb ? bomb : warning)
       }
-      if (partial && size > limit && used === limit) break
+      const fed = Math.min(i + 64, packed)
+      const consumed = fed - state.p.length + (state.s.p ? 1 : 0)
+      const ended = !!state.s.f && !state.s.l
+      if (ended || fed === packed || (partial && size > limit && used === limit)) {
+        ensure(produced <= consumed * (partial ? 100 : 30), bomb)
+        if (ended) ensure(consumed === packed && produced === size)
+        else ensure(fed < packed && partial && size > limit && used === limit)
+        break
+      }
     }
   }
   ensure(used === out.length)
@@ -442,7 +455,10 @@ function pick(folder: boolean): Promise<File[]> {
     input.type = 'file'
     input.multiple = true
     input.webkitdirectory = folder
-    input.onchange = () => resolve(Array.from(input.files ?? []).slice(0, folder ? 401 : 8))
+    input.onchange = () => {
+      const files = Array.from(input.files ?? [])
+      resolve(folder ? files : files.slice(0, 8))
+    }
     input.oncancel = () => resolve([])
     input.click()
   })
@@ -471,7 +487,12 @@ export class BrowserContextBridge implements ContextBridge {
   async registerFiles(files: File[]) {
     if (files[0]?.webkitRelativePath) {
       const root = files[0].webkitRelativePath.split('/')[0]
-      return [await registerFolder(root, { prefix: root + '/', files })]
+      const prefix = root + '/'
+      const snapshot = files.filter((file) => {
+        const path = file.webkitRelativePath.slice(prefix.length)
+        return file.webkitRelativePath.startsWith(prefix) && safe(path) && !archive.test(path)
+      })
+      return [await registerFolder(root, { prefix, files: snapshot })]
     }
     const added: ContextSourceMeta[] = []
     try {
@@ -505,9 +526,18 @@ export class BrowserContextBridge implements ContextBridge {
       return { entries: [...page.entries.keys()].slice(0, 120), truncated: page.truncated || page.entries.size > 120 }
     }
     const prefix = subpath ? subpath + '/' : ''
-    const matching = [...(s.zip?.entries.keys() ?? [])].filter((p) => p.startsWith(prefix))
-    const entries = matching.filter((p) => p.slice(prefix.length).split('/').length <= depth).slice(0, 120)
-    return { entries, truncated: !!s.zip?.truncated || entries.length < matching.length }
+    const entries: string[] = []
+    let visited = 0, truncated = !!s.zip?.truncated
+    for (const path of s.zip?.entries.keys() ?? []) {
+      if (!path.startsWith(prefix)) continue
+      if (path.slice(prefix.length).split('/').length > depth || entries.length >= 120) truncated = true
+      else entries.push(path)
+      if (++visited === 400) {
+        truncated = true
+        break
+      }
+    }
+    return { entries, truncated }
   }
   async readExcerpt(id: string, subpath?: string, startOffset = 0, maxChars = 3500) {
     const s = get(id)

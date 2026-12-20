@@ -86,6 +86,103 @@ mod tests {
         assert_eq!(paths.page("", 1)["truncated"], true);
     }
     #[test]
+    fn canonical_names_recheck_sensitive_components() {
+        let dir = Dir::new();
+        let root = dir.0.canonicalize().unwrap();
+        for (real, alias) in [("node_modules", "NODE_M~1"), (".git", "GIT~1")] {
+            let path = root.join(real);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("read.ts"), "hidden").unwrap();
+            assert!(valid_path(alias));
+            assert!(canonical_child(&root, path.clone()).is_err());
+            assert!(canonical_child(&root, path.join("read.ts")).is_err());
+            // On volumes with 8.3 enabled this is an actual alias; otherwise
+            // the canonical checks above still exercise the expanded names.
+            assert!(child(&root, &format!("{alias}/read.ts")).is_err());
+        }
+        let nested = root.join("long-archive-name.zip");
+        fs::write(&nested, "hidden").unwrap();
+        assert!(canonical_child(&root, nested).is_err());
+    }
+    #[test]
+    fn zip_page_counts_deep_matches_before_filtering() {
+        let mut entries = vec!["other/file.ts".to_owned()];
+        entries.extend((0..399).map(|i| format!("src/deep/{i}")));
+        entries.extend(["src/400.ts".into(), "src/401.ts".into()]);
+        let page = Listing {
+            entries,
+            truncated: false,
+        }
+        .page("src", 1);
+        assert_eq!(page, json!({"entries":["src/400.ts"],"truncated":true}));
+    }
+    #[test]
+    fn zip_rejects_padded_deflate() {
+        let dir = Dir::new();
+        for text in ["A".repeat(60000), "normal text".to_string()] {
+            let path = dir.zip("padded.zip", &[("code.ts", &text)]);
+            let mut bytes = fs::read(&path).unwrap();
+            let end = bytes.len() - 22;
+            let central =
+                u32::from_le_bytes(bytes[end + 16..end + 20].try_into().unwrap()) as usize;
+            let packed =
+                u32::from_le_bytes(bytes[central + 20..central + 24].try_into().unwrap()) + 1024;
+            bytes[18..22].copy_from_slice(&packed.to_le_bytes());
+            bytes[central + 20..central + 24].copy_from_slice(&packed.to_le_bytes());
+            bytes[end + 16..end + 20].copy_from_slice(&((central + 1024) as u32).to_le_bytes());
+            bytes.splice(central..central, [0; 1024]);
+            fs::write(&path, bytes).unwrap();
+            let (mut z, _) = archive(&path, false).unwrap();
+            let mut used = 0;
+            assert!(zip_text(&mut z, "code.ts", &mut used).is_err());
+            assert_eq!(used, text.len() as u64);
+        }
+    }
+    #[test]
+    fn pdf_shared_syntax_budget_and_indirect_lengths() {
+        let mut parser = pdf_objects::Parser::default();
+        let arrays = "[]".repeat(60001);
+        parser.syntax(arrays.as_bytes(), true).unwrap();
+        assert!(parser.syntax(arrays.as_bytes(), false).is_err());
+        for tokens in ["null".repeat(120001), "0\0".repeat(120001)] {
+            assert!(pdf_objects::Parser::default()
+                .syntax(tokens.as_bytes(), false)
+                .is_err());
+        }
+        let dir = Dir::new();
+        let path = dir.0.join("length.pdf");
+        make_pdf(&path, &"[]".repeat(120001));
+        assert!(pdf(&path).is_err());
+        let content = "BT (indirect body) Tj ET";
+        for length in [content.len().to_string(), "999999".into(), "9 0 R".into()] {
+            let mut data = "%PDF-1.7\n".to_string();
+            let mut rows = "0000000000 65535 f \n".to_string();
+            for (i, obj) in [
+                "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>".into(),
+                format!("<</Length 5 0 R>>\nstream\n{content}\nendstream"),
+                length.clone(),
+            ]
+            .iter()
+            .enumerate()
+            {
+                rows.push_str(&format!("{:010} 00000 n \n", data.len()));
+                data.push_str(&format!("{} 0 obj\n{obj}\nendobj\n", i + 1));
+            }
+            let off = data.len();
+            data.push_str(&format!(
+                "xref\n0 6\n{rows}trailer\n<</Root 1 0 R/Size 6>>\nstartxref\n{off}\n%%EOF\n"
+            ));
+            fs::write(&path, data).unwrap();
+            if length == content.len().to_string() {
+                assert!(pdf(&path).unwrap().0.contains("indirect body"));
+            } else {
+                assert!(pdf(&path).is_err());
+            }
+        }
+    }
+    #[test]
     fn bounded_code_folder_zip_and_office() {
         let dir = Dir::new();
         let main = dir.0.join("main.rs");
@@ -272,7 +369,9 @@ mod tests {
         make_pdf(&path, "BT (hello) Tj ET");
         let s = Source::parse(&path).unwrap();
         assert!(s.body.contains("hello"));
-        assert!(pdf_objects::syntax(&[b'['; 100], false).is_err());
+        assert!(pdf_objects::Parser::default()
+            .syntax(&[b'['; 100], false)
+            .is_err());
         make_pdf(&path, "q Q");
         assert!(Source::parse(&path).unwrap().meta["parse_warning"].is_string());
         make_pdf(&path, &format!("BT ({}) Tj ET", "a".repeat(512 * 1024)));
@@ -383,10 +482,12 @@ impl Listing {
         let prefix = format!("{subpath}/");
         let mut truncated = self.truncated;
         let mut entries = Vec::new();
+        let mut visited = 0;
         for path in self.entries {
             if !subpath.is_empty() && !path.starts_with(&prefix) {
                 continue;
             }
+            visited += 1;
             if entries.len() >= 120
                 || path
                     .strip_prefix(&prefix)
@@ -399,9 +500,26 @@ impl Listing {
             } else {
                 entries.push(path);
             }
+            if visited == 400 {
+                truncated = true;
+                break;
+            }
         }
         json!({"entries": entries, "truncated": truncated})
     }
+}
+// A Windows short name can look harmless while resolving to a blocked component.
+fn canonical_child(root: &Path, real: PathBuf) -> Out<PathBuf> {
+    let relative = safe(real.strip_prefix(root))?
+        .to_str()
+        .ok_or(WARNING)?
+        .replace('\\', "/");
+    check(if real.is_dir() {
+        valid_path(&relative)
+    } else {
+        virtual_file(&relative)
+    })?;
+    Ok(real)
 }
 fn child(root: &Path, sub: &str) -> Out<PathBuf> {
     check(regular(root) && safe(root.canonicalize())? == root)?;
@@ -410,7 +528,8 @@ fn child(root: &Path, sub: &str) -> Out<PathBuf> {
         check(valid_path(sub))?;
         for part in sub.split('/') {
             path.push(part);
-            check(regular(&path) && safe(path.canonicalize())?.starts_with(root))?;
+            check(regular(&path))?;
+            path = canonical_child(root, safe(path.canonicalize())?)?;
         }
     }
     Ok(path)
@@ -429,8 +548,8 @@ fn folder(root: &Path, sub: &str, depth: usize) -> Out<Listing> {
             if !allowed(&item.file_name().to_string_lossy()) || !regular(&p) {
                 continue;
             }
-            let Ok(real) = p.canonicalize() else { continue };
-            let Ok(relative) = real.strip_prefix(root) else {
+            let Ok(real) = safe(p.canonicalize()).and_then(|real| canonical_child(root, real))
+            else {
                 continue;
             };
             if real.is_dir() {
@@ -440,10 +559,11 @@ fn folder(root: &Path, sub: &str, depth: usize) -> Out<Listing> {
                     out.truncated = true;
                 }
             } else {
-                let subpath = relative.to_string_lossy().replace('\\', "/");
-                if virtual_file(&subpath) {
-                    out.entries.push(subpath)
-                }
+                out.entries.push(
+                    safe(real.strip_prefix(root))?
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
             }
         }
         Ok(())
@@ -594,27 +714,61 @@ fn zip_names(path: &Path) -> Out<Listing> {
         truncated,
     })
 }
+// Read raw members so the ratio uses DEFLATE's actual input cursor, not
+// the central-directory length (which may include arbitrary trailing bytes).
+fn member(z: &mut Archive, index: usize, left: &mut u64, office: bool) -> Out<(Vec<u8>, bool)> {
+    let file = safe(z.by_index_raw(index))?;
+    let (size, packed, crc) = (file.size(), file.compressed_size(), file.crc32());
+    let (limit, ratio) = if office { (2 * M, 30) } else { (64 * K, 100) };
+    if size > packed.saturating_mul(ratio)
+        || *left == 0
+        || size.min(limit) > *left
+        || (office && size > limit)
+    {
+        return Err(BOMB.into());
+    }
+    let take = (limit + 1)
+        .min(*left)
+        .min(packed.saturating_mul(ratio).saturating_add(1));
+    let mut buf = Vec::new();
+    let (read, consumed) = match file.compression() {
+        zip::CompressionMethod::Stored => {
+            check(packed == size)?;
+            let read = file.take(take).read_to_end(&mut buf);
+            (read, buf.len() as u64)
+        }
+        zip::CompressionMethod::Deflated => {
+            let mut decoder = flate2::read::DeflateDecoder::new(file);
+            let read = decoder.by_ref().take(take).read_to_end(&mut buf);
+            (read, decoder.total_in())
+        }
+        _ => return Err(WARNING.into()),
+    };
+    let produced = buf.len() as u64;
+    *left -= produced;
+    safe(read)?;
+    if produced > consumed.saturating_mul(ratio) {
+        return Err(BOMB.into());
+    }
+    check(produced == size.min(take))?;
+    if produced == size {
+        let mut actual = flate2::Crc::new();
+        actual.update(&buf);
+        check(consumed == packed && actual.sum() == crc)?;
+    } else {
+        check(!office && size > limit && produced >= limit)?;
+    }
+    buf.truncate(limit as usize);
+    Ok((buf, size > limit))
+}
 fn zip_text(z: &mut Archive, name: &str, used: &mut u64) -> Out<(String, bool)> {
     check(virtual_file(name))?;
-    let file = safe(z.by_name(name))?;
-    let cap = file.compressed_size().saturating_mul(100);
-    let size = file.size();
-    let remaining = M.saturating_sub(*used);
-    if size > cap || remaining == 0 || size.min(64 * K) > remaining {
-        return Err(BOMB.into());
-    }
-    let mut buf = vec![];
-    let read = file
-        .take((64 * K + 1).min(remaining).min(cap.saturating_add(1)))
-        .read_to_end(&mut buf);
-    *used += buf.len() as u64;
-    safe(read)?;
-    if buf.len() as u64 > cap {
-        return Err(BOMB.into());
-    }
-    check(buf.len() as u64 == size.min(64 * K + 1).min(remaining))?;
-    buf.truncate(65536);
-    Ok((redact(utf8(&buf)?), size > 64 * K))
+    let index = z.index_for_name(name).ok_or(WARNING)?;
+    let mut left = M.saturating_sub(*used);
+    let result = member(z, index, &mut left, false);
+    *used = M - left;
+    let (buf, truncated) = result?;
+    Ok((redact(utf8(&buf)?), truncated))
 }
 
 fn office(path: &Path) -> Out<String> {
@@ -640,13 +794,7 @@ fn office(path: &Path) -> Out<String> {
         {
             continue;
         }
-        let f = safe(z.by_index(i))?;
-        let limit = (2 * M)
-            .min(left)
-            .min(f.compressed_size().saturating_mul(30));
-        check(f.size() <= limit)?;
-        let data = bounded(f, limit)?;
-        left -= data.len() as u64;
+        let (data, _) = member(&mut z, i, &mut left, true)?;
         let mut reader = quick_xml::Reader::from_reader(data.as_slice());
         loop {
             match safe(reader.read_event())? {
@@ -703,69 +851,115 @@ mod pdf_objects {
     use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Reader, Stream};
     use std::collections::BTreeMap;
 
-    // lopdf parses arrays and dictionaries recursively. Bound their nesting
-    // before decoding; stream payloads are checked separately after inflation.
-    pub(super) fn syntax(bytes: &[u8], indirect: bool) -> Out<()> {
-        let (mut depth, mut literal, mut i) = (0usize, 0usize, 0usize);
-        while i < bytes.len() {
-            let b = bytes[i];
-            i += 1;
-            if literal != 0 {
+    #[derive(Default)]
+    pub(super) struct Parser {
+        nodes: usize,
+        lengths: HashMap<ObjectId, usize>,
+    }
+    impl Parser {
+        // One cumulative budget for trailers, physical objects, object-stream
+        // members and content operations. Never parse a candidate before charging it.
+        pub(super) fn syntax(&mut self, bytes: &[u8], indirect: bool) -> Out<()> {
+            let (mut depth, mut literal, mut i) = (0usize, 0usize, 0usize);
+            while i < bytes.len() {
+                let b = bytes[i];
+                i += 1;
+                if literal != 0 {
+                    match b {
+                        b'\\' => i += 1,
+                        b'(' => literal += 1,
+                        b')' => literal -= 1,
+                        _ => {}
+                    }
+                    continue;
+                }
+                let separator =
+                    |c: u8| c == 0 || c.is_ascii_whitespace() || b"()<>[]{}/%".contains(&c);
+                // lopdf also accepts adjoining primitive tokens without spaces.
+                let primitive = match b {
+                    b'n' => bytes[i..].starts_with(b"ull"),
+                    b't' => bytes[i..].starts_with(b"rue"),
+                    b'f' => bytes[i..].starts_with(b"alse"),
+                    _ => false,
+                };
+                if matches!(b, b'[' | b'<' | b'(' | b'/')
+                    || (!separator(b)
+                        && (i == 1
+                            || primitive
+                            || separator(bytes[i - 2])
+                            || matches!(b, b'+' | b'-' | b'.')))
+                {
+                    self.nodes += 1;
+                    check(self.nodes <= 120_000)?;
+                }
                 match b {
-                    b'\\' => i += 1,
-                    b'(' => literal += 1,
-                    b')' => literal -= 1,
+                    b'(' => literal = 1,
+                    b'%' => {
+                        while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
+                            i += 1;
+                        }
+                    }
+                    b'[' => depth += 1,
+                    b']' => depth = depth.saturating_sub(1),
+                    b'<' if bytes.get(i) == Some(&b'<') => {
+                        i += 1;
+                        depth += 1;
+                    }
+                    b'>' if bytes.get(i) == Some(&b'>') => {
+                        i += 1;
+                        depth = depth.saturating_sub(1);
+                    }
+                    b's' if indirect && depth == 0 && bytes[i..].starts_with(b"tream") => break,
+                    b'e' if indirect && depth == 0 && bytes[i..].starts_with(b"ndobj") => break,
                     _ => {}
                 }
-                continue;
+                check(depth <= 24)?;
             }
-            match b {
-                b'(' => literal = 1,
-                b'%' => {
-                    while i < bytes.len() && !matches!(bytes[i], b'\r' | b'\n') {
-                        i += 1;
-                    }
-                }
-                b'[' => depth += 1,
-                b']' => depth = depth.saturating_sub(1),
-                b'<' if bytes.get(i) == Some(&b'<') => {
-                    i += 1;
-                    depth += 1;
-                }
-                b'>' if bytes.get(i) == Some(&b'>') => {
-                    i += 1;
-                    depth = depth.saturating_sub(1);
-                }
-                b's' if indirect && depth == 0 && bytes[i..].starts_with(b"tream") => break,
-                b'e' if indirect && depth == 0 && bytes[i..].starts_with(b"ndobj") => break,
-                _ => {}
-            }
-            check(depth <= 24)?;
+            Ok(())
         }
-        Ok(())
-    }
-    fn object(data: &[u8], id: ObjectId) -> Out<Object> {
-        syntax(data, true)?;
-        let mut document = Document::new();
-        document.reference_table.insert(
-            id.0,
-            XrefEntry::Normal {
-                offset: 0,
-                generation: id.1,
-            },
-        );
-        let reader = Reader {
-            buffer: data,
-            document,
-            encryption_state: None,
-            raw_objects: Default::default(),
-        };
-        safe(reader.get_object(id, &mut Default::default()))
-    }
-    fn direct(data: &[u8]) -> Out<Object> {
-        let mut wrapped = b"1 0 obj ".to_vec();
-        wrapped.extend_from_slice(data);
-        object(&wrapped, (1, 0))
+        fn object(&mut self, data: &[u8], id: ObjectId) -> Out<Object> {
+            self.syntax(data, true)?;
+            let mut document = Document::new();
+            document.reference_table.insert(
+                id.0,
+                XrefEntry::Normal {
+                    offset: 0,
+                    generation: id.1,
+                },
+            );
+            let reader = Reader {
+                buffer: data,
+                document,
+                encryption_state: None,
+                raw_objects: Default::default(),
+            };
+            let mut obj = safe(reader.get_object(id, &mut Default::default()))?;
+            if let Object::Stream(stream) = &mut obj {
+                if let Some(start) = stream.start_position.take() {
+                    let reference =
+                        safe(stream.dict.get(b"Length").and_then(Object::as_reference))?;
+                    let length = *self.lengths.get(&reference).ok_or(WARNING)?;
+                    let end = start.checked_add(length).ok_or(WARNING)?;
+                    let payload = data.get(start..end).ok_or(WARNING)?;
+                    let tail = &data[end..];
+                    let tail = tail
+                        .strip_prefix(b"\r\n")
+                        .or_else(|| tail.strip_prefix(b"\n"))
+                        .or_else(|| tail.strip_prefix(b"\r"))
+                        .unwrap_or(tail);
+                    check(tail.starts_with(b"endstream"))?;
+                    stream.set_content(payload.to_vec());
+                }
+            }
+            Ok(obj)
+        }
+        fn direct(&mut self, data: &[u8]) -> Out<Object> {
+            let mut wrapped = b"1 0 obj ".to_vec();
+            wrapped.extend_from_slice(data);
+            let obj = self.object(&wrapped, (1, 0))?;
+            check(!matches!(obj, Object::Stream(_)))?;
+            Ok(obj)
+        }
     }
     fn number(bytes: &[u8]) -> Out<usize> {
         safe(safe(std::str::from_utf8(bytes))?.parse())
@@ -775,6 +969,7 @@ mod pdf_objects {
     }
 
     pub(super) fn decode(s: &Stream, left: &mut u64) -> Out<Vec<u8>> {
+        check(s.start_position.is_none())?;
         let limit = (*left).min(512 * K);
         let mut bytes = if s.dict.has(b"Filter") {
             check(safe(s.filters())? == [b"FlateDecode".as_slice()])?;
@@ -810,7 +1005,7 @@ mod pdf_objects {
             self.rows.entry(id).or_insert(row);
             check(self.rows.len() <= 15_001)
         }
-        fn classic(&mut self, data: &[u8]) -> Out<Dictionary> {
+        fn classic(&mut self, data: &[u8], parser: &mut Parser) -> Out<Dictionary> {
             let end = data
                 .windows(7)
                 .position(|w| w == b"trailer")
@@ -833,10 +1028,10 @@ mod pdf_objects {
                     self.add(id, (kind, pos, generation))?;
                 }
             }
-            let trailer = direct(&data[end + 7..])?;
+            let trailer = parser.direct(&data[end + 7..])?;
             Ok(safe(trailer.as_dict())?.clone())
         }
-        fn stream(&mut self, data: &[u8], left: &mut u64) -> Out<Dictionary> {
+        fn stream(&mut self, data: &[u8], left: &mut u64, parser: &mut Parser) -> Out<Dictionary> {
             let mut words = data
                 .split(u8::is_ascii_whitespace)
                 .filter(|w| !w.is_empty());
@@ -844,7 +1039,7 @@ mod pdf_objects {
                 safe(number(words.next().ok_or(WARNING)?)?.try_into())?,
                 safe(number(words.next().ok_or(WARNING)?)?.try_into())?,
             );
-            let obj = object(data, id)?;
+            let obj = parser.object(data, id)?;
             let stream = safe(obj.as_stream())?;
             let d = &stream.dict;
             check(d.has_type(b"XRef"))?;
@@ -897,6 +1092,7 @@ mod pdf_objects {
         s: &Stream,
         left: &mut u64,
         objects: &mut usize,
+        parser: &mut Parser,
     ) -> Out<()> {
         let data = decode(s, left)?;
         let first = integer(safe(s.dict.get(b"First"))?)?;
@@ -920,7 +1116,7 @@ mod pdf_objects {
             let (id, start) = pair[0];
             let body = data.get(start..pair[1].1).ok_or(WARNING)?;
             if index.rows.get(&id) == Some(&(2, container, i)) {
-                doc.objects.insert((id as u32, 0), direct(body)?);
+                doc.objects.insert((id as u32, 0), parser.direct(body)?);
             }
         }
         Ok(())
@@ -1008,7 +1204,7 @@ mod pdf_objects {
             out.extend(char::decode_utf16(codes).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
         }
     }
-    pub(super) fn load(data: &[u8], left: &mut u64) -> Out<Document> {
+    pub(super) fn load(data: &[u8], left: &mut u64, parser: &mut Parser) -> Out<Document> {
         check(data.starts_with(b"%PDF-"))?;
         let start = data
             .windows(9)
@@ -1026,9 +1222,9 @@ mod pdf_objects {
         for revision in 0..64 {
             let section = data.get(off..end).ok_or(WARNING)?;
             let trailer = if section.starts_with(b"xref") {
-                index.classic(section)?
+                index.classic(section, parser)?
             } else {
-                index.stream(section, left)?
+                index.stream(section, left, parser)?
             };
             if trailer.has(b"Encrypt") {
                 return Err(ENCRYPTED.into());
@@ -1039,7 +1235,11 @@ mod pdf_objects {
                 }
             }
             if let Ok(hybrid) = trailer.get(b"XRefStm") {
-                index.stream(data.get(integer(hybrid)?..off).ok_or(WARNING)?, left)?;
+                index.stream(
+                    data.get(integer(hybrid)?..off).ok_or(WARNING)?,
+                    left,
+                    parser,
+                )?;
             }
             let Ok(prev) = trailer.get(b"Prev") else {
                 break;
@@ -1061,15 +1261,36 @@ mod pdf_objects {
         }
         let mut objects = offsets.len();
         check(objects <= 15000)?;
+        // Resolve only simple scalar lengths in their own xref spans, in either
+        // order. No recursive references, overlapping reads or endstream search.
+        let scalar = safe(regex::bytes::Regex::new(
+            r"^\s*(\d+)\s+(\d+)\s+obj\s+\+?(\d+)\s+endobj\b",
+        ))?;
+        let mut end = start;
+        for (&pos, &id) in offsets.iter().rev() {
+            if let Some(c) = scalar.captures(&data[pos..end.min(pos + 128)]) {
+                check(number(&c[1])? == id.0 as usize && number(&c[2])? == id.1 as usize)?;
+                parser.lengths.insert(id, number(&c[3])?);
+            }
+            end = pos;
+        }
         let mut end = start;
         for (pos, id) in offsets.into_iter().rev() {
             let body = &data[pos..end];
             end = pos;
-            let obj = object(body, id)?;
+            let obj = parser.object(body, id)?;
             if let Ok(stream) = obj.as_stream() {
                 let d = &stream.dict;
                 if d.has_type(b"ObjStm") {
-                    unpack(&mut doc, &index, id.0 as usize, stream, left, &mut objects)?;
+                    unpack(
+                        &mut doc,
+                        &index,
+                        id.0 as usize,
+                        stream,
+                        left,
+                        &mut objects,
+                        parser,
+                    )?;
                     continue;
                 }
                 if d.has_type(b"EmbeddedFile")
@@ -1091,7 +1312,8 @@ mod pdf_objects {
 fn pdf(path: &Path) -> Out<(String, bool)> {
     let data = bounded(open(path, 10 * M)?, 10 * M)?;
     let mut left = 4 * M;
-    let mut doc = pdf_objects::load(&data, &mut left)?;
+    let mut parser = pdf_objects::Parser::default();
+    let mut doc = pdf_objects::load(&data, &mut left, &mut parser)?;
     let fonts: Vec<_> = doc
         .objects
         .values()
@@ -1118,7 +1340,7 @@ fn pdf(path: &Path) -> Out<(String, bool)> {
                     .windows(3)
                     .any(|w| w.starts_with(b"BI") && (w[2].is_ascii_whitespace() || w[2] == b'/')),
             )?;
-            pdf_objects::syntax(&bytes, false)?;
+            parser.syntax(&bytes, false)?;
             let content = safe(lopdf::content::Content::decode(&bytes))?;
             for op in content.operations {
                 if out.len() > 240_000 {

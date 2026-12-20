@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
-import { BrowserContextBridge, imageSize } from './contextBridge'
+import { BrowserContextBridge, imageSize, syncBrowserLibrary } from './contextBridge'
 import { BrowserStorageAdapter, emptyData } from './storageAdapter'
 import { exportData, parseBackup } from '../orchestrator/dataPortability'
 import { hasSensitiveCredential, redactContext, redactLocalPaths } from '../domain/memoryPrivacy'
@@ -119,6 +119,62 @@ it('ZIP 流式解压、目录过滤、超膨胀和代码大小边界', async () 
   expect(code.truncated).toBe(true)
   expect(await context.searchText(code.id, 'tail')).toEqual([])
   expect(pdf.parse_warning).toContain('桌面版')
+})
+it('拒绝虚增压缩长度并追加填充的 DEFLATE 条目', async () => {
+  for (const content of ['A'.repeat(60000), 'normal text']) {
+    const raw = zipSync({ 'a.txt': strToU8(content) })
+    const view = new DataView(raw.buffer, raw.byteOffset)
+    const central = view.getUint32(raw.length - 6, true)
+    const padded = new Uint8Array(raw.length + 1024)
+    padded.set(raw.subarray(0, central))
+    padded.set(raw.subarray(central), central + 1024)
+    const result = new DataView(padded.buffer)
+    const packed = view.getUint32(central + 20, true) + 1024
+    result.setUint32(18, packed, true)
+    result.setUint32(central + 1024 + 20, packed, true)
+    result.setUint32(padded.length - 6, central + 1024, true)
+    const [m] = await context.registerFiles([new File([padded], 'padded.zip')])
+    await expect(context.readExcerpt(m.id, 'a.txt')).rejects.toThrow()
+  }
+})
+
+it('ZIP 按前缀计入 400 项预算，深度过滤不能让第 401 项进入当前页', async () => {
+  const [m] = await context.registerFiles([zip({
+    'other/file.ts': 'outside',
+    ...Object.fromEntries(Array.from({ length: 399 }, (_, i) => ['src/deep/' + i, 'x'])),
+    'src/400.ts': 'ok',
+    'src/401.ts': 'later',
+  })])
+  expect(await context.listEntries(m.id, 'src', 1)).toEqual({ entries: ['src/400.ts'], truncated: true })
+  expect(await context.listEntries(m.id, 'other', 1)).toEqual({ entries: ['other/file.ts'], truncated: false })
+})
+
+it('pickFolder 与重新关联保留第 402 项之后的授权快照', async () => {
+  const bridge = new BrowserContextBridge(async (_, edit) => syncBrowserLibrary([], false, edit))
+  let version = 'initial'
+  vi.stubGlobal('document', {
+    createElement: () => ({
+      files: [...Array.from({ length: 402 }, (_, i) => 'src/' + i), 'last/code.ts'].map((path) => {
+        const f = new File([version], path.split('/').pop()!)
+        Object.defineProperty(f, 'webkitRelativePath', { value: 'root/' + path })
+        return f
+      }),
+      onchange: () => {},
+      click() { this.onchange() },
+    }),
+  })
+  try {
+    const [m] = await bridge.pickFolder()
+    expect(m.truncated).toBe(true)
+    expect(await bridge.listEntries(m.id, 'last')).toEqual({ entries: ['last/code.ts'], truncated: false })
+    expect((await bridge.readExcerpt(m.id, 'last/code.ts')).text).toBe(version)
+    version = 'relinked'
+    await bridge.relink(m.id)
+    expect((await bridge.listEntries(m.id, 'last')).entries).toEqual(['last/code.ts'])
+    expect((await bridge.readExcerpt(m.id, 'last/code.ts')).text).toBe(version)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 it('600+ 项 ZIP 忽略依赖目录，按相对深度钻取并读取中高压缩比代码', async () => {
   const path = 'repo/src/components/ui/forms/widgets/Button.tsx'
