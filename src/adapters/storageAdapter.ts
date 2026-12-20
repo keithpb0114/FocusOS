@@ -37,6 +37,7 @@ export type Change =
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
   | ['save_user_profile', UserProfile]
+  | ['apply_consolidation', { profile: UserProfile; remove_ids: string[]; upsert: AiMemoryEntry[] }]
   | ['upsert_library_material', LibraryEdit]
   | ['delete_library_material', { id: string }]
   | ['commit_replan_task', { id: string; now: number; base_snapshot: TaskReplanSnapshot; steps: StepInput[] }]
@@ -88,6 +89,7 @@ export type Mutation =
 
 function checkMemoryWrite([command, payload]: Mutation) {
   if (
+    (command === 'apply_consolidation' && hasSensitiveCredential(payload)) ||
     ((command === 'upsert_ai_memory' || command === 'upsert_thought_thread') &&
       hasSensitiveCredential(payload)) ||
     (command === 'import_data' && hasSensitiveCredential([payload.ai_memories, payload.thought_threads]))
@@ -108,6 +110,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     const [command, payload] = mutation
     if (
       command === 'save_user_profile' ||
+      command === 'apply_consolidation' ||
       command.endsWith('_library_material') ||
       command.startsWith('commit_replan_') ||
       command === 'acknowledge_plan_review' ||
@@ -326,11 +329,18 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     })
   }
   switch (command) {
+    case 'apply_consolidation':
+      apply(d, 'save_user_profile', p.profile)
+      d.ai_memories = d.ai_memories.filter((m) => !p.remove_ids.includes(m.id))
+      // A retained memory may share the new note's topic.
+      d.ai_memories = topMemories([...d.ai_memories, ...p.upsert])
+      break
     case 'save_user_profile':
       check(
         p.role_stage.length <= 40 &&
           p.current_focus_note.length <= 160 &&
-          p.common_blockers.length <= 5 &&
+          p.common_blockers.length <= 6 &&
+          p.common_blockers.every((s) => s.length <= 24) &&
           p.peak_periods.length <= 5 &&
           ['warm', 'direct', 'ultra_gentle'].includes(p.coach_tone) &&
           !hasSensitiveCredential(p),
@@ -725,7 +735,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       if ('idle_pause_min' in p.settings) checkIdlePause(p.settings.idle_pause_min)
       return {
         ...p,
-        user_profile: p.user_profile ?? emptyProfile(),
+        user_profile: { ...emptyProfile(), ...p.user_profile, pending_consolidation: null },
         material_library: (p.material_library ?? []).map(
           ({ id, name, kind, summary, user_note, linked_goal_id, note_text, created_at, updated_at }) => ({
             id,
@@ -837,6 +847,14 @@ export class BrowserStorageAdapter implements StorageAdapter {
           Object.assign(data[key], { [field]: saved })
         }
       }
+    }
+    const prefs = cached.execution_preferences
+    if (isRecord(prefs)) {
+      const { step_preset, step_min_min, step_max_min } = prefs
+      if (step_preset === 'custom' || step_preset === 'light' || step_preset === 'pomodoro' || step_preset === 'deep')
+        data.execution_preferences.step_preset = step_preset
+      if (typeof step_min_min === 'number') data.execution_preferences.step_min_min = step_min_min
+      if (typeof step_max_min === 'number') data.execution_preferences.step_max_min = step_max_min
     }
     if (isRecord(cached.user_profile)) Object.assign(data.user_profile, cached.user_profile)
     data.tasks = data.tasks.map((t) => ({ ...initialTask, ...t }))

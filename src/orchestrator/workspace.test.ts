@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { useWorkspace } from './useFocusStore'
 
-it('浏览器双轨：先披露再梳理，W1/W2 均显式确认后才改计划', async () => {
+it('浏览器双轨：保存 Key 自动启用、关闭后零外发，W1/W2 均显式确认后才改计划', async () => {
   const storage = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => storage.get(k) ?? null,
@@ -25,6 +25,8 @@ it('浏览器双轨：先披露再梳理，W1/W2 均显式确认后才改计划'
     const w = state()
     await w.init()
     await w.saveKey('test-only')
+    expect(state().data.settings.disclosure_accepted).toBe(true)
+    await w.consent(false)
     await w.begin('single_task', '写文档', 'standard')
     expect(post).not.toHaveBeenCalled()
     await w.consent(true)

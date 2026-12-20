@@ -1,11 +1,11 @@
 import { create } from 'zustand'
 import type { ContextDrop, ContextSourceMeta, ContextTarget, LibraryEdit } from '../domain/context'
-import type { UserProfile } from '../domain/entities'
+import { resolveStepBounds, type ProfilePatch, type UserProfile } from '../domain/entities'
 import { planHealth, taskSnapshot, goalSnapshot, type PlanHealthSignal } from '../domain/planHealth'
 import { BrowserContextBridge, TauriContextBridge } from '../adapters/contextBridge'
 import { harnessOptions, type HarnessBinding } from './harnessHost'
 import type { HandoffProposal } from '../domain/widgets'
-import { hasSensitiveCredential } from '../domain/memoryPrivacy'
+import { hasSensitiveCredential, redactLocalPaths } from '../domain/memoryPrivacy'
 import type { DesktopBridge } from '../adapters/desktopBridge'
 import type {
   AiMemoryEntry,
@@ -44,6 +44,11 @@ import { TauriHttpAdapter, ViteProxyHttpAdapter } from '../adapters/httpAdapter'
 import { splitSessionAcrossMidnight, toLocalDateString } from '../domain/time'
 import {
   DeepSeekClient,
+  profilePatchSchema,
+  consolidationCardSchema,
+  memoryMergeSchema,
+  weeklyConsolidationDue,
+  requestConsolidation,
   checkpointW1,
   restoreW1,
   restoreCorrections,
@@ -186,7 +191,22 @@ type Page = '今日焦点' | '目标清单' | '设置中心'
 function locationFor(page: Page) {
   return { page, tab: page === '目标清单' ? 'plan' : 'focus' } as const
 }
+interface ConsolidationSelection {
+  applyProfile: boolean
+  applyMemories: boolean
+  editedPatch?: ProfilePatch
+  keepMemoryIds?: string[]
+}
+
+function cleanSuggestion<T>(value: T): T {
+  if (hasSensitiveCredential(value)) throw new Error('建议不能包含敏感凭据')
+  return JSON.parse(JSON.stringify(value, (_, v) => typeof v === 'string' ? redactLocalPaths(v) : v))
+}
+
 const initial = {
+  dialogueProfileHint: null as { reason: string; patch: ProfilePatch } | null,
+  consolidating: false,
+  consolidationNotice: '',
   data: emptyData(),
   planningSources: [] as ContextSourceMeta[],
   draftThoughtSources: [] as ContextSourceMeta[],
@@ -325,6 +345,9 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   let guard: DistractionGuardController
   const windows = new WindowSync()
   let windowSession = 0
+  let consolidationEpoch = 0
+  let consentRevision = 0
+  let weeklyTimer: ReturnType<typeof setTimeout> | undefined
   let lastHealthCheck = 0
   let unlistenMaximized: (() => void) | undefined
   async function watchMaximized(session: number) {
@@ -802,6 +825,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         },
       )
       if (token !== generation) return
+      receiveHint(frame)
       if (review) {
         if (review.entity === 'goal' && frame.type === 'replan_skeleton_card')
           set({ replanDraft: { ...review, card: frame }, traceSteps, evidenceWarning })
@@ -957,6 +981,14 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       Object.values(next.resistance).some((n) => !Number.isSafeInteger(n) || n < 0)
     )
       throw new Error('请检查执行偏好')
+    if (next.step_preset) {
+      const bounds = resolveStepBounds(next)
+      next.step_mode = bounds.max <= 15 ? 'ultra_light' : 'standard'
+      if (bounds.preset === 'custom') {
+        next.step_min_min = bounds.subsequentMin
+        next.step_max_min = bounds.max
+      }
+    }
     await db.write('save_execution_preferences', next)
     set({ data: { ...get().data, execution_preferences: next } })
   }
@@ -992,6 +1024,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     stopThought(false)
   }
   function resetThoughts() {
+    consolidationEpoch++
+    set({ dialogueProfileHint: null, consolidationNotice: '' })
     stopThought(true)
     cardRequest?.controller.abort()
     stopMain()
@@ -1044,6 +1078,95 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     if (!key?.trim()) throw new Error('请先在设置中心保存 DeepSeek API Key')
     return key
   }
+  function receiveHint(frame: Frame) {
+    const hint = 'profile_suggestion' in frame ? frame.profile_suggestion : null
+    set({ dialogueProfileHint: hint && !hasSensitiveCredential(hint) ? cleanSuggestion(hint) : null })
+  }
+
+  async function writeProfile(patch: Partial<UserProfile>) {
+    const profile = { ...get().data.user_profile, ...patch, updated_at: Date.now() }
+    if (hasSensitiveCredential(profile)) throw new Error('档案不能包含敏感凭据')
+    await db.write('save_user_profile', profile)
+  }
+
+  async function consolidateProfileAndMemories(source: 'weekly_auto' | 'manual') {
+    const state = get()
+    const auto = source === 'weekly_auto'
+    if (!state.ready || state.consolidating || state.data.user_profile.pending_consolidation) return
+    const online = () => get().hasKey && get().data.settings.disclosure_accepted && !revoked
+    const idle = () => !isMainPlanningBusy(get()) && !get().thoughtSending && !timer.current && !guard.locked
+    if (auto && (!online() || !idle() || !weeklyConsolidationDue(state.data, Date.now()))) return
+    const epoch = consolidationEpoch
+    const current = () => epoch === consolidationEpoch && online() &&
+      (!auto || get().data.user_profile.auto_consolidate_weekly !== false)
+    set({ consolidating: true, consolidationNotice: '' })
+    try {
+      const key = await chatKey(state.data.settings.disclosure_accepted)
+      if (!current() || (auto && !idle())) return
+      // No host, attachments or tools. The client queues its own log writes.
+      const frame = await client.run(requestConsolidation(state.data), key, current)
+      const card = consolidationCardSchema.parse(cleanSuggestion(frame))
+      await enqueueResult(async () => {
+        if (!current() || get().data.user_profile.pending_consolidation) return
+        const now = Date.now()
+        if (card.has_changes) {
+          const { summary, profile_patch, memory_ops } = card
+          await writeProfile({ pending_consolidation: {
+            id: crypto.randomUUID(), source, created_at: now, summary, profile_patch, memory_ops,
+          } })
+        } else {
+          await writeProfile({ last_consolidated_at: now })
+          if (!auto) set({ consolidationNotice: '你的画像与记忆已经很清晰，暂时无需调整' })
+        }
+        await refresh()
+      })
+    } catch {
+      if (epoch !== consolidationEpoch) return
+      if (!auto) set({ consolidationNotice: online() ? '这次没能整理好，请稍后再试' : '请先保存 Key 并开启 AI 联网' })
+      await enqueueResult(async () => {
+        if (epoch !== consolidationEpoch) return
+        await writeProfile({ last_consolidate_attempt_at: Date.now() })
+        await refresh()
+      }).catch(() => {
+        if (!auto) set({ consolidationNotice: '暂时无法保存整理记录，请稍后再试' })
+      })
+    } finally {
+      set({ consolidating: false })
+    }
+  }
+
+  function applyConsolidation(selection: ConsolidationSelection) {
+    const proposal = get().data.user_profile.pending_consolidation
+    return mutate(async () => {
+      const { user_profile, ai_memories } = get().data
+      if (!proposal || user_profile.pending_consolidation?.id !== proposal.id) return
+      const patch = selection.applyProfile
+        ? profilePatchSchema.parse(cleanSuggestion(selection.editedPatch ?? proposal.profile_patch ?? {})) : {}
+      const ops = selection.applyMemories && proposal.memory_ops
+        ? memoryMergeSchema.parse(cleanSuggestion(proposal.memory_ops))
+        : undefined
+      const originals = ai_memories.filter((m) => ops?.remove_ids.includes(m.id))
+      const removed = originals.filter((m) => !selection.keepMemoryIds?.includes(m.id))
+      const goals = new Set(originals.flatMap((m) => m.goal_id ? [m.goal_id] : []))
+      const now = Date.now()
+      const upsert = (ops?.upsert ?? []).map((note) => {
+        if (note.scope === 'goal' && goals.size !== 1) throw new Error('请确认目标记忆来源')
+        return {
+          ...note, id: crypto.randomUUID(), goal_id: note.scope === 'goal' ? [...goals][0] : null,
+          source_split_group_id: null, cognitive_tag: note.cognitive_tag ?? null,
+          created_at: now, updated_at: now, use_count: 1,
+        }
+      })
+      if (ai_memories.length - removed.length + upsert.length > 50)
+        throw new Error('记忆最多保留 50 条，请先精简后再应用')
+      await db.write('apply_consolidation', {
+        profile: { ...user_profile, ...patch, pending_consolidation: null, last_consolidated_at: now, updated_at: now },
+        remove_ids: removed.map((m) => m.id), upsert,
+      })
+      set({ consolidationNotice: '' })
+    }, true)
+  }
+
   async function sendThought(
     text: string,
     widgetSummary?: string,
@@ -1166,6 +1289,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         const traces = Object.fromEntries(
           Object.entries(get().thoughtTraces).filter(([id]) => liveMessages.has(id)),
         )
+        receiveHint(frame)
         set({ thoughtTraces: { ...traces, [prepared.assistantId]: { traceSteps, evidenceWarning } } })
         if (get().thoughtDraft === text) set({ thoughtDraft: '' })
         const note = frame.memory_note
@@ -1617,12 +1741,19 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   }
   return {
     ...initial,
-    saveUserProfile: (patch: Partial<UserProfile>) =>
-      mutate(async () => {
-        const profile = { ...get().data.user_profile, ...patch, updated_at: Date.now() }
-        if (hasSensitiveCredential(profile)) throw new Error('档案不能包含敏感凭据')
-        await db.write('save_user_profile', profile)
-      }, true),
+    saveUserProfile: (patch: Partial<UserProfile>) => mutate(() => writeProfile(patch), true),
+    consolidateProfileAndMemories,
+    applyConsolidation,
+    dismissConsolidation: () => applyConsolidation({ applyProfile: false, applyMemories: false }),
+    dismissProfileSuggestion: () => set({ dialogueProfileHint: null }),
+    applyProfileSuggestion: (patch?: ProfilePatch) => {
+      const hint = get().dialogueProfileHint
+      return mutate(async () => {
+        if (!hint || get().dialogueProfileHint !== hint) return
+        await writeProfile(profilePatchSchema.parse(cleanSuggestion(patch ?? hint.patch)))
+        if (get().dialogueProfileHint === hint) set({ dialogueProfileHint: null })
+      }, true)
+    },
     setAllowLibraryAccess,
     pickContextFiles: () => acquire(() => contextBridge.pickFiles()),
     pickContextFolder: () => acquire(() => contextBridge.pickFolder()),
@@ -1816,10 +1947,13 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           !card &&
           guardState !== 'idle_paused'
         set({ ready: true, encrypted: secrets.isEncrypted, hasKey, tourOpen })
+        weeklyTimer = setTimeout(() => void consolidateProfileAndMemories('weekly_auto'), 5000)
       })
     },
     dispose() {
       windowSession++
+      clearTimeout(weeklyTimer)
+      consolidationEpoch++
       unlistenMaximized?.()
       unlistenMaximized = undefined
     },
@@ -1929,18 +2063,28 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         })
         set({ pillFollowUp: null })
       }),
-    saveKey: (key: string) =>
-      mutate(async () => {
-        if (key) await secrets.set(key)
-        else await secrets.clear()
+    saveKey: (key: string) => {
+      const revision = consentRevision
+      return mutate(async () => {
+        key = key.trim()
+        if (key) {
+          await secrets.set(key)
+          await db.write('save_settings', { disclosure_accepted: true })
+          if (revision === consentRevision) revoked = false
+        } else await secrets.clear()
         if (desktop) await db.write('clear_plaintext_api_key')
         set({ hasKey: !!key })
-      }, true),
+      }, true)
+    },
     consent: (value: boolean) => {
-      if (!value) revoked = true
+      const revision = ++consentRevision
+      if (!value) {
+        revoked = true
+        consolidationEpoch++
+      }
       return mutate(async () => {
         await db.write('save_settings', { disclosure_accepted: value })
-        revoked = !value
+        if (revision === consentRevision) revoked = !value
       }, true)
     },
     clearLogs: () => mutate(() => db.write('clear_debug_logs')),

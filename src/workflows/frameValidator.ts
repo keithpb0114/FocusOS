@@ -62,10 +62,22 @@ export function explicitBudget(input: string, totalOnly = false) {
   return fallback
 }
 
+export function validateStepBounds(
+  steps: { est_minutes: number }[],
+  bounds: { min: number; max: number; firstMax: number; subsequentMin: number },
+) {
+  steps.forEach(({ est_minutes }, i) => {
+    const min = i === 0 ? bounds.min : bounds.subsequentMin
+    const max = i === 0 ? bounds.firstMax : bounds.max
+    if (est_minutes < min || est_minutes > max)
+      throw new Error('第' + (i + 1) + '步分钟数应为' + min + '–' + max)
+  })
+}
+
 export function validateFrame(
   input: unknown,
   mode: Mode = 'standard',
-  context: Pick<RequestSpec, 'explicitBudgetMin' | 'taskType'> = {},
+  context: Pick<RequestSpec, 'explicitBudgetMin' | 'taskType' | 'stepBounds'> = {},
 ): Frame {
   const parsed = frameSchema.safeParse(input)
   if (!parsed.success)
@@ -76,6 +88,8 @@ export function validateFrame(
         .slice(0, 300),
     )
   const f = parsed.data
+  if (f.type === 'replan_task_card' && f.steps && context.stepBounds)
+    validateStepBounds(f.steps, context.stepBounds)
   if (f.type==='coach_turn' && f.widgets?.length) delete f.quick_replies
   if (f.type==='replan_task_card' && f.steps?.some(s=>abstract.test(s.title))) throw new Error('请用具体物理动词开头并写明对象')
   if (violatesTone(f))
@@ -93,14 +107,15 @@ export function validateFrame(
   } else if (f.type === 'action_card' || f.type === 'goal_detail_card' || f.type === 'split_card') {
     const steps = f.type === 'goal_detail_card' ? f.tasks.flatMap((t) => t.steps ?? []) : f.steps
     const split = f.type === 'split_card'
-    const min = PLAN_STEP_LIMITS.minMinutes
-    const max = split ? 5 : mode === 'standard' ? PLAN_STEP_LIMITS.maxMinutes : 15
-    const firstMax = split || mode === 'ultra_light' ? 5 : 15
-    steps.forEach(({ title, est_minutes }, i) => {
+    const bounds = (!split && context.stepBounds) || {
+      min: PLAN_STEP_LIMITS.minMinutes,
+      subsequentMin: PLAN_STEP_LIMITS.minMinutes,
+      max: split ? 5 : mode === 'standard' ? PLAN_STEP_LIMITS.maxMinutes : 15,
+      firstMax: split || mode === 'ultra_light' ? 5 : 15,
+    }
+    validateStepBounds(steps, bounds)
+    steps.forEach(({ title }, i) => {
       if (abstract.test(title)) throw new Error('第' + (i + 1) + '步请用具体物理动词开头并写明对象')
-      if (i === 0 && est_minutes > firstMax) throw new Error('第1步请控制在' + firstMax + '分钟内')
-      if (est_minutes < min || est_minutes > max)
-        throw new Error('第' + (i + 1) + '步分钟数应为' + min + '–' + max)
     })
     const budget = context.explicitBudgetMin
     if (

@@ -1,7 +1,9 @@
 import { hasMemoryCredential } from '../domain/memoryPrivacy'
+import { resolveStepBounds } from '../domain/entities'
 import type { GoalReplanSnapshot, TaskReplanSnapshot } from '../domain/entities'
 import type { StorageAdapter } from '../adapters/storageAdapter'
 import {
+  validateStepBounds,
   PLAN_STEP_LIMITS,
   frameSchema,
   type Frame,
@@ -95,6 +97,8 @@ export function confirmReplanTaskDraft(
     )
       throw new Error('请检查要替换的步骤')
     const data = await db.load()
+    if (data.execution_preferences.step_preset)
+      validateStepBounds(card.steps, resolveStepBounds(data.execution_preferences))
     if (data.micro_steps.some((s) => s.task_id === draft.id && s.id === timer.current?.micro_step_id))
       throw new Error('请先暂停这项任务的计时')
     await db.write('commit_replan_task', {
@@ -203,6 +207,10 @@ export async function confirmDraft(
       )
     )
       throw new Error('请检查步骤标题和预计分钟')
+    if (!split) {
+      const prefs = (await db.load()).execution_preferences
+      if (prefs.step_preset) validateStepBounds(steps, resolveStepBounds(prefs))
+    }
     if (card.type === 'goal_detail_card') {
       const tasks = card.tasks.map((t) => ({
         id: crypto.randomUUID(),

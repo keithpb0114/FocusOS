@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { COGNITIVE_TAGS, type StepBounds } from '../domain/entities'
 import { ALL_GOAL_SLOTS, type BeliefItem, type ReactStep } from '../domain/widgets'
 import { coachWidgetSchema, handoffProposalSchema, thoughtWidgetSchema, weeklyRhythmSchema } from './widgets'
 
@@ -7,14 +8,7 @@ const step = z.object({ title, est_minutes: z.number().int() })
 export const PLAN_STEP_LIMITS = { minSteps: 2, maxSteps: 6, minMinutes: 2, maxMinutes: 60 } as const
 const planSteps = z.array(step).min(PLAN_STEP_LIMITS.minSteps).max(PLAN_STEP_LIMITS.maxSteps)
 const taskType = z.enum(['learning', 'creation', 'engineering', 'errand', 'fuzzy'])
-const cognitive = z.enum([
-  'micro_commitment',
-  'ugly_first_draft',
-  'zeigarnik_offload',
-  'affect_labeling',
-  'woop_obstacle',
-  'timebox_rhythm',
-])
+const cognitive = z.enum(COGNITIVE_TAGS)
 export type TaskType = z.infer<typeof taskType>
 export type CognitiveTag = z.infer<typeof cognitive>
 const meta = z
@@ -34,6 +28,27 @@ export const memoryNoteSchema = z.object({
   cognitive_tag: cognitive.optional(),
 })
 export type MemoryNote = z.infer<typeof memoryNoteSchema>
+export const profilePatchSchema = z.object({
+  role_stage: z.string().trim().max(40).optional(),
+  peak_periods: z.array(title.max(40)).max(5).optional(),
+  common_blockers: z.array(title.max(24)).max(6).optional(),
+  current_focus_note: z.string().trim().max(160).optional(),
+  coach_tone: z.enum(['warm', 'direct', 'ultra_gentle']).optional(),
+})
+const profile_suggestion = z.object({ reason: title.max(80), patch: profilePatchSchema }).optional()
+export const memoryMergeSchema = z.object({
+  remove_ids: z.array(title),
+  upsert: z.array(memoryNoteSchema).max(10),
+})
+export const consolidationCardSchema = z.object({
+  type: z.literal('consolidation_card'),
+  meta: z.never().optional(),
+  summary: title.max(140),
+  has_changes: z.boolean(),
+  profile_patch: profilePatchSchema.optional(),
+  memory_ops: memoryMergeSchema.optional(),
+}).refine((card) => !card.has_changes || Object.keys(card.profile_patch ?? {}).length > 0 ||
+  !!card.memory_ops?.remove_ids.length || !!card.memory_ops?.upsert.length, '请提供具体整理建议')
 const memory_note = memoryNoteSchema.optional()
 const confirmed = (s: string) => !/^(未确认|未说明|未知|尚不清楚|暂无|缺失|未提供|不确定)/.test(s.trim())
 const known_facts = z
@@ -100,6 +115,7 @@ export const planningAnalysisSchema = z.object({
 export type PlanningAnalysis = z.infer<typeof planningAnalysisSchema>
 const analysis = planningAnalysisSchema.optional()
 const review = {
+  profile_suggestion,
   recommendation: z.enum(['adjust', 'keep_current']).default('adjust'),
   keep_reason: title.max(160).optional(),
   analysis,
@@ -109,6 +125,7 @@ const review = {
   beliefs,
 }
 export const frameSchema = z.discriminatedUnion('type', [
+  consolidationCardSchema,
   z
     .object({
       type: z.literal('replan_skeleton_card'),
@@ -138,6 +155,7 @@ export const frameSchema = z.discriminatedUnion('type', [
     ),
   z.object({
     type: z.literal('coach_turn'),
+    profile_suggestion,
     react_step,
     beliefs,
     reply: title.max(240),
@@ -150,6 +168,7 @@ export const frameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('thought_reply'),
+    profile_suggestion,
     react_step,
     reply: title.max(400),
     widgets: z.array(thoughtWidgetSchema).max(1).optional(),
@@ -168,6 +187,7 @@ export const frameSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('skeleton_card'),
+      profile_suggestion,
       react_step,
       beliefs,
       meta,
@@ -212,6 +232,7 @@ export const frameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('action_card'),
+    profile_suggestion,
     react_step,
     beliefs,
     analysis,
@@ -235,7 +256,8 @@ export type Detail = Extract<Frame, { type: 'goal_detail_card' }>
 export type Card = Extract<Frame, { type: 'action_card' | 'split_card' }>
 export type Mode = 'standard' | 'ultra_light'
 export interface RequestSpec {
-  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_TASK' | 'REPLAN_GOAL'
+  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_TASK' | 'REPLAN_GOAL' | 'CONSOLIDATE'
+  stepBounds?: StepBounds
   allowed: Frame['type'][]
   mode: Mode
   prompt: string

@@ -197,6 +197,17 @@ pub fn init(c: Connection) -> Result<Db> {
     CREATE TABLE IF NOT EXISTS material_library(id TEXT PRIMARY KEY NOT NULL,name TEXT,kind TEXT,source_path TEXT,managed_rel_path TEXT,user_note TEXT,linked_goal_id TEXT,mime TEXT,summary TEXT,preview_text TEXT,note_text TEXT,byte_size INTEGER,entry_count INTEGER,truncated INTEGER,redacted INTEGER,parse_warning TEXT,created_at INTEGER,updated_at INTEGER);")?;
     let counter = "INTEGER NOT NULL DEFAULT 0";
     for (table, key, ty) in [
+        ("execution_preferences", "step_preset", "TEXT"),
+        ("execution_preferences", "step_min_min", "INTEGER"),
+        ("execution_preferences", "step_max_min", "INTEGER"),
+        (
+            "user_profile",
+            "auto_consolidate_weekly",
+            "INTEGER NOT NULL DEFAULT 1",
+        ),
+        ("user_profile", "last_consolidated_at", "INTEGER"),
+        ("user_profile", "last_consolidate_attempt_at", "INTEGER"),
+        ("user_profile", "pending_consolidation_json", "TEXT"),
         (
             "tasks",
             "expected_total_min",
@@ -254,8 +265,14 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
     let entries = stmt.query_map(args, |row| {
         let mut obj = json!({});
         for (i, name) in row.as_ref().column_names().iter().enumerate() {
+            if matches!(*name, "step_preset" | "step_min_min" | "step_max_min")
+                && row.get_ref(i)? == ValueRef::Null
+            {
+                continue;
+            }
             obj[*name] = match *name {
-                "truncated"
+                "auto_consolidate_weekly"
+                | "truncated"
                 | "redacted"
                 | "is_today_focus"
                 | "is_deleted"
@@ -265,7 +282,8 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
                 | "guard_enabled_default"
                 | "onboarding_completed"
                 | "disclosure_accepted" => json!(row.get::<_, bool>(i)?),
-                "peak_periods"
+                "pending_consolidation"
+                | "peak_periods"
                 | "common_blockers"
                 | "distraction_keywords"
                 | "distraction_processes"
@@ -287,7 +305,7 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
 
 fn load(c: &Connection) -> Result<Value> {
     Ok(json!({
-        "user_profile":rows(c,"SELECT role_stage,peak_periods,common_blockers,current_focus_note,coach_tone,completed_at,updated_at FROM user_profile")?.pop(),
+        "user_profile":rows(c,"SELECT role_stage,peak_periods,common_blockers,current_focus_note,coach_tone,completed_at,updated_at,auto_consolidate_weekly,last_consolidated_at,last_consolidate_attempt_at,COALESCE(pending_consolidation_json,'null') AS pending_consolidation FROM user_profile")?.pop(),
         "material_library":library(c)?,
         "goals":rows(c,"SELECT * FROM goals")?, "stages":rows(c,"SELECT * FROM stages")?,
         "tasks":rows(c,"SELECT * FROM tasks ORDER BY rowid")?,
@@ -296,7 +314,7 @@ fn load(c: &Connection) -> Result<Value> {
         "step_sessions":rows(c,"SELECT * FROM step_sessions")?,
         "active_timer_state":rows(c,"SELECT * FROM active_timer_state")?.pop(),
         "settings":rows(c,"SELECT api_key,theme,disclosure_accepted,guard_enabled_default,guard_grace_sec,idle_pause_min,distraction_keywords,distraction_processes,onboarding_completed,false_positive_count FROM settings")?.pop(),
-        "execution_preferences":rows(c,"SELECT step_mode,resistance,habits FROM execution_preferences")?.pop(),
+        "execution_preferences":rows(c,"SELECT step_mode,resistance,habits,step_preset,step_min_min,step_max_min FROM execution_preferences")?.pop(),
         "thought_threads":rows(c,"SELECT * FROM thought_threads ORDER BY updated_at DESC, rowid DESC LIMIT 20")?,
         "ai_memories":rows(c,"SELECT * FROM ai_memories ORDER BY use_count DESC, updated_at DESC")?,
         "debug_logs":rows(c,"SELECT * FROM debug_logs ORDER BY rowid DESC LIMIT 50")?
@@ -547,6 +565,7 @@ pub enum Change {
     CommitReplanTask { payload: Value },
     AcknowledgePlanReview { payload: Value },
     SaveUserProfile { payload: Value },
+    ApplyConsolidation { payload: Value },
     UpsertLibraryMaterial { payload: Value },
     DeleteLibraryMaterial { payload: Value },
     UpsertThoughtThread { payload: Value },
@@ -668,7 +687,7 @@ fn db_save_execution_preferences(c: &Connection, p: &Value) -> Result<()> {
                         .all(|h| h.as_str().is_some_and(|s| s.chars().count() <= 50))
             }),
     )?;
-    c.execute("UPDATE execution_preferences SET step_mode=?1->>'step_mode',resistance=?1->>'resistance',habits=?1->>'habits'",[p.to_string()])?;
+    c.execute("UPDATE execution_preferences SET step_mode=?1->>'step_mode',resistance=?1->>'resistance',habits=?1->>'habits',step_preset=?1->>'step_preset',step_min_min=?1->>'step_min_min',step_max_min=?1->>'step_max_min'",[p.to_string()])?;
     Ok(())
 }
 fn delete_parent(c: &Connection, parent: &str, id: &str) -> Result<()> {
@@ -877,16 +896,20 @@ fn profile(c: &Connection, p: &Value) -> Result<()> {
             && p["current_focus_note"]
                 .as_str()
                 .is_some_and(|s| s.chars().count() <= 160)
-            && ["peak_periods", "common_blockers"].iter().all(|k| {
-                p[k].as_array()
-                    .is_some_and(|a| a.len() <= 5 && a.iter().all(Value::is_string))
+            && p["peak_periods"]
+                .as_array()
+                .is_some_and(|a| a.len() <= 5 && a.iter().all(Value::is_string))
+            && p["common_blockers"].as_array().is_some_and(|a| {
+                a.len() <= 6
+                    && a.iter()
+                        .all(|v| v.as_str().is_some_and(|s| s.chars().count() <= 24))
             })
             && matches!(
                 p["coach_tone"].as_str(),
                 Some("warm" | "direct" | "ultra_gentle")
             ),
     )?;
-    c.execute("UPDATE user_profile SET role_stage=?1->>'role_stage',peak_periods=?1->>'peak_periods',common_blockers=?1->>'common_blockers',current_focus_note=?1->>'current_focus_note',coach_tone=?1->>'coach_tone',completed_at=?1->>'completed_at',updated_at=?1->>'updated_at'",[p.to_string()])?;
+    c.execute("UPDATE user_profile SET role_stage=?1->>'role_stage',peak_periods=?1->>'peak_periods',common_blockers=?1->>'common_blockers',current_focus_note=?1->>'current_focus_note',coach_tone=?1->>'coach_tone',completed_at=?1->>'completed_at',updated_at=?1->>'updated_at',auto_consolidate_weekly=COALESCE(?1->>'auto_consolidate_weekly',1),last_consolidated_at=?1->>'last_consolidated_at',last_consolidate_attempt_at=?1->>'last_consolidate_attempt_at',pending_consolidation_json=?1->>'pending_consolidation'",[p.to_string()])?;
     Ok(())
 }
 
@@ -1024,6 +1047,17 @@ fn change(c: &Connection, p: Change) -> Result<()> {
             }
         }
         Change::SaveUserProfile { payload } => return profile(c, &payload),
+        Change::ApplyConsolidation { payload } => {
+            profile(c, &payload["profile"])?;
+            for id in payload["remove_ids"]
+                .as_array()
+                .ok_or(rusqlite::Error::InvalidQuery)?
+            {
+                c.execute("DELETE FROM ai_memories WHERE id=?", [id.as_str()])?;
+            }
+            // The user selected specific IDs. Do not merge a retained note by topic.
+            return insert_memories(c, &payload["upsert"]);
+        }
         Change::UpsertLibraryMaterial { .. } => return require(false),
         Change::DeleteLibraryMaterial { payload } => c.execute(
             "DELETE FROM material_library WHERE id=?",
@@ -1246,12 +1280,22 @@ fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
     }
     Ok(())
 }
+fn insert_memories(c: &Connection, memories: &Value) -> Result<()> {
+    require(memories.is_array() && !sensitive(memories))?;
+    c.execute("INSERT INTO ai_memories(id,scope,goal_id,source_split_group_id,topic,difficulty,effective_strategy,cognitive_tag,use_count,created_at,updated_at)
+            SELECT value->>'id',value->>'scope',value->>'goal_id',value->>'source_split_group_id',value->>'topic',value->>'difficulty',value->>'effective_strategy',value->>'cognitive_tag',value->>'use_count',value->>'created_at',value->>'updated_at'
+            FROM json_each(?) WHERE value->>'scope' != 'goal' OR value->>'goal_id' IN (SELECT id FROM goals)", [memories.to_string()])?;
+    trim_memories(c)
+}
+
 fn import_data(c: &Connection, p: &Value) -> Result<()> {
     clear(c)?;
     c.execute("DELETE FROM ai_memories", [])?;
     insert_entities(c, p)?;
     if let Some(row) = p.get("user_profile") {
-        profile(c, row)?
+        let mut restored = row.clone();
+        restored["pending_consolidation"] = Value::Null;
+        profile(c, &restored)?
     }
     if let Some(list) = p.get("material_library") {
         for row in list.as_array().ok_or(rusqlite::Error::InvalidQuery)? {
@@ -1259,11 +1303,7 @@ fn import_data(c: &Connection, p: &Value) -> Result<()> {
         }
     }
     if let Some(memories) = p.get("ai_memories") {
-        require(memories.is_array() && !sensitive(memories))?;
-        c.execute("INSERT INTO ai_memories(id,scope,goal_id,source_split_group_id,topic,difficulty,effective_strategy,cognitive_tag,use_count,created_at,updated_at)
-            SELECT value->>'id',value->>'scope',value->>'goal_id',value->>'source_split_group_id',value->>'topic',value->>'difficulty',value->>'effective_strategy',value->>'cognitive_tag',value->>'use_count',value->>'created_at',value->>'updated_at'
-            FROM json_each(?) WHERE value->>'scope' != 'goal' OR value->>'goal_id' IN (SELECT id FROM goals)", [memories.to_string()])?;
-        trim_memories(c)?;
+        insert_memories(c, memories)?;
     }
     let mut settings = p["settings"].clone();
     let fields = settings

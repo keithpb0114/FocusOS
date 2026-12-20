@@ -519,6 +519,43 @@ fn snapshot(db: &Db) -> Value {
 }
 
 #[test]
+fn profile_migration_and_atomic_consolidation() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE user_profile(id INTEGER PRIMARY KEY,role_stage TEXT,peak_periods TEXT,common_blockers TEXT,current_focus_note TEXT,coach_tone TEXT,completed_at INTEGER,updated_at INTEGER);
+        INSERT INTO user_profile VALUES(1,'学生','[]','[]','','warm',1,1);").unwrap();
+    let db = init(c).unwrap();
+    let db = init(db.0.into_inner().unwrap()).unwrap();
+    let mut p = snapshot(&db)["user_profile"].clone();
+    assert_eq!(p["auto_consolidate_weekly"], true);
+    assert!(p["pending_consolidation"].is_null());
+    p["common_blockers"] = json!(["一", "二", "三", "四", "五", "六"]);
+    p["auto_consolidate_weekly"] = json!(false);
+    p["last_consolidate_attempt_at"] = json!(42);
+    p["pending_consolidation"] = json!({"id":"proposal","summary":"合并"});
+    let prefs = json!({"step_mode":"standard","step_preset":"custom","step_min_min":20,"step_max_min":40,"habits":[],"resistance":{}});
+    db.write(|c| {
+        profile(c, &p)?;
+        db_save_execution_preferences(c, &prefs)
+    })
+    .unwrap();
+    assert_eq!(snapshot(&db)["execution_preferences"], prefs);
+    assert_eq!(snapshot(&db)["user_profile"], p);
+    let mut done = p.clone();
+    done["pending_consolidation"] = Value::Null;
+    done["last_consolidated_at"] = json!(51);
+    let commit = |topic: &str| {
+        db.write(|c| change(c, Change::ApplyConsolidation {
+        payload: json!({"profile":done,"remove_ids":[],"upsert":[{"id":"new","scope":"coping","topic":topic,"difficulty":"卡住","effective_strategy":"先写","use_count":1,"created_at":51,"updated_at":51}]})
+    }))
+    };
+    assert!(commit("password: abc").is_err());
+    assert_eq!(snapshot(&db)["user_profile"], p);
+    commit("学习").unwrap();
+    assert_eq!(snapshot(&db)["user_profile"], done);
+    assert_eq!(snapshot(&db)["ai_memories"][0]["id"], "new");
+}
+
+#[test]
 fn legacy_theme_migration_partial_updates_and_import() {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch(

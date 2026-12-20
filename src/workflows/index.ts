@@ -1,4 +1,6 @@
 export * from './schemas'
+export * from './consolidation'
+export { validateStepBounds } from './frameValidator'
 export * from './w1Machine'
 export * from './thoughtChat'
 export * from './w2Machine'

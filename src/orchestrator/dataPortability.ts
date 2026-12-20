@@ -22,13 +22,16 @@ const schema = z.object({
     .object({
       role_stage: z.string().max(40),
       peak_periods: z.array(z.string()).max(5),
-      common_blockers: z.array(z.string()).max(5),
+      common_blockers: z.array(title.max(24)).max(6),
+      auto_consolidate_weekly: flag.default(true),
+      last_consolidated_at: nullableCount,
+      last_consolidate_attempt_at: nullableCount,
       current_focus_note: z.string().max(160),
       coach_tone: z.enum(['warm', 'direct', 'ultra_gentle']),
       completed_at: count.nullable(),
       updated_at: count,
     })
-    .default(emptyProfile),
+    .prefault(emptyProfile),
   material_library: z
     .array(
       z
@@ -183,6 +186,9 @@ const schema = z.object({
   }),
   execution_preferences: z.object({
     step_mode: z.enum(['standard', 'ultra_light']),
+    step_preset: z.enum(['light', 'pomodoro', 'deep', 'custom']).optional(),
+    step_min_min: count.min(2).max(60).optional(),
+    step_max_min: count.min(2).max(60).optional(),
     resistance: z.record(z.string(), count),
     habits: z.array(z.string().max(50)).max(3),
   }),
@@ -265,6 +271,7 @@ export function parseBackup(text: string) {
     const { settings, ...records } = raw
     if (!hasSensitiveCredential(records) && !hasSensitiveCredential(settings?.api_key)) {
       const backup = normalize(raw)
+      if (backup.user_profile) backup.user_profile.pending_consolidation = null
       if (!hasSensitiveCredential(backup.settings)) return backup
     }
   } catch {

@@ -8,7 +8,43 @@ export type MicroStepStatus = 'todo' | 'running' | 'paused' | 'completed'
 
 export type CoachTone = 'warm' | 'direct' | 'ultra_gentle'
 
+export type ProfilePatch = Partial<Pick<UserProfile,
+  'role_stage' | 'peak_periods' | 'common_blockers' | 'current_focus_note' | 'coach_tone'
+>>
+export const COGNITIVE_TAGS = [
+  'micro_commitment',
+  'ugly_first_draft',
+  'zeigarnik_offload',
+  'affect_labeling',
+  'woop_obstacle',
+  'timebox_rhythm',
+] as const
+
+export interface MemoryNote {
+  scope: MemoryScope
+  topic: string
+  difficulty: string
+  effective_strategy: string
+  cognitive_tag?: (typeof COGNITIVE_TAGS)[number]
+}
+export interface MemoryMergeOp {
+  remove_ids: string[]
+  upsert: MemoryNote[]
+}
+export interface ProfileConsolidationProposal {
+  id: string
+  source: 'dialogue_hint' | 'weekly_auto' | 'manual'
+  summary: string
+  profile_patch?: ProfilePatch
+  memory_ops?: MemoryMergeOp
+  created_at: number
+}
+
 export interface UserProfile {
+  auto_consolidate_weekly?: boolean
+  last_consolidated_at?: number | null
+  last_consolidate_attempt_at?: number | null
+  pending_consolidation?: ProfileConsolidationProposal | null
   role_stage: string
   peak_periods: string[]
   common_blockers: string[]
@@ -20,6 +56,10 @@ export interface UserProfile {
 
 export function emptyProfile(): UserProfile {
   return {
+    auto_consolidate_weekly: true,
+    last_consolidated_at: null,
+    last_consolidate_attempt_at: null,
+    pending_consolidation: null,
     role_stage: '',
     peak_periods: [],
     common_blockers: [],
@@ -186,7 +226,7 @@ export interface AppSettings extends GuardSettings {
 export interface DebugLogEntry {
   id: string
   created_at: number
-  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK'
+  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK' | 'CONSOLIDATE'
   attempt: number
   result: string
   local_ms: number
@@ -207,7 +247,26 @@ export interface AiMemoryEntry {
   created_at: number
   updated_at: number
 }
+export type StepPreset = 'light' | 'pomodoro' | 'deep' | 'custom'
+
+export function resolveStepBounds(prefs: Partial<ExecutionPreferences> = {}) {
+  const preset = prefs.step_preset ?? (prefs.step_mode === 'ultra_light' ? 'light' : 'pomodoro')
+  const clamp = (value: number | undefined, fallback: number) =>
+    Number.isFinite(value) ? Math.min(60, Math.max(2, Math.round(value!))) : fallback
+  const max = preset === 'custom' ? clamp(prefs.step_max_min, 30)
+    : { light: 15, pomodoro: 30, deep: 50 }[preset]
+  const suggestedMin = preset === 'custom' ? Math.min(max, clamp(prefs.step_min_min, 2))
+    : { light: 5, pomodoro: 15, deep: 30 }[preset]
+  const firstMax = preset === 'light' ? 5 : preset === 'pomodoro' ? 10 : Math.min(max, 15)
+  return { preset, min: 2, max, firstMax, suggestedMin, suggestedMax: max,
+    subsequentMin: preset === 'custom' ? suggestedMin : 2 }
+}
+export type StepBounds = ReturnType<typeof resolveStepBounds>
+
 export interface ExecutionPreferences {
+  step_preset?: StepPreset
+  step_min_min?: number
+  step_max_min?: number
   step_mode: 'standard' | 'ultra_light'
   resistance: Record<string, number>
   habits: string[]
