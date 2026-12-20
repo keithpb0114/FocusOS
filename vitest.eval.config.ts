@@ -4,7 +4,8 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['evals/**/*.eval.ts'],
-    testTimeout: 60_000,
+    // A full 150 s Harness run plus fixture setup and reporting.
+    testTimeout: 180_000,
     reporters: [
       'default',
       {

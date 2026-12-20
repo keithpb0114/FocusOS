@@ -1458,32 +1458,44 @@ select:focus-visible {
 }
 
 /* ==========================================================================
-   独立透明悬浮微条（focus-pill）与走神拉回卡（pullback-card）
+   独立透明悬浮微条（focus-pill，支持 3 行换行与连贯完成流自适应高度）与走神拉回卡
    ========================================================================== */
 .pill-shell {
   width: 100%;
-  height: 64px;
-  padding: 4px 6px;
+  min-height: 64px;
+  height: auto;
+  padding: 5px 6px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
 }
 
 .pill-capsule {
   width: 100%;
-  height: 54px;
+  min-height: 54px;
+  height: auto;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 10px 0 14px;
-  border-radius: 999px;
+  padding: 9px 12px 9px 15px;
+  border-radius: 26px;
   background: var(--surface-pill);
   backdrop-filter: blur(22px);
   -webkit-backdrop-filter: blur(22px);
   color: var(--text-1);
   box-shadow:
     inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1px var(--hairline-soft),
     var(--shadow-float);
   user-select: none;
+}
+
+.pill-capsule.mode-next_prompt,
+.pill-capsule.mode-all_done {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 55%, var(--surface-pill)) 0%, var(--surface-pill) 75%);
+  box-shadow:
+    inset 0 1px 0 var(--hairline),
+    inset 0 0 0 1.2px var(--accent-soft-strong),
+    var(--shadow-float);
 }
 
 .pill-drag {
@@ -1491,18 +1503,85 @@ select:focus-visible {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 100%;
+  gap: 9px;
   cursor: move;
 }
 
+.pill-drag-stack {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.pill-title {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.42;
+  color: var(--text-1);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.pill-subtitle {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--text-2);
+}
+
+.pill-done-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--accent-solid);
+}
+
+.pill-done-badge {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft-strong);
+  color: var(--accent-solid);
+}
+
+.pill-next-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+}
+
+.pill-est-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 .pill-notice-text {
-  font-size: 12px;
+  align-self: flex-start;
+  font-size: 11.5px;
   color: var(--warm-text);
   background: var(--warm-bg);
-  padding: 2px 9px;
+  padding: 1px 8px;
   border-radius: 999px;
-  max-width: 180px;
+  max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

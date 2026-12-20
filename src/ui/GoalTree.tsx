@@ -180,7 +180,7 @@ function TaskCard({ taskId }: { taskId: string }) {
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent-solid)' }}
                 >
                   <Star size={10} />
-                  今日焦点
+                  此刻
                 </span>
               )}
               {pendingSplit ? (
@@ -220,8 +220,8 @@ function TaskCard({ taskId }: { taskId: string }) {
               <button
                 type="button"
                 className="icon-btn"
-                title={task.is_today_focus ? '移出今日焦点' : '加入今日焦点'}
-                aria-label={task.is_today_focus ? '移出今日焦点' : '加入今日焦点'}
+                title={task.is_today_focus ? '移出此刻' : '加入此刻'}
+                aria-label={task.is_today_focus ? '移出此刻' : '加入此刻'}
                 onClick={() => w.change({ kind: 'focus', id: task.id, value: !task.is_today_focus })}
               >
                 <Star
@@ -698,7 +698,7 @@ export function GoalTree() {
             <h1 className="m-0 text-xl font-semibold tracking-tight">规划箱</h1>
             <p className="subtle-text m-0">
               {w.plannerTab === 'tasks'
-                ? '管理眼前要推进的独立事务，随时设为今日焦点。'
+                ? '管理眼前要推进的独立事务，随时加入此刻专注。'
                 : w.plannerTab === 'goals'
                   ? '查看多尺度长期路线图、阶段里程碑与节奏安排。'
                   : w.plannerTab === 'library'

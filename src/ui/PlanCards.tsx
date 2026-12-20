@@ -1835,7 +1835,7 @@ export function DraftEditor({
                 disabled={busy || invalid}
                 onClick={() => save('today')}
               >
-                加入今日焦点
+                加入此刻
               </button>
               <button
                 type="button"

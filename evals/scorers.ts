@@ -5,7 +5,7 @@ import type { Scenario } from './cases'
 
 function stepsOf(frame?: Frame) {
   if (frame?.type === 'goal_detail_card') return frame.tasks.flatMap((task) => task.steps ?? [])
-  return frame && 'steps' in frame ? frame.steps : []
+  return frame && 'steps' in frame ? frame.steps ?? [] : []
 }
 function visible(frame: Frame) {
   switch (frame.type) {
@@ -16,6 +16,9 @@ function visible(frame: Frame) {
       const lines = [frame.reply]
       for (const widget of frame.widgets ?? []) {
         lines.push(widget.title)
+        if (widget.kind === 'thought_map') lines.push(widget.center, ...widget.branches.map(b => b.label))
+        if (widget.kind === 'resistance_meter')
+          lines.push(widget.blocker_name, widget.reframe, ...widget.tiny_options.map(o => o.title))
         if (widget.kind === 'chip_matrix')
           for (const group of widget.groups) lines.push(group.label, ...group.options)
         if (widget.kind === 'slider_group')
@@ -30,6 +33,11 @@ function visible(frame: Frame) {
       }
       return lines
     }
+    case 'replan_task_card':
+      return [frame.keep_reason ?? '', ...stepsOf(frame).map(s => s.title)]
+    case 'replan_skeleton_card':
+      return [frame.keep_reason ?? '', frame.feasibility_note ?? '',
+        ...(frame.stages ?? []).flatMap(s => [s.title, s.timeframe ?? '', s.milestone ?? '', s.rhythm ?? ''])]
     case 'skeleton_card':
       return [
         frame.title, frame.background_summary, frame.horizon ?? '', frame.feasibility_note ?? '',
@@ -151,6 +159,8 @@ export interface Result {
   attempts: number
   firstSchema: boolean
   error?: string
+  checks?: Record<string, boolean>
+  toolRounds?: number
 }
 export function summarize(rows: Result[]) {
   const keys = Object.keys(rows[0]?.scores ?? {}) as (keyof Scores)[]

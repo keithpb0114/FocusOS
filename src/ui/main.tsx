@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { Component, useEffect, useState, useRef, type ReactNode } from 'react'
+import { Component, useEffect, useLayoutEffect, useState, useRef, type ReactNode } from 'react'
 import { ExecutionPrefs } from './ExecutionPrefs'
 import { GoalTree } from './GoalTree'
 import {
@@ -41,9 +41,10 @@ import {
   ArrowRight,
   RotateCcw,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react'
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
-import { desktop, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
+import { desktop, resizePill, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
 import type { CardView, CardIntent, PillView, PillIntent } from '../orchestrator/distractionGuardController'
 import { GuardSettings, GuardSwitch, IdlePauseSettings, Backup } from './GuardSettings'
 import { OnboardingTour } from './OnboardingTour'
@@ -53,47 +54,152 @@ function clock(sec: number) {
   return [Math.floor(sec / 60), sec % 60].map((x) => String(x).padStart(2, '0')).join(':')
 }
 
-function Pill({ pill }: { pill: PillView }) {
+function Pill({ pill, standalone = false }: { pill: PillView; standalone?: boolean }) {
+  const capsuleRef = useRef<HTMLElement>(null)
+  const lastHeightRef = useRef(0)
   const send = (action: PillIntent['action']) => sendPill({ id: pill.id, action })
+
+  useLayoutEffect(() => {
+    if (!standalone) return
+    const el = capsuleRef.current
+    if (!el) return
+    let rafId = 0
+    const sync = () => {
+      rafId = 0
+      const height = el.getBoundingClientRect().height
+      const target = Math.ceil(height) + 10
+      if (target > 0 && target !== lastHeightRef.current) {
+        lastHeightRef.current = target
+        void resizePill(target)
+      }
+    }
+    const schedule = () => {
+      if (!rafId) rafId = requestAnimationFrame(sync)
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') {
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId)
+      }
+    }
+    const ro = new ResizeObserver(schedule)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  }, [standalone, pill.id, pill.mode, pill.title, pill.completed_title, pill.est_minutes, pill.notice])
+
   return (
     <div className="pill-shell">
       <motion.aside
-        key={pill.id}
-        initial={{ opacity: 0, y: 12, scale: 0.97 }}
+        ref={capsuleRef}
+        key={`${pill.mode}-${pill.id}`}
+        initial={{ opacity: 0, y: 8, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
-        className="pill-capsule"
+        transition={{ duration: 0.18 }}
+        className={`pill-capsule mode-${pill.mode}`}
       >
-        <div data-tauri-drag-region className="pill-drag" title={pill.title}>
-          <span className="guard-dot watching flex-shrink-0" style={{ pointerEvents: 'none' }} />
-          <span className="truncate text-[13.5px] font-medium" style={{ pointerEvents: 'none' }}>
-            {pill.title}
-          </span>
-        </div>
+        {pill.mode === 'next_prompt' ? (
+          <>
+            <div data-tauri-drag-region className="pill-drag pill-drag-stack" title={pill.title}>
+              <div className="pill-done-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-done-badge">
+                  <Check size={10} strokeWidth={2.8} />
+                </span>
+                <span className="truncate">刚完成：{pill.completed_title || '上一步'}</span>
+              </div>
+              <div className="pill-next-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-title">{pill.title}</span>
+                {pill.est_minutes != null && pill.est_minutes > 0 && (
+                  <span className="pill-est-chip">约 {pill.est_minutes} 分钟</span>
+                )}
+              </div>
+              {pill.notice && (
+                <span className="pill-notice-text" title={pill.notice} style={{ pointerEvents: 'none' }}>
+                  {pill.notice}
+                </span>
+              )}
+            </div>
 
-        {pill.notice && (
-          <span className="pill-notice-text" title={pill.notice}>
-            {pill.notice}
-          </span>
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('start_next')}>
+                <Play size={12} />
+                开始下一步
+              </button>
+              <button type="button" className="btn btn-glass btn-sm" onClick={() => send('dismiss_next')}>
+                先休息
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="回主窗"
+                title="回主窗"
+                onClick={() => send('main')}
+              >
+                <Maximize2 size={14} />
+              </button>
+            </div>
+          </>
+        ) : pill.mode === 'all_done' ? (
+          <>
+            <div data-tauri-drag-region className="pill-drag pill-drag-stack" title={pill.completed_title || pill.title}>
+              <div className="pill-done-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-done-badge">
+                  <Sparkles size={10} />
+                </span>
+                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                  这个任务全部完成了
+                </span>
+              </div>
+              <span className="pill-title pill-subtitle" style={{ pointerEvents: 'none' }}>
+                刚完成：{pill.completed_title || pill.title}
+              </span>
+            </div>
+
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('main')}>
+                回主窗
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => send('dismiss_next')}>
+                收起
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div data-tauri-drag-region className="pill-drag" title={pill.title}>
+              <span className="guard-dot watching mt-1 flex-shrink-0 self-start" style={{ pointerEvents: 'none' }} />
+              <div className="flex min-w-0 flex-1 flex-col gap-1" style={{ pointerEvents: 'none' }}>
+                <span className="pill-title">{pill.title}</span>
+                {pill.notice && (
+                  <span className="pill-notice-text" title={pill.notice}>
+                    {pill.notice}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <span className="font-mono text-sm font-medium tabular-nums flex-shrink-0" style={{ color: 'var(--accent-solid)' }}>
+              {clock(pill.seconds)}
+            </span>
+
+            <div className="flex flex-shrink-0 items-center gap-1">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('complete')}>
+                完成
+              </button>
+              <button type="button" className="btn btn-glass btn-sm" onClick={() => send('stuck')}>
+                卡住了
+              </button>
+              <button type="button" className="icon-btn" aria-label="暂停计时" title="暂停" onClick={() => send('pause')}>
+                <Pause size={14} />
+              </button>
+              <button type="button" className="icon-btn" aria-label="展开主窗" title="展开主窗" onClick={() => send('main')}>
+                <Maximize2 size={14} />
+              </button>
+            </div>
+          </>
         )}
-
-        <span className="font-mono text-sm font-medium tabular-nums" style={{ color: 'var(--accent-solid)' }}>
-          {clock(pill.seconds)}
-        </span>
-
-        <div className="flex flex-shrink-0 items-center gap-1">
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => send('complete')}>
-            完成
-          </button>
-          <button type="button" className="btn btn-glass btn-sm" onClick={() => send('stuck')}>
-            卡住了
-          </button>
-          <button type="button" className="icon-btn" aria-label="暂停计时" title="暂停" onClick={() => send('pause')}>
-            <Pause size={14} />
-          </button>
-          <button type="button" className="icon-btn" aria-label="展开主窗" title="展开主窗" onClick={() => send('main')}>
-            <Maximize2 size={14} />
-          </button>
-        </div>
       </motion.aside>
     </div>
   )
@@ -105,7 +211,7 @@ function PillWindow() {
   useEffect(() => {
     document.documentElement.dataset.theme = pill?.theme ?? 'light'
   }, [pill?.theme])
-  return pill ? <Pill pill={pill} /> : null
+  return pill ? <Pill pill={pill} standalone /> : null
 }
 
 function CardWindow() {
@@ -442,7 +548,7 @@ function FocusStage() {
         </motion.div>
       )}
 
-      {/* 顶部轻量横幅：有今日焦点且规划箱有待确认展开草案 */}
+      {/* 顶部轻量横幅：有此刻任务且规划箱有待确认展开草案 */}
       {hasPendingTarget && currentStep && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
@@ -705,7 +811,7 @@ function FocusStage() {
                 onClick={() => setSwitchOpen(!switchOpen)}
               >
                 <Layers size={13} />
-                切换焦点（{focusTasks.length}）
+                切换此刻任务（{focusTasks.length}）
                 {switchOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
               </button>
 
@@ -1173,7 +1279,7 @@ function Dashboard() {
         {w.ready ? (
           <>
             {!desktop && w.pill && (
-              <div className="mx-auto w-full max-w-[540px] px-4 pb-1">
+              <div className="mx-auto w-full max-w-[620px] px-4 pb-1">
                 <Pill pill={w.pill} />
               </div>
             )}
