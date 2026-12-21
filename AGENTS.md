@@ -2,7 +2,7 @@
 
 FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦解决**起步困难（W1 破冰拆解）**与**中途分心（桌面轻采样温和拉回 + W2 再拆细）**。
 
-> **权威设计基线**：[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；v0.1 自适应闭环规划与 AI 记忆见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；v0.2 深度教练对话、声明式智能积木画布（`DynamicCanvas`）与理清思绪聊天室契约见 [`docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md`](docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md)；v0.3 双环执行护航架构（外环 Plan–Execute–Observe–Replan + 内环 `deepseek-flash` 思考模式 ReAct 引擎）、本地资料库、初次运行个人档案与悬浮微条连贯流契约见 [`docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md`](docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md)；面向用户体验视角的产品全景地图与旅程蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
+> **权威设计基线**：主人专属思考手记见 [`docs/THOUGHTS.md`](docs/THOUGHTS.md)（**仅主人可写，所有 AI 严禁修改，构思与审稿必读参考**）；[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；v0.1 自适应闭环规划与 AI 记忆见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；v0.2 深度教练对话、声明式智能积木画布（`DynamicCanvas`）与理清思绪聊天室契约见 [`docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md`](docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md)；v0.3 双环执行护航架构（外环 Plan–Execute–Observe–Replan + 内环 `deepseek-flash` 思考模式 ReAct 引擎）、本地资料库、初次运行个人档案与悬浮微条连贯流契约见 [`docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md`](docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md)；面向用户体验视角的产品全景地图与旅程蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
 
 ---
 
@@ -72,4 +72,5 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 - **护航克制与隐私红线**：仅在用户 Opt-in 且步骤 `running` 时运行，不提权、不装驱动、不做硬拦截；窗口标题仅在内存中做关键词匹配，**严禁落盘或上传完整标题**。
 - **凭据与导出安全**：UI 按 `SecretStoreAdapter` 实际后端如实展示，明文过渡期与浏览器开发态**严禁出现“加密存储”字样**；JSON 导出**严禁包含 API Key、本机绝对路径与图片二进制**，导入后强制重新配置 Key、重新确认联网披露且不恢复本机文件访问授权。
 - **主窗生命周期与账本保护**：主窗点关闭仅 `hide()` 到托盘不销毁 WebView（托盘二次确认退出才销毁），`focus-pill` / `pullback-card` 为纯薄视图；W2 步骤替换、双尺度重评与删除操作不得丢失或倒扣已投入的 `step_sessions` 计时账本，且重评提交必须校验结构与执行进展联合快照防覆盖。
+- **主人思考手记（严格只读）**：[`docs/THOUGHTS.md`](docs/THOUGHTS.md) 仅允许项目主人本人手动编写，**任何 AI 角色严禁修改、追加、润色或删除**（如有建议仅可口头提出）。构思新方案、做产品权衡与审稿前须主动通读作为高权重品味参考；若方案与其中核心思考冲突，必须主动指出请主人拍板，不以旧随笔直接替代当前明确指令或已定稿契约。
 - **文档同步**：仅在目录结构、常用命令、对外契约或硬约束变化时同步维护本文件与 `README.md`，不记录单次任务流水账；[`docs/architecture/`](docs/architecture/README.md) 下的产品体验地图与蓝图**不随日常小改动强制同步**，由用户在大版本更新后主动通知再统一更新。
