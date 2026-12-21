@@ -2,7 +2,9 @@
 
 FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦解决**起步困难（W1 破冰拆解）**与**中途分心（桌面轻采样温和拉回 + W2 再拆细）**。
 
-> **权威设计基线**：主人专属思考手记见 [`docs/THOUGHTS.md`](docs/THOUGHTS.md)（**仅主人可写，所有 AI 严禁修改，构思与审稿必读参考**）；[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；v0.1 自适应闭环规划与 AI 记忆见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；v0.2 深度教练对话、声明式智能积木画布（`DynamicCanvas`）与理清思绪聊天室契约见 [`docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md`](docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md)；v0.3 双环执行护航架构（外环 Plan–Execute–Observe–Replan + 内环 `deepseek-flash` 思考模式 ReAct 引擎）、本地资料库、初次运行个人档案与悬浮微条连贯流契约见 [`docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md`](docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md)；面向用户体验视角的产品全景地图与旅程蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
+> **现行规格**见 [OpenSpec](openspec/specs/)，按产品能力查阅。进行中的提案只描述拟议差异，定稿后约束本次开发，验收归档后才更新基线。设计、实现与测试存在未解释的冲突时，列出证据和影响交主人裁决，不自行选边。
+
+> **历史设计与参考**（保留原文，候选方案不自动生效）：主人专属思考手记见 [`docs/THOUGHTS.md`](docs/THOUGHTS.md)（**仅主人可写，所有 AI 严禁修改，构思与审稿必读参考**）；[`docs/Win-v0.1/design-proposal-v0.1.md`](docs/Win-v0.1/design-proposal-v0.1.md)（产品需求、状态机、数据模型与 M0–M4 里程碑）；v0.1 自适应闭环规划与 AI 记忆见 [`docs/Win-v0.1/agent-harness-and-skills-v0.1.md`](docs/Win-v0.1/agent-harness-and-skills-v0.1.md)；v0.2 深度教练对话、声明式智能积木画布（`DynamicCanvas`）与理清思绪聊天室契约见 [`docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md`](docs/Win-v0.2/intelligent-planning-and-ui-v0.2.md)；v0.3 双环执行护航架构（外环 Plan–Execute–Observe–Replan + 内环 `deepseek-flash` 思考模式 ReAct 引擎）、本地资料库、初次运行个人档案与悬浮微条连贯流契约见 [`docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md`](docs/Win-v0.3/react-grounding-and-flow-polish-v0.3.md)；面向用户体验视角的产品全景地图与旅程蓝图见 [`docs/architecture/README.md`](docs/architecture/README.md)。
 
 ---
 
@@ -26,28 +28,33 @@ FocusOS 是面向 Windows 10/11 的「AI 执行护航员」桌面应用，聚焦
 
 ## 2. 多 Agent 协作与交付流程（Paseo）
 
+**使用范围**：新功能、用户行为或共享契约变化，以及重要架构、存储和隐私调整走完整流程。文案、局部样式、文档纠错、补测、无行为变化的小重构、恢复既定行为的简单修复可跳过建变更和归档，仍遵守角色边界、工程红线和相应验证，涉及规格表述时同步修正。
+
+**共用入口**：各角色在项目根目录使用 OpenSpec CLI（安装一次：`npm install -g @fission-ai/openspec`）。`openspec list --specs` 查能力，`openspec list` 查在办变更。正文用中文，保留英文结构标题及 SHALL、WHEN、THEN。不要为每个版本另建一套现行规格。
+
 本项目采用「架构定稿约束 + 前后端分工实施 + 两路并行验收」流水线，派发子 Agent 时按 Paseo 对应 Profile 同步配置模型、思考深度与系统提示词；**同一需求周期内严格按角色复用已有会话**（审核员、后端工程师、前端工程师各自延续上下文），不要因为复审或修改小改动就频繁冷启动新对话：
 
 | 角色 | Paseo 模型配置 | 核心职责 | 硬性纪律 |
 | --- | --- | --- | --- |
-| **架构师** | `antigravity/gemini-4-neon` (`high`, `full-access`) | 需求构思与方案对比、设计初稿与定稿、按前后端分阶段派工与验收、全局集成与合并发版 | 关键设计主动给「稳妥 vs. 创新」方案对比供用户拍板；对用户沟通简明通俗；派工必明文件边界与验收标准；**严禁用 Astra 写设计初稿** |
+| **架构师** | `antigravity/gemini-4-neon` (`high`, `full-access`) | 创建变更、需求构思与方案对比、设计初稿与定稿、分阶段派工与验收、规格与文档同步、归档、集成与发版 | 关键设计主动给「稳妥 vs. 创新」方案对比供用户拍板；对用户沟通简明通俗；派工必明文件边界与验收标准；**严禁用 Astra 写设计初稿** |
 | **后端工程师** | `pi/openai-codex/gpt-6.3-astra` (`medium`) | Rust/存储/工作流/共享协议与状态层开发、后端单测与定点返修 | 经 Pi 执行，**禁止用 Codex / 禁止开 `xhigh`/`max` 编码**；严守定稿，拒绝过度防御与无关重构；**不改动前端样式与页面** |
 | **前端工程师** | `antigravity/gemini-4-neon` (`high`, `full-access`) | `src/ui/` 页面组件、视觉质感与布局打磨、微交互与动效（含加载/空态/错误态）、前端联调与返修 | 复用现有设计系统，契约内发挥审美与交互创造力；**严禁擅自改动后端代码或共享契约**（需调接口先回报架构师）；改完必跑前端 `typecheck`、`build` 及受影响测试 |
 | **审核员** | `pi/openai-codex/gpt-6.3-astra` (`high`) | 阶段一设计文档只读审稿（统筹前后端契约与边界）+ 阶段二全部开发完成后的独立只读全局终审 | **严禁改文件**；**无阻塞 Bug、无严重回归、无契约破坏即直接 `APPROVE`**，禁止挑风格 Nit 或假想边界；**审前端仅查逻辑/竞态/契约/构建，不干涉视觉审美与样式** |
 | **工具人** | `claude/deepseek-flash[1m]` (`high`, `auto`) | 仅限独立文档编写、批量样板代码、简单单测补全 | 按清单执行不越界，**不参与核心后端并发与架构任务** |
+| **外部产品顾问** | 通常由独立 Codex 担任，按需参与 | 产品讨论、独立审查与优化建议 | 默认只读，向主人和架构师提供意见，不代替架构师定稿或审核员验收，不增加强制关卡 |
 
 ### 阶段一：功能与架构设计
-1. **架构师**（Neon `high`）从第一性原理构思，在关键节点提供「稳妥方案」与「创新方案」对比供用户拍板，随后产出设计初稿。
-2. 拉起**审核员**（Astra `high`）对设计初稿进行只读审稿，统一核查前后端接口契约、状态机、存储兼容性与边界漏洞。
-3. **架构师**整合意见落盘为设计定稿，作为前后端共同遵守的契约。
+1. **架构师**（Neon `high`）通读手记、相关现行规格和在办变更，从第一性原理构思，在关键节点提供「稳妥方案」与「创新方案」对比供用户拍板，随后用 `openspec new change <变更名>` 创建变更。在 `openspec/changes/<变更名>/` 维护 `proposal.md`（问题与范围）、`specs/<能力>/spec.md`（增量要求与场景）、`design.md`（取舍与契约）、`tasks.md`（角色、文件边界、依赖、验收和文档任务）。
+2. 拉起**审核员**（Astra `high`）对设计初稿进行只读审稿，对照需求、增量规格和设计，统一核查前后端接口契约、状态机、存储兼容性与边界漏洞。
+3. **架构师**整合意见落盘为设计定稿，用 `openspec validate <变更名> --strict` 校验后冻结契约并分配任务。
 
 ### 阶段二：前后端分工开发、两路验收与发布
-1. **分阶段分工开发与验收**：架构师开独立 git `worktree`，冻结接口契约后按目录边界分派：
+1. **分阶段分工开发与验收**：架构师开独立 git `worktree`，确保定稿在开发 worktree 可见。前后端按现行规格、定稿增量、设计与分配的任务开发，回报完成项及验证证据，由架构师统一勾选任务。契约需变动先报架构师修订并复核。按目录边界分派：
    - **后端工程师**（Astra `medium`）：负责 `src-tauri/`、`src/domain/`、`src/adapters/`、`src/workflows/`、`src/orchestrator/` 及对应单测；
    - **前端工程师**（Neon `high`）：负责 `src/ui/` 页面、组件、样式与动效（有契约依赖时先完后端再接前端，或契约冻结后按文件隔离推进）；
    - 每阶段由**架构师**验收，不通过或出现后续小改动时，**复用同一角色原会话**定点修改至通过（严禁每轮冷启动新 Agent）。
-2. **两路并行全局验收**：全部阶段完成后，**架构师**执行全局集成与体验验收，同时**复用同一审核员会话**（Astra `high`，仅在跨工作区/会话失效时重建）并行执行独立只读终审；任一路未通过则按问题归属交回对应原工程师会话返修，直至两路全部通过。
-3. **收尾发布**：两路通过后，由**架构师**合并分支、提交、推送、按需完成本地构建发布，并清理 worktree、临时分支与临时产物。
+2. **两路并行全局验收**：全部阶段完成后，**架构师**执行全局集成与体验验收，同时**复用同一审核员会话**（Astra `high`，仅在跨工作区/会话失效时重建）并行执行独立只读终审，额外核对需求、设计、规格、实现、测试及相关文档是否一致；任一路未通过则按问题归属交回对应原工程师会话返修，直至两路全部通过。
+3. **收尾发布**：两路通过后，**架构师**核对任务与文档，校验变更，执行 `openspec archive <变更名>` 同步增量并归档至 `openspec/changes/archive/`。检查实际合并差异并运行 `openspec validate --all --strict`，防止遗漏或重复同步。通过后合并分支、提交、推送、按需完成本地构建发布，并清理 worktree、临时分支与临时产物。
 
 ---
 

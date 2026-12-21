@@ -1,0 +1,16 @@
+schema: spec-driven
+
+context: |
+  Language: 简体中文
+  正文用简体中文，保留 OpenSpec 英文结构标题、SHALL、WHEN、THEN 和代码标识。
+  FocusOS 是 Windows 专注执行助手，桌面和浏览器预览共用工作流。
+  先读根 AGENTS.md 和受影响的 openspec/specs/。分工、审稿、验收及隐私约束遵循 AGENTS.md。
+rules:
+  proposal:
+    - 写清用户问题、改动范围、受影响的能力和不做的事。
+  specs:
+    - 按产品能力描述可观察行为，每条要求至少给出一个可验证场景，争议条目先交用户裁决。
+  design:
+    - 只记录必要的取舍、接口、状态变化与兼容性。
+  tasks:
+    - 标明责任角色、文件边界、依赖与验收方式，包含受影响的文档。
