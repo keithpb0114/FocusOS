@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import { validThreadStance } from '../domain/threadStance'
 import { hasSensitiveCredential } from '../domain/memoryPrivacy'
 import { emptyProfile } from '../domain/entities'
 import type { LibraryEdit } from '../domain/context'
@@ -88,6 +89,8 @@ export type Mutation =
   | ['import_data', Backup]
 
 function checkMemoryWrite([command, payload]: Mutation) {
+  if (command === 'upsert_thought_thread') check(validThreadStance(payload))
+  if (command === 'import_data') check((payload.thought_threads ?? []).every(validThreadStance))
   if (
     (command === 'apply_consolidation' && hasSensitiveCredential(payload)) ||
     ((command === 'upsert_ai_memory' || command === 'upsert_thought_thread') &&
@@ -177,7 +180,10 @@ function recentThreads(threads: ThoughtThread[]) {
     .slice()
     .sort((a, b) => b.updated_at - a.updated_at)
     .slice(0, 20)
-    .map((thread) => ({ ...thread, messages: thread.messages.slice(-40) }))
+    .map((thread) => ({ ...thread, messages: thread.messages.slice(-40),
+      ...(validThreadStance(thread) ? { stance: thread.stance ?? null, stance_revision: thread.stance_revision ?? 0 }
+        : { stance: null, stance_revision: 0 }),
+    }))
 }
 function normalizeTopic(topic: string) {
   return topic.replace(/\s/g, '').toLowerCase()
@@ -885,6 +891,7 @@ export class BrowserStorageAdapter implements StorageAdapter {
       if (step.status === 'running' && step.id !== data.active_timer_state?.micro_step_id)
         step.status = 'paused'
     }
+    data.thought_threads = recentThreads(data.thought_threads)
     if (data.settings.theme !== 'dark') data.settings.theme = 'light'
     return data
   }

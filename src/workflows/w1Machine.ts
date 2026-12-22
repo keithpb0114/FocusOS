@@ -295,11 +295,8 @@ function coachFrames(s: W1, skip: boolean): Parameters<typeof assembleCoach>[1] 
   if (s.mode === 'single_task')
     return !skip && s.diagnosisTurns < 3 ? ['action_card', 'coach_turn'] : ['action_card']
   switch (s.stage) {
-    case 'diagnosing': {
-      if (skip || s.diagnosisTurns >= 5) return ['skeleton_card']
-      const missing = ALL_GOAL_SLOTS.filter((key) => !s.knownSlots[key])
-      return missing.length >= 2 ? ['coach_turn'] : ['coach_turn', 'skeleton_card']
-    }
+    case 'diagnosing':
+      return skip || s.diagnosisTurns >= 5 ? ['skeleton_card'] : ['coach_turn', 'skeleton_card']
     case 'discussing_skeleton':
       return skip || s.questions > 0 ? ['skeleton_card'] : ['skeleton_card', 'coach_turn']
     case 'detailing':
@@ -313,13 +310,14 @@ export function requestW1(
   prefs?: ExecutionPreferences,
   memories?: AiMemoryEntry[],
 ): RequestSpec {
+  const query = [s.history[0], s.handoffSource, s.history.at(-1), ...s.knownFacts].join(' ')
   if (s.protocol === 'v2' && s.mode !== 'brain_dump') {
     const allowed = coachFrames(s, skip)
     return {
       workflow: 'W1',
       allowed,
       mode: s.pace,
-      ...assembleCoach(s.mode, allowed, s.pace, prefs, memories, undefined, s.taskType),
+      ...assembleCoach(s.mode, allowed, s.pace, prefs, memories, undefined, s.taskType, query),
       context: JSON.stringify({
         ...corrections(s),
         stage: s.stage,
@@ -355,7 +353,7 @@ export function requestW1(
     workflow: 'W1',
     allowed: ask ? [target, 'question'] : [target],
     mode: s.pace,
-    ...assemble(target, ask, s.pace, prefs, memories, undefined, s.taskType),
+    ...assemble(target, ask, s.pace, prefs, memories, undefined, s.taskType, query),
     context: JSON.stringify({
       ...corrections(s),
       history: s.history,
@@ -415,6 +413,7 @@ export function refineDraftSpec(
       memories,
       flow ? undefined : context.goal.id,
       flow?.taskType,
+      [feedback, flow?.history[0], currentCard.type === 'action_card' ? currentCard.title : currentCard.tasks.map((t) => t.title).join(' ')].join(' '),
     ),
     context: JSON.stringify({
       ...previous,

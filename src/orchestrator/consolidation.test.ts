@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { BrowserStorageAdapter, emptyData } from '../adapters/storageAdapter'
-import { weeklyConsolidationDue, requestConsolidation } from '../workflows'
+import { consolidationSnapshot, weeklyConsolidationDue, requestConsolidation } from '../workflows'
 import { exportData, parseBackup } from './dataPortability'
 
 const day = 86400_000
@@ -12,7 +12,7 @@ const memory = (id: string, created_at: number) => ({
 const change = {
   type: 'consolidation_card', summary: '整理 D:\\private\\notes', has_changes: true,
   profile_patch: { role_stage: '学生' },
-  memory_ops: { remove_ids: ['写作', '阅读', 'missing'], upsert: [note] },
+  memory_ops: { remove_ids: ['写作', '阅读'], upsert: [note] },
 }
 const unchanged = { type: 'consolidation_card', summary: '无需变动', has_changes: false }
 const response = (frame: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(frame) } }] })
@@ -43,6 +43,157 @@ async function setup() {
   await w.saveKey('test-only')
   return { state, w, db, post, setItem, set: useWorkspace.setState }
 }
+
+it.each(['本轮请直接告诉我该怎么做', '别告诉我该怎么做', '这次只想倾诉'])('临时意愿不会经记忆或画像进入新聊天及每周整理：%s', async (text) => {
+  const { w, state, post, db } = await setup()
+  const thread_stance = text === '这次只想倾诉' ? { mode: 'listen', note: text } : undefined
+  post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '明白。', thread_stance,
+    memory_note: { ...note, topic: '交流方式', effective_strategy: text },
+    profile_suggestion: { reason: '用户表达了需求', patch: { current_focus_note: text } },
+  }))
+  expect(await w.sendThoughtMessage(text)).toBe(true)
+  if (thread_stance) expect(state().data.thought_threads[0].stance).toMatchObject(thread_stance)
+  expect(state().dialogueProfileHint).toBeNull()
+  expect((await db.load()).ai_memories).toHaveLength(2)
+  w.newThoughtThread()
+  post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '好。' }))
+  expect(await w.sendThoughtMessage('聊聊新的事情')).toBe(true)
+  post.mockResolvedValueOnce(response(unchanged))
+  await w.consolidateProfileAndMemories('weekly_auto')
+  expect(post).toHaveBeenCalledTimes(3)
+  for (const [, init] of post.mock.calls.slice(1)) expect(init.body).not.toContain(text)
+})
+
+it('W2 没有可复用记忆时不保存自由原因，新聊天和每周整理均不携带临时疲惫', async () => {
+  const { w, state, post, db } = await setup()
+  const before = (await db.load()).ai_memories
+  await w.quickStart('撰写报告')
+  const id = state().data.active_timer_state!.micro_step_id
+  const reason = '这一步本身还是太大 今天太累了，昨晚只睡了三小时'
+  post.mockResolvedValueOnce(response({ type: 'split_card', steps: [
+    { title: '打开空白文档', est_minutes: 2 }, { title: '写一行标题', est_minutes: 3 },
+  ] }))
+  await w.split(id, reason)
+  expect(post.mock.calls[0][1].body).toContain(reason)
+  await w.confirm(state().draft!)
+  expect(state().data.micro_steps.some(s => s.split_group_id === id)).toBe(true)
+  expect((await db.load()).ai_memories).toEqual(before)
+  await w.pause()
+  w.newThoughtThread()
+  post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '好。' }))
+  expect(await w.sendThoughtMessage('另一个话题')).toBe(true)
+  post.mockResolvedValueOnce(response(unchanged))
+  await w.consolidateProfileAndMemories('weekly_auto')
+  expect(post).toHaveBeenCalledTimes(3)
+  for (const [, init] of post.mock.calls.slice(1)) expect(init.body).not.toMatch(/今天太累了|昨晚只睡了三小时/)
+})
+
+it.each(['delete', 'edit', 'clear'])('首包未注入的记忆在等待模型期间 %s，后续工具只外发最新内容', async (op) => {
+  const { w, post } = await setup()
+  const hidden = { ...memory('旧经验', 1), effective_strategy: '旧版紫色便签' }
+  await w.upsertMemory(hidden)
+  for (const id of ['高频甲', '高频乙']) await w.upsertMemory({ ...memory(id, 1), use_count: 300 })
+  let resolve!: (value: Response) => void
+  post.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done }))
+  const pending = w.sendThoughtMessage('想聊聊近况')
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+  expect(post.mock.calls[0][1].body).not.toContain('旧版紫色便签')
+  if (op === 'delete') await w.deleteMemory(hidden.id)
+  else if (op === 'clear') await w.clearMemories()
+  else await w.upsertMemory({ ...hidden, effective_strategy: '新版蓝色便签' })
+  post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '我在。' }))
+  resolve(Response.json({ choices: [{ message: { content: null, reasoning_content: '查阅', tool_calls: [{
+    id: 'lookup', type: 'function', function: { name: 'search_past_memories', arguments: JSON.stringify({ query: '旧经验' }) },
+  }] } }] }))
+  expect(await pending).toBe(true)
+  const tool = JSON.parse(post.mock.calls[1][1].body).messages.at(-1)
+  expect(tool.role).toBe('tool')
+  expect(tool.content).not.toContain('旧版紫色便签')
+  if (op === 'edit') expect(tool.content).toContain('新版蓝色便签')
+  else expect(tool.content).not.toContain('旧经验')
+  if (op === 'clear') expect(tool.content).not.toContain('高频甲')
+})
+
+async function goalSetup() {
+  const env = await setup()
+  const data = await env.db.load()
+  data.goals = ['g', 'h'].map(id => ({ id, title: id, status: 'active', created_at: 1, background_summary: '' }))
+  for (const [id, goal_id] of [['a', 'g'], ['b', 'g'], ['c', 'h']]) {
+    data.ai_memories.push({ ...memory(id, 1), scope: 'goal', goal_id, effective_strategy: '私有经验' + id })
+  }
+  await env.w.restore(exportData(data))
+  await env.w.saveKey('test-only')
+  return env
+}
+
+it('仅有两个目标私有来源时，空 remove_ids 不得在生成或确认阶段升格为全局经验', async () => {
+  const { w, state, post } = await goalSetup()
+  await w.clearMemories('coping')
+  await w.deleteMemory('b')
+  const data = state().data
+  expect(data.ai_memories.map(m => m.goal_id).sort()).toEqual(['g', 'h'])
+  const memory_ops = { remove_ids: [], upsert: [{ ...note, effective_strategy: '私有经验a和私有经验c' }] }
+  post.mockResolvedValueOnce(response({ ...change, profile_patch: undefined, memory_ops }))
+  await w.consolidateProfileAndMemories('manual')
+  expect(state().consolidationNotice).toContain('重新整理')
+  expect(state().data.user_profile.pending_consolidation).toBeNull()
+  await w.saveUserProfile({ pending_consolidation: {
+    id: 'unsafe', source: 'manual', summary: '待审', created_at: Date.now(), memory_ops,
+    source_memory_fingerprints: await consolidationSnapshot(data),
+  } })
+  await w.applyConsolidation({ applyMemories: true, applyProfile: false })
+  expect(state().consolidationNotice).toContain('忽略旧提案')
+  expect(state().data.ai_memories).toEqual(data.ai_memories)
+  post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '好。' }))
+  expect(await w.sendThoughtMessage('聊聊写作')).toBe(true)
+  expect(post.mock.calls.at(-1)![1].body).not.toContain('私有经验')
+})
+
+const privateNote = { ...note, scope: 'goal' as const, effective_strategy: '目标合并结果' }
+it.each([
+  { label: '单目标升格', remove_ids: ['a'], upsert: [note] },
+  { label: '跨目标升格', remove_ids: ['a', 'c'], upsert: [note] },
+  { label: '跨目标合并', remove_ids: ['a', 'c'], upsert: [privateNote] },
+  { label: '混合输出', remove_ids: ['a', 'b'], upsert: [note, privateNote] },
+  { label: '混合来源', remove_ids: ['a', '写作'], upsert: [privateNote] },
+  { label: '指定异目标', remove_ids: ['a'], upsert: [{ ...privateNote, goal_id: 'h' }] },
+  { label: '无目标来源', remove_ids: ['写作'], upsert: [privateNote] },
+])('整理生成阶段拒绝整组不安全操作：$label', async ({ remove_ids, upsert }) => {
+  const { w, state, post } = await goalSetup()
+  const before = state().data.ai_memories
+  post.mockResolvedValueOnce(response({ ...change, memory_ops: { remove_ids, upsert } }))
+  await w.consolidateProfileAndMemories('manual')
+  const proposal = state().data.user_profile.pending_consolidation
+  expect(proposal?.profile_patch).toEqual(change.profile_patch)
+  expect(proposal?.memory_ops).toBeUndefined()
+  await w.applyConsolidation({ applyMemories: true, applyProfile: false })
+  expect(state().data.ai_memories).toEqual(before)
+})
+
+it('同目标合并只回写原目标；确认时再次拒绝被篡改的待审操作', async () => {
+  const { w, state, post } = await goalSetup()
+  const memory_ops = { remove_ids: ['a', 'b'], upsert: [privateNote] }
+  post.mockResolvedValueOnce(response({ ...change, memory_ops }))
+  await w.consolidateProfileAndMemories('manual')
+  const proposal = state().data.user_profile.pending_consolidation!
+  expect(proposal.memory_ops).toEqual(memory_ops)
+  const before = state().data.ai_memories
+  for (const unsafe of [{ remove_ids: ['a', 'c'], upsert: [privateNote] }, { remove_ids: ['a'], upsert: [note] }]) {
+    await w.saveUserProfile({ pending_consolidation: { ...proposal, memory_ops: unsafe } })
+    await w.applyConsolidation({ applyMemories: true, applyProfile: false })
+    expect(state().consolidationNotice).toContain('重新整理')
+    expect(state().data.ai_memories).toEqual(before)
+  }
+  await w.saveUserProfile({ pending_consolidation: proposal })
+  await w.applyConsolidation({ applyMemories: true, applyProfile: false })
+  const rows = state().data.ai_memories
+  expect(rows.find(m => m.effective_strategy === '目标合并结果')).toMatchObject({ scope: 'goal', goal_id: 'g' })
+  expect(rows.filter(m => ['a', 'b'].includes(m.id))).toHaveLength(0)
+  expect(rows.find(m => m.id === 'c')?.goal_id).toBe('h')
+  post.mockResolvedValueOnce(response({ type: 'thought_reply', reply: '嗯。' }))
+  await w.sendThoughtMessage('聊聊写作')
+  expect(post.mock.calls.at(-1)![1].body).not.toMatch(/目标合并结果|私有经验/)
+})
 
 it('旧 Browser 档案回填，节奏与六个卡点往返，备份不带待审建议，导入关闭联网', async () => {
   const { state, w, db } = await setup()
@@ -230,6 +381,38 @@ it('init 延时整理不阻塞偏好写入；有变更仅存脱敏提案，按�
   expect(state().data.ai_memories).toHaveLength(2)
   expect(state().data.ai_memories.map((m) => m.id)).toContain('写作')
   expect(state().data.ai_memories.map((m) => m.id)).not.toContain('阅读')
+})
+
+it.each(['missing', 'edit', 'delete'] as const)('整理生成前拒绝失效整组来源：%s', async (kind) => {
+  const { w, state, post } = await setup()
+  let resolve!: (value: Response) => void
+  post.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done }))
+  const pending = w.consolidateProfileAndMemories('manual')
+  await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+  if (kind === 'edit') {
+    const original = state().data.ai_memories[0]
+    vi.spyOn(Date, 'now').mockReturnValue(original.updated_at)
+    await w.upsertMemory({ ...original, effective_strategy: '同毫秒手改' })
+  }
+  if (kind === 'delete') await w.deleteMemory('阅读')
+  resolve(response({ ...change, profile_patch: undefined, memory_ops: { ...change.memory_ops,
+    remove_ids: kind === 'missing' ? ['写作', '不存在'] : ['写作', '阅读'] } }))
+  await pending
+  expect(state().data.user_profile.pending_consolidation).toBeNull()
+  expect(state().consolidationNotice).toContain('重新整理')
+})
+
+it('待审部分删除时整组记忆不应用，独立画像仍可接受', async () => {
+  const { w, state, post } = await setup()
+  post.mockResolvedValueOnce(response(change))
+  await w.consolidateProfileAndMemories('manual')
+  expect(Object.keys(state().data.user_profile.pending_consolidation!.source_memory_fingerprints!)).toHaveLength(2)
+  await w.deleteMemory('阅读')
+  await w.applyConsolidation({ applyProfile: true, applyMemories: true })
+  expect(state().consolidationNotice).toContain('重新整理')
+  expect(state().data.ai_memories.map((m) => m.id)).toEqual(['写作'])
+  await w.applyConsolidation({ applyProfile: true, applyMemories: false })
+  expect(state().data.user_profile.role_stage).toBe('学生')
 })
 
 it('停用、计时、规划、撤回联网不外发；自动错误静默冷却，手动无需调整和忽略均更新时间', async () => {

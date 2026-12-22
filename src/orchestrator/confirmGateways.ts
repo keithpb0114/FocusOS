@@ -1,3 +1,4 @@
+import { isEphemeralStancePayload } from '../domain/threadStance'
 import { hasMemoryCredential } from '../domain/memoryPrivacy'
 import { resolveStepBounds } from '../domain/entities'
 import type { GoalReplanSnapshot, TaskReplanSnapshot } from '../domain/entities'
@@ -135,7 +136,7 @@ export function confirmKeepCurrentPlan(
 export async function remember(db: StorageAdapter, note: MemoryNote, goalId?: string, source?: string) {
   const parsed = memoryNoteSchema.safeParse(note)
   if (!parsed.success || (note.scope === 'goal' && !goalId)) return
-  if (hasMemoryCredential(note)) return
+  if (hasMemoryCredential(note) || isEphemeralStancePayload(note)) return
   const now = Date.now()
   await db.write('upsert_ai_memory', {
     ...parsed.data,
@@ -150,33 +151,15 @@ export async function remember(db: StorageAdapter, note: MemoryNote, goalId?: st
 }
 
 async function rememberConfirmed(db: StorageAdapter, draft: Draft, first: string) {
-  const { card, source, reason } = draft
+  const { card, source } = draft
   const note = card.memory_note
-  if (card.type !== 'split_card') {
-    if (note) await remember(db, note, draft.committedGoalId)
-    return
-  }
+  if (!note) return
+  if (card.type !== 'split_card') return remember(db, note, draft.committedGoalId)
   const data = await db.load()
   const taskId = data.micro_steps.find((s) => s.id === first)?.task_id
   const task = data.tasks.find((t) => t.id === taskId)
   const goalId = task?.goal_id ?? undefined
-  await remember(
-    db,
-    {
-      scope: goalId ? 'goal' : 'coping',
-      topic: note?.topic ?? (task?.title ?? card.steps[0].title).slice(0, 40),
-      difficulty: [reason, note?.difficulty].filter(Boolean).join('：').slice(0, 80) || '原步骤卡住',
-      effective_strategy:
-        note?.effective_strategy ??
-        card.steps
-          .map((s) => s.title)
-          .join(' → ')
-          .slice(0, 100),
-      cognitive_tag: note?.cognitive_tag,
-    },
-    goalId,
-    source,
-  )
+  if (task) await remember(db, { ...note, scope: goalId ? 'goal' : 'coping' }, goalId, source)
 }
 
 export async function confirmDraft(

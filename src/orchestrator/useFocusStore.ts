@@ -5,6 +5,7 @@ import { planHealth, taskSnapshot, goalSnapshot, type PlanHealthSignal } from '.
 import { BrowserContextBridge, TauriContextBridge } from '../adapters/contextBridge'
 import { harnessOptions, type HarnessBinding } from './harnessHost'
 import type { HandoffProposal } from '../domain/widgets'
+import { isEphemeralStancePayload, makeStance, type StanceContext } from '../domain/threadStance'
 import { hasSensitiveCredential, redactLocalPaths } from '../domain/memoryPrivacy'
 import type { DesktopBridge } from '../adapters/desktopBridge'
 import type {
@@ -14,6 +15,7 @@ import type {
   GuardSettings,
   ThoughtMessage,
   ThoughtThread,
+  DialogueStanceMode,
 } from '../domain/entities'
 import {
   DistractionGuardController,
@@ -46,6 +48,8 @@ import {
   DeepSeekClient,
   profilePatchSchema,
   consolidationCardSchema,
+  consolidationSnapshot,
+  validConsolidationOps,
   memoryMergeSchema,
   weeklyConsolidationDue,
   requestConsolidation,
@@ -583,7 +587,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       get().data,
       sources,
       get().allowLibraryAccess,
-      binding,
+      { ...binding, workflow: spec.workflow === 'CONSOLIDATE' ? undefined : spec.workflow,
+        preloadedGuideTopics: spec.preloadedGuideTopics },
       {
         key,
         signal: controller.signal,
@@ -592,6 +597,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         },
       },
       get().seconds,
+      () => get().data.ai_memories,
     ).then((options) => client.runHarness(spec, options))
   }
   let pillNotice: { id: string; message: string } | undefined
@@ -1076,6 +1082,17 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       set({ thoughtError: String(error) })
     }
   }
+  function setThoughtThreadStance(threadId: string, next: { mode: DialogueStanceMode; note?: string } | null): Promise<void> {
+    return mutate(async () => {
+      const thread = (await db.load()).thought_threads.find((t) => t.id === threadId)
+      if (!thread) return
+      const revision = (thread.stance_revision ?? 0) + 1
+      await db.write('upsert_thought_thread', {
+        ...thread, stance_revision: revision, stance: next ? makeStance(next, 'user', revision) : null,
+        updated_at: Date.now(),
+      })
+    }, true)
+  }
   function appendMessage(thread: ThoughtThread, message: ThoughtMessage): ThoughtThread {
     return { ...thread, updated_at: message.created_at, messages: [...thread.messages, message].slice(-40) }
   }
@@ -1088,10 +1105,10 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   function clearPlanningHint() {
     return get().dialogueProfileHint?.origin.kind === 'planning' ? { dialogueProfileHint: null } : {}
   }
-  function hintPatch(frame: Frame, origin: HintOrigin) {
+  function hintPatch(frame: Frame, origin: HintOrigin, stanceContext?: StanceContext) {
     if (origin.kind === 'thought' && origin.threadId !== get().activeThreadId) return {}
     const hint = 'profile_suggestion' in frame ? frame.profile_suggestion : null
-    if (hint && !hasSensitiveCredential(hint))
+    if (hint && !hasSensitiveCredential(hint) && !isEphemeralStancePayload(hint, stanceContext))
       return { dialogueProfileHint: { ...cleanSuggestion(hint), origin } }
     return get().dialogueProfileHint?.origin.kind === origin.kind ? { dialogueProfileHint: null } : {}
   }
@@ -1117,15 +1134,28 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       const key = await chatKey(state.data.settings.disclosure_accepted)
       if (!current()) return
       // No host, attachments or tools. The client queues its own log writes.
-      const frame = await client.run(requestConsolidation(state.data), key, current)
+      const data = get().data
+      if (auto && !weeklyConsolidationDue(data, Date.now())) return
+      const [snapshot, frame] = await Promise.all([
+        consolidationSnapshot(data),
+        client.run(requestConsolidation(data), key, current),
+      ])
       const card = consolidationCardSchema.parse(cleanSuggestion(frame))
       await enqueueResult(async () => {
         if (!current() || get().data.user_profile.pending_consolidation) return
         const now = Date.now()
         if (card.has_changes) {
-          const { summary, profile_patch, memory_ops } = card
+          const { summary, profile_patch } = card
+          const memory_ops = card.memory_ops && await validConsolidationOps(get().data, snapshot, card.memory_ops)
+            ? card.memory_ops : undefined
+          if (!current()) return
+          if (!memory_ops && !Object.keys(profile_patch ?? {}).length) {
+            set({ consolidationNotice: '记忆已变化或整理范围不符，请重新整理' })
+            return
+          }
           await writeProfile({ pending_consolidation: {
             id: crypto.randomUUID(), source, created_at: now, summary, profile_patch, memory_ops,
+            source_memory_fingerprints: memory_ops ? snapshot : undefined,
           } })
         } else {
           await writeProfile({ last_consolidated_at: now })
@@ -1158,6 +1188,10 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       const ops = selection.applyMemories && proposal.memory_ops
         ? memoryMergeSchema.parse(cleanSuggestion(proposal.memory_ops))
         : undefined
+      if (ops && !await validConsolidationOps(get().data, proposal.source_memory_fingerprints, ops)) {
+        set({ consolidationNotice: '记忆已变化或整理范围不符，请忽略旧提案后重新整理' })
+        return
+      }
       const originals = ai_memories.filter((m) => ops?.remove_ids.includes(m.id))
       const removed = originals.filter((m) => !selection.keepMemoryIds?.includes(m.id))
       const goals = new Set(originals.flatMap((m) => m.goal_id ? [m.goal_id] : []))
@@ -1208,7 +1242,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         if (sending !== pending) return
         if (revoked) throw new Error('请先在设置中心同意联网披露')
         const now = Date.now()
-        const current = selected
+        const current: ThoughtThread | undefined = selected
           ? data.thought_threads.find((t) => t.id === id)
           : { id, title: content.slice(0, 24), messages: [], created_at: now, updated_at: now }
         if (!current) throw new Error('聊天会话已删除')
@@ -1244,6 +1278,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         const userId = crypto.randomUUID()
         const assistantId = crypto.randomUUID()
         const thread = appendMessage(current, { id: userId, role: 'user', content, created_at: now })
+        const sentStanceRevision = current.stance_revision ?? 0
         const evicted =
           !selected && data.thought_threads.length === 20 ? data.thought_threads.at(-1) : undefined
         pending.evictedId = evicted?.id
@@ -1251,8 +1286,13 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           const saved = (await db.load()).thought_threads.find((t) => t.id === id)
           const lastId = saved?.messages.at(-1)?.id
           if (lastId === userId || lastId === assistantId) {
-            if (selected) await db.write('upsert_thought_thread', current)
-            else {
+            if (selected && saved) {
+              const keep = (saved.stance_revision ?? 0) > sentStanceRevision
+              await db.write('upsert_thought_thread', {
+                ...current,
+                ...(keep && { stance: saved.stance, stance_revision: saved.stance_revision, updated_at: saved.updated_at }),
+              })
+            } else {
               await db.write('delete_thought_thread', { id })
               if (evicted) await db.write('upsert_thought_thread', evicted)
             }
@@ -1261,10 +1301,10 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         }
         await db.write('upsert_thought_thread', thread)
         await refresh()
-        return { thread, key, userId, assistantId }
+        return { thread, key, userId, assistantId, sentStanceRevision }
       })
       if (!prepared || sending !== pending) return false
-      const spec = requestThoughtChat(prepared.thread.messages, prefs(), get().data.ai_memories)
+      const spec = requestThoughtChat(prepared.thread.messages, prefs(), get().data.ai_memories, prepared.thread.stance)
       // DeepSeekClient awaits its own queued log write. Never hold the queue across this call.
       const { frame, traceSteps, evidenceWarning } = await runAI(
         spec,
@@ -1289,6 +1329,9 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           react_step: frame.react_step,
           created_at: Date.now(),
         })
+        if (frame.thread_stance && (current.stance_revision ?? 0) === prepared.sentStanceRevision) {
+          next.stance = makeStance(frame.thread_stance, 'model', prepared.sentStanceRevision)
+        }
         await db.write('upsert_thought_thread', next)
         if (sending !== pending) return false
         pending.committed = true
@@ -1302,13 +1345,14 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         const traces = Object.fromEntries(
           Object.entries(get().thoughtTraces).filter(([id]) => liveMessages.has(id)),
         )
+        const stanceContext = [frame.thread_stance, current.stance, prepared.thread.stance]
         set({
-          ...hintPatch(frame, { kind: 'thought', threadId: id }),
+          ...hintPatch(frame, { kind: 'thought', threadId: id }, stanceContext),
           thoughtTraces: { ...traces, [prepared.assistantId]: { traceSteps, evidenceWarning } },
         })
         if (get().thoughtDraft === text) set({ thoughtDraft: '' })
         const note = frame.memory_note
-        if (note && note.scope !== 'goal') {
+        if (note && note.scope !== 'goal' && !isEphemeralStancePayload(note, stanceContext)) {
           const exists = (await db.load()).thought_threads.some((t) => t.id === id)
           if (sending === pending && exists) await remember(db, note).catch(() => {})
         }
@@ -1826,6 +1870,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         set({ activeThreadId: id, thoughtError: '' })
     },
     deleteThoughtThread,
+    setThoughtThreadStance,
     acceptHandoff,
     openNewPlanning(mode?: W1['mode']) {
       const s = get()
@@ -2152,21 +2197,20 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       const { data } = get()
       if (guard.locked || get().waiting) return set({ error: '请先处理当前计时' })
       if (isMainPlanningBusy(get())) return set({ error: '请先完成或取消当前草案' })
+      const goal = data.goals.find((g) => g.id === goal_id && !g.is_deleted)
+      const stage = data.stages.find((s) => s.id === stage_id && !s.is_deleted && s.goal_id === goal_id)
+      const task = data.tasks.find((t) => t.id === task_id && !t.is_deleted && t.goal_id === goal_id && t.stage_id === stage_id)
+      if (!goal || !stage || (task_id !== undefined && !task)) return set({ error: '目标、阶段或任务不存在或归属不符' })
       const previousSources = get().planningSources
       set({ planningSources: [] })
       release(previousSources)
       renewTarget()
-      const goal = data.goals.find((g) => g.id === goal_id)!
-      const stage = data.stages.find((s) => s.id === stage_id)
-      const spec = task_id
-        ? requestExpandTask(
-            goal,
-            stage,
-            data.tasks.find((t) => t.id === task_id)!,
-            prefs(),
-            data.ai_memories,
-          )
-        : requestExpandStage(goal, stage!, data.stages, prefs(), data.ai_memories)
+      const { recent_completed_steps, effective_total_sec } = goalSnapshot(data, goal)
+      const extra = { stages: data.stages, recent_completed_steps, effective_total_sec,
+        completed_tasks: data.tasks.filter((t) => t.goal_id === goal.id && !t.is_deleted && t.status === 'completed').map((t) => t.title) }
+      const spec = task
+        ? requestExpandTask(goal, stage, task, prefs(), data.ai_memories, extra)
+        : requestExpandStage(goal, stage, data.stages, prefs(), data.ai_memories, extra)
       return ask(spec, null, { target: { goal_id, stage_id, task_id } })
     },
     chooseReason: (reason: string) =>

@@ -14,7 +14,7 @@ export function requestReplanTask(data: DataState, task: Task, update: string): 
     workflow: 'REPLAN_TASK',
     mode,
     allowed: ['replan_task_card'],
-    ...assembleReplan('task', mode, data.execution_preferences, data.ai_memories, task.goal_id ?? undefined),
+    ...assembleReplan('task', mode, data.execution_preferences, data.ai_memories, task.goal_id ?? undefined, `${task.title} ${task.background_summary} ${update}`),
     context: JSON.stringify({
       task: task.title,
       background: task.background_summary,
@@ -43,7 +43,7 @@ export function requestReplanGoal(data: DataState, goal: Goal, update: string, n
     workflow: 'REPLAN_GOAL',
     mode,
     allowed: ['replan_skeleton_card'],
-    ...assembleReplan('goal', mode, data.execution_preferences, data.ai_memories, goal.id),
+    ...assembleReplan('goal', mode, data.execution_preferences, data.ai_memories, goal.id, `${goal.title} ${goal.background_summary} ${update}`),
     context: JSON.stringify({
       goal: goal.title,
       background: goal.background_summary,
@@ -88,7 +88,7 @@ export function requestW2(
     workflow: 'W2',
     allowed: ['split_card'],
     mode: 'standard',
-    ...assemble('split_card', false, prefs?.step_mode ?? 'standard', prefs, memories, goal?.id),
+    ...assemble('split_card', false, prefs?.step_mode ?? 'standard', prefs, memories, goal?.id, undefined, `${task.title} ${step.title} ${reason}`),
     context: JSON.stringify({
       goal: goal?.background_summary,
       task: task.title,
@@ -99,26 +99,44 @@ export function requestW2(
     }),
   }
 }
+interface ExpansionProgress {
+  stages?: Stage[]
+  completed_tasks?: string[]
+  recent_completed_steps?: { title: string; completed_at: number }[]
+  effective_total_sec?: number
+}
+function stageContext(s: Stage) {
+  return { title: s.title, timeframe: s.timeframe ?? null, milestone: s.milestone ?? null,
+    rhythm: s.rhythm ?? null, status: s.status ?? null }
+}
+function expansionContext(goal: Goal, stage: Stage | undefined, stages: Stage[], extra?: ExpansionProgress) {
+  return {
+    goal: { title: goal.title, background: goal.background_summary, horizon: goal.horizon ?? null,
+      weekly_budget_min: goal.weekly_budget_min ?? null, feasibility_note: goal.feasibility_note ?? null,
+      created_at: goal.created_at ?? null },
+    stage: stage ? stageContext(stage) : null,
+    progress: stages.filter((s) => s.goal_id === goal.id && !s.is_deleted)
+      .sort((a, b) => a.sort_order - b.sort_order).map(stageContext),
+    completed_tasks: extra?.completed_tasks ?? null,
+    recent_completed_steps: extra?.recent_completed_steps ?? null,
+    effective_total_sec: extra?.effective_total_sec ?? null,
+    instruction: '沿用已确认的预算、节奏和达标线。原相对期限不从今天重新起算，缺失约束保持未知。',
+  }
+}
 export function requestExpandStage(
   goal: Goal,
   stage: Stage,
   existingStages: Stage[],
   prefs: ExecutionPreferences,
   memories?: AiMemoryEntry[],
+  extra?: ExpansionProgress,
 ): RequestSpec {
   return {
     workflow: 'W2',
     allowed: ['goal_detail_card'],
     mode: prefs.step_mode,
-    ...assemble('goal_detail_card', false, prefs.step_mode, prefs, memories, goal.id),
-    context: JSON.stringify({
-      goal: goal.title,
-      background: goal.background_summary,
-      stage: stage.title,
-      progress: existingStages
-        .filter((s) => !s.is_deleted && s.goal_id === goal.id)
-        .map(({ title, status }) => ({ title, status })),
-    }),
+    ...assemble('goal_detail_card', false, prefs.step_mode, prefs, memories, goal.id, undefined, `${goal.title} ${stage.title} ${stage.milestone ?? ''}`),
+    context: JSON.stringify(expansionContext(goal, stage, existingStages, extra)),
   }
 }
 export function requestExpandTask(
@@ -127,17 +145,15 @@ export function requestExpandTask(
   task: Task,
   prefs: ExecutionPreferences,
   memories?: AiMemoryEntry[],
+  extra?: ExpansionProgress,
 ): RequestSpec {
   return {
     workflow: 'W2',
     allowed: ['action_card'],
     mode: prefs.step_mode,
-    ...assemble('action_card', false, prefs.step_mode, prefs, memories, goal.id),
+    ...assemble('action_card', false, prefs.step_mode, prefs, memories, goal.id, undefined, `${goal.title} ${stage?.title ?? ''} ${task.title} ${task.background_summary}`),
     context: JSON.stringify({
-      goal: goal.title,
-      background: goal.background_summary,
-      stage: stage?.title,
-      progress: stage?.status,
+      ...expansionContext(goal, stage, extra?.stages ?? (stage ? [stage] : []), extra),
       task: task.title,
       task_background: task.background_summary,
     }),

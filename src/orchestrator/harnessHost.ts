@@ -1,6 +1,6 @@
 import type { ContextBridge } from '../adapters/contextBridge'
 import type { ContextSourceMeta } from '../domain/context'
-import type { DataState } from '../domain/entities'
+import type { DataState, Task } from '../domain/entities'
 import { goalFacts, goalFeedback, taskFacts } from '../domain/planHealth'
 import { splitSessionAcrossMidnight, toLocalDateString } from '../domain/time'
 import { hasSensitiveCredential } from '../domain/memoryPrivacy'
@@ -10,23 +10,8 @@ import {
   type HarnessToolHost,
   type HarnessRunOptions,
 } from '../workflows'
-import { strategies } from '../workflows/skills/cognitive'
-import { firstPrinciples } from '../workflows/skills/firstPrinciples'
-import { domainPlaybooks } from '../workflows/skills/domainPlaybooks'
-import { singleTask } from '../workflows/skills/singleTask'
-import { longTermGoal } from '../workflows/skills/longTermGoal'
-import { brainDump } from '../workflows/skills/brainDump'
-import { replanning } from '../workflows/skills/replanning'
-
-const guides: Record<string, string> = {
-  ...strategies,
-  first_principles: firstPrinciples,
-  domain_playbooks: domainPlaybooks,
-  single_task: singleTask(),
-  long_term_goal: longTermGoal,
-  brain_dump: brainDump,
-  replanning,
-}
+import { canonicalGuideTopic, guideBodies } from '../workflows/skills/guides'
+import { selectRelevantMemories } from '../domain/memorySelector'
 
 // Native reads cannot be interrupted after dispatch. Detach the waiter and ignore their result on abort.
 async function read<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
@@ -51,12 +36,27 @@ export function createHarnessHost(
   scope: HarnessScope,
   liveSeconds = data.active_timer_state?.accumulated_sec ?? 0,
   now = Date.now(),
+  currentMemories: () => DataState['ai_memories'] = () => data.ai_memories,
 ): HarnessToolHost {
   function source<T>(id: string, signal: AbortSignal, action: () => Promise<T>) {
     return read(signal, () => {
       if (!scope.allowedSourceIds.has(id)) throw new Error('资料未授权')
       return action()
     })
+  }
+  const goal = data.goals.find((g) => g.id === scope.boundGoalId && !g.is_deleted)
+  const task = data.tasks.find((t) => t.id === scope.boundTaskId && !t.is_deleted)
+  const invalid = !!((scope.boundGoalId && !goal) || (scope.boundTaskId && !task) ||
+    (goal && task && task.goal_id !== goal.id))
+  function active(t: Task) {
+    if (invalid || t.is_deleted || t.status !== 'active' || (task && t.id !== task.id) || (goal && t.goal_id !== goal.id)) return false
+    if (!t.goal_id) return !t.stage_id
+    return data.goals.some((g) => g.id === t.goal_id && !g.is_deleted && g.status === 'active') &&
+      data.stages.some((s) => s.id === t.stage_id && s.goal_id === t.goal_id && !s.is_deleted && s.status === 'active')
+  }
+  function steps(t: Task) {
+    return data.micro_steps.filter((s) => s.task_id === t.id && !s.is_deleted && s.status !== 'completed')
+      .sort((a, b) => a.sort_order - b.sort_order)
   }
   return {
     listEntries: (id, path, depth, signal) => source(id, signal, () => bridge.listEntries(id, path, depth)),
@@ -70,68 +70,64 @@ export function createHarnessHost(
       const live = timer
         ? splitSessionAcrossMidnight(timer.micro_step_id, timer.started_at_wall, liveSeconds)
         : []
-      const task =
-        request.boundTaskId && request.boundTaskId === scope.boundTaskId
-          ? data.tasks.find((t) => t.id === scope.boundTaskId && !t.is_deleted)
-          : undefined
-      const goal =
-        request.boundGoalId && request.boundGoalId === scope.boundGoalId
-          ? data.goals.find((g) => g.id === scope.boundGoalId && !g.is_deleted)
-          : undefined
+      const detail = !invalid && (request.includeBoundDetail ?? !!(request.boundGoalId || request.boundTaskId))
+      const tasks = data.tasks.filter(active)
+      const candidates = request.includeActionCandidates ? tasks.flatMap((t) => {
+        const first = steps(t)[0]
+        if (!first || hasSensitiveCredential([t.title, first.title])) return []
+        return [{ title: t.title, est_minutes: first.est_minutes, first_step: first.title }]
+      }) : undefined
       return JSON.stringify({
         ...(request.includeTodayLoad && {
           today_effective_sec: [...data.step_sessions, ...live].reduce(
             (n, s) => n + (s.local_date === today && !s.deducted_for_distraction ? s.duration_sec : 0),
             0,
           ),
-          focus: data.tasks
-            .filter((t) => t.is_today_focus && !t.is_deleted && t.status === 'active')
+          focus: tasks
+            .filter((t) => t.is_today_focus && !hasSensitiveCredential(t.title) && (!task || steps(t).length))
             .map((t) => t.title),
           blockers: data.execution_preferences.resistance,
         }),
-        task: task && {
+        action_candidates: candidates,
+        blocker_reason: invalid ? '绑定目标或任务不存在、已删除或归属不符' : candidates?.length === 0
+          ? '范围内没有可执行步骤，请核对阶段是否展开、任务是否激活或已完成' : undefined,
+        task: detail && task ? {
           title: task.title,
           background: task.background_summary,
           health: taskFacts(data, task),
-          steps: data.micro_steps
-            .filter((s) => s.task_id === task.id && !s.is_deleted)
-            .map(({ title, status, est_minutes }) => ({ title, status, est_minutes })),
-        },
-        goal: goal && {
+          steps: active(task) ? steps(task).map(({ title, status, est_minutes }) => ({ title, status, est_minutes })) : [],
+        } : undefined,
+        goal: detail && goal && !task ? {
           title: goal.title,
-          weekly_budget_min: goal.weekly_budget_min,
+          horizon: goal.horizon ?? null, feasibility_note: goal.feasibility_note ?? null,
+          weekly_budget_min: goal.weekly_budget_min ?? null, created_at: goal.created_at,
           ...goalFeedback(data, goal, now),
           health: goalFacts(data, goal, now),
           stages: data.stages
             .filter((s) => s.goal_id === goal.id && !s.is_deleted)
-            .map(({ title, status, milestone }) => ({ title, status, milestone })),
-        },
+            .map(({ title, status, milestone, rhythm, timeframe }) => ({ title, status,
+              milestone: milestone ?? null, rhythm: rhythm ?? null, timeframe: timeframe ?? null })),
+        } : undefined,
       })
     },
     async searchMemories(request, signal) {
       signal.throwIfAborted()
-      const query = request.query?.trim().toLowerCase()
-      return data.ai_memories.filter(
-        (m) =>
-          (!request.scope || m.scope === request.scope) &&
-          (m.scope === 'goal'
-            ? !!scope.boundGoalId &&
-              scope.boundGoalId === request.boundGoalId &&
-              m.goal_id === scope.boundGoalId
-            : m.goal_id === null) &&
-          (!query ||
-            [m.topic, m.difficulty, m.effective_strategy].some((s) => s.toLowerCase().includes(query))) &&
-          !hasSensitiveCredential(m),
-      )
+      if (invalid || (request.boundGoalId && request.boundGoalId !== scope.boundGoalId)) return []
+      return selectRelevantMemories(currentMemories(), {
+        scope: request.scope, queryText: request.query, goalId: goal?.id,
+      })
     },
     async consultGuide(topic, signal) {
       signal.throwIfAborted()
-      return Object.hasOwn(guides, topic) ? guides[topic] : ''
+      const key = canonicalGuideTopic(topic)
+      return Object.hasOwn(guideBodies, key) ? guideBodies[key] : ''
     },
   }
 }
 
-export type HarnessBinding = { boundGoalId?: string; boundTaskId?: string; reviewedAt?: number }
+export type HarnessBinding = Pick<HarnessScope, 'boundGoalId' | 'boundTaskId' | 'workflow' | 'preloadedGuideTopics'> & {
+  reviewedAt?: number
+}
 export async function harnessOptions(
   bridge: ContextBridge,
   data: DataState,
@@ -140,6 +136,7 @@ export async function harnessOptions(
   binding: HarnessBinding,
   options: HarnessRunOptions,
   liveSeconds?: number,
+  currentMemories?: () => DataState['ai_memories'],
 ): Promise<HarnessRunOptions> {
   const signal = options.signal ?? new AbortController().signal
   signal.throwIfAborted()
@@ -182,6 +179,6 @@ export async function harnessOptions(
     ...options,
     profile,
     scope,
-    host: createHarnessHost(bridge, data, scope, liveSeconds, binding.reviewedAt),
+    host: createHarnessHost(bridge, data, scope, liveSeconds, binding.reviewedAt, currentMemories),
   }
 }

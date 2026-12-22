@@ -74,7 +74,7 @@ it('单任务与聊天不要求目标槽位，过滤多余键和空值，展开�
   expect(assemble('skeleton_card', false, 'standard').prompt).toContain(ALL_GOAL_SLOTS.join('、'))
 })
 
-it('三模式使用厚实静态前缀，动态偏好和记忆在尾部，旧版不切换协议', () => {
+it('三模式按需组装静态前缀，动态偏好和记忆在尾部，旧版不切换协议', () => {
   const prefs: ExecutionPreferences = { step_mode: 'standard', habits: ['习惯甲'], resistance: {} }
   const memory = { id: 'm', scope: 'coping' as const, topic: '经验甲', difficulty: '', effective_strategy: '先写',
     source_split_group_id: null, goal_id: null, cognitive_tag: null, use_count: 1, created_at: 1, updated_at: 1 }
@@ -91,13 +91,14 @@ it('三模式使用厚实静态前缀，动态偏好和记忆在尾部，旧版�
   const plain = variants(false)
   variants(true).forEach(({ prompt, hits }, i) => {
     const length = prompt.match(/\p{Script=Han}/gu)!.length
-    expect(length).toBeGreaterThanOrEqual(2500)
+    expect(prompt).toContain('consult_cognitive_guide')
+    expect(prompt).not.toContain('【教练的四步诊断】')
     expect(length).toBeLessThanOrEqual(4500)
     expect(prompt.split('历史记忆和执行偏好')[0]).toBe(plain[i].prompt.split('历史记忆和执行偏好')[0])
     expect(prompt.indexOf('习惯甲')).toBeGreaterThan(prompt.length - 200)
     expect(prompt).toContain('经验甲')
     expect(hits).toBe(1)
-    expect(prompt).toContain('2 个月从粤语初学者到香港专业工作')
+    expect(prompt).not.toContain('2 个月从粤语初学者到香港专业工作')
     if (i >= 3) expect(prompt).not.toMatch(/coach_turn|thought_reply/)
   })
   for (const slot of ALL_GOAL_SLOTS) expect(plain[0].prompt).toContain(slot)

@@ -34,5 +34,5 @@ it('全量覆写黑板，用户更正与删除五槽、显式预算优先于新�
   expect(s.knownFacts).toEqual([])
   expect(s.explicitBudgetMin).toBeUndefined()
   expect(s.timeBudgetMin).toBeUndefined()
-  expect(requestW1(s).allowed).toEqual(['coach_turn'])
+  expect(requestW1(s).allowed).toEqual(['coach_turn', 'skeleton_card'])
 })

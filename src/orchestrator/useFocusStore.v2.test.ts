@@ -577,6 +577,146 @@ it('助手消息写入期间取消，撤回本轮两条消息且不写入记忆'
   expect(state()).toMatchObject({ activeThreadId: null, thoughtSending: false, thoughtDraft: '原文' })
 })
 
+it('D2 多方向请求与新期限都进聊天上下文，推荐不创建计划或计时', async () => {
+  const { w, state, respond, context } = await setup()
+  respond({ type: 'thought_reply', reply: '先给项目留四十分钟。' })
+  await w.sendThoughtMessage('项目、编程和英语只有一小时，帮我排个顺序')
+  expect(context().thread_stance).toBeUndefined()
+  respond({ type: 'thought_reply', reply: '周五要面试，先练英语。' })
+  await w.sendThoughtMessage('对了，周五有英语面试')
+  expect(context().messages.map((m: { content: string }) => m.content)).toEqual([
+    '项目、编程和英语只有一小时，帮我排个顺序', '先给项目留四十分钟。', '对了，周五有英语面试',
+  ])
+  expect(state().data).toMatchObject({ goals: [], tasks: [], active_timer_state: null })
+})
+
+it('自然表达由模型识别，后续未返回意愿时沿用已保存的倾听', async () => {
+  const { w, respond, state, context } = await setup()
+  respond({ type: 'thought_reply', reply: '好，我在听。', thread_stance: { mode: 'listen' } })
+  await w.sendThoughtMessage('先别给建议，我还不知道该怎么办')
+  expect(context().thread_stance).toBeUndefined()
+  expect(state().data.thought_threads[0]).toMatchObject({ stance_revision: 0, stance: { mode: 'listen', source: 'model' } })
+  respond({ type: 'thought_reply', reply: '嗯。' })
+  await w.sendThoughtMessage('我也不知道该怎么做')
+  expect(context().thread_stance).toEqual({ mode: 'listen' })
+  expect(state().data.thought_threads[0].stance_revision).toBe(0)
+})
+
+it('C1 改口时请求仍带旧意愿，回复提交后更新模型意愿且不递增，切线程与删除隔离', async () => {
+  const { w, respond, state, context } = await setup()
+  const thread = () => state().data.thought_threads[0]
+  const model = (mode: string) => ({ type: 'thought_reply', reply: '好', thread_stance: { mode } })
+  respond(model('listen'))
+  await w.sendThoughtMessage('先听我说，不要给建议')
+  expect(context().thread_stance).toBeUndefined()
+  expect(thread()).toMatchObject({ stance_revision: 0, stance: { source: 'model', mode: 'listen', revision: 0 } })
+  respond(model('advise'))
+  await w.sendThoughtMessage('现在我应该怎么做？')
+  expect(context().thread_stance).toEqual({ mode: 'listen' })
+  expect(thread()).toMatchObject({ stance_revision: 0, stance: { source: 'model', mode: 'advise', revision: 0 } })
+  await w.setThoughtThreadStance(thread().id, { mode: 'listen' })
+  respond(model('balanced'))
+  await w.sendThoughtMessage('现在都可以')
+  expect(thread()).toMatchObject({ stance_revision: 1, stance: { source: 'model', mode: 'balanced', revision: 1 } })
+  const id = thread().id
+  w.newThoughtThread()
+  respond({ type: 'thought_reply', reply: '嗯' })
+  await w.sendThoughtMessage('新话题')
+  expect(context().thread_stance).toBeUndefined()
+  w.selectThoughtThread(id)
+  await w.deleteThoughtThread(id)
+  await w.setThoughtThreadStance(id, { mode: 'listen' })
+  expect(state().data.thought_threads.map((t) => t.id)).not.toContain(id)
+})
+
+it.each(['listen', 'advise', null] as const)('满窗在途独立操作 %s 取消后保留，恢复完整消息', async (mode) => {
+  const { w, state, respond, defer } = await setup()
+  respond({ type: 'thought_reply', reply: '好的', thread_stance: { mode: 'listen' } })
+  await w.sendThoughtMessage('先听我说')
+  const thread = state().data.thought_threads[0]
+  const db = new (await import('../adapters/storageAdapter')).BrowserStorageAdapter()
+  const messages = Array.from({ length: 40 }, (_, i) => ({ ...thread.messages[i % 2], id: String(i), content: `第${i}条` }))
+  await db.write('upsert_thought_thread', { ...thread, messages })
+  const slow = defer()
+  const pending = w.sendThoughtMessage('现在请给我建议')
+  await slow.ready()
+  await w.setThoughtThreadStance(thread.id, mode ? { mode } : null)
+  w.cancelThoughtSend()
+  slow.resolve(reply)
+  await pending
+  const latest = state().data.thought_threads[0]
+  expect(latest.messages).toEqual(messages)
+  expect(latest.stance_revision).toBe(1)
+  expect(latest.stance?.mode ?? null).toBe(mode)
+})
+
+it.each(['先听我说', '这次直接给建议', '本轮只要结论'])('在途切换与混合返回均阻止临时意愿旁路：%s', async (temporary) => {
+  const { w, state, defer, respond } = await setup()
+  respond({ type: 'thought_reply', reply: '好' })
+  await w.sendThoughtMessage('聊聊')
+  const id = state().activeThreadId!
+  const slow = defer()
+  const pending = w.sendThoughtMessage('然后呢')
+  await slow.ready()
+  await w.setThoughtThreadStance(id, { mode: 'advise' })
+  slow.resolve({ ...reply, thread_stance: temporary === '先听我说' ? { mode: 'listen' } : undefined,
+    memory_note: { ...reply.memory_note, effective_strategy: temporary },
+    profile_suggestion: { reason: '对话反馈', patch: { current_focus_note: temporary } } })
+  expect(await pending).toBe(true)
+  expect(state().data.thought_threads[0]).toMatchObject({ stance_revision: 1, stance: { mode: 'advise', source: 'user' } })
+  expect(state().data.ai_memories).toEqual([])
+  expect(state().dialogueProfileHint).toBeNull()
+})
+
+it('助手携模型意愿写入时取消恢复满窗原意愿，失败及第21线程淘汰可撤回', async () => {
+  const { state, w, respond, post, defer } = await setup()
+  const { BrowserStorageAdapter } = await import('../adapters/storageAdapter')
+  const db = new BrowserStorageAdapter()
+  respond({ type: 'thought_reply', reply: '好', thread_stance: { mode: 'listen' } })
+  await w.sendThoughtMessage('先听我说')
+  const thread = state().data.thought_threads[0]
+  const messages = Array.from({ length: 40 }, (_, i) => ({ ...thread.messages[i % 2], id: String(i) }))
+  await db.write('upsert_thought_thread', { ...thread, messages })
+  const original = (await db.load()).thought_threads[0]
+  const write = BrowserStorageAdapter.prototype.write
+  const spy = vi.spyOn(BrowserStorageAdapter.prototype, 'write').mockImplementation(async function (this: typeof db, ...args) {
+    await write.apply(this, args)
+    if (args[0] === 'upsert_thought_thread' && args[1].stance?.mode === 'advise') w.cancelThoughtSend()
+  })
+  respond({ ...reply, thread_stance: { mode: 'advise' } })
+  expect(await w.sendThoughtMessage('嗯嗯')).toBe(false)
+  spy.mockRestore()
+  expect((await db.load()).thought_threads[0]).toEqual(original)
+  post.mockRejectedValueOnce(Error('offline'))
+  expect(await w.sendThoughtMessage('应该怎么做？')).toBe(false)
+  expect((await db.load()).thought_threads[0]).toEqual(original)
+  for (let i = 1; i < 20; i++) await db.write('upsert_thought_thread', { ...thread, id: 't' + i, updated_at: i })
+  const before = (await db.load()).thought_threads
+  w.newThoughtThread()
+  const slow = defer()
+  const pending = w.sendThoughtMessage('先听我说')
+  await slow.ready()
+  w.cancelThoughtSend()
+  slow.resolve(reply)
+  await pending
+  expect((await db.load()).thought_threads).toEqual(before)
+})
+
+it('P1 展开前拒绝已删实体及跨目标、跨阶段任务，不发请求', async () => {
+  const { w, state, post, set } = await setup()
+  const goal = { id: 'g', title: '目标', created_at: 0, background_summary: '', status: 'active' as const }
+  const stage = { id: 's', goal_id: 'g', title: '阶段', sort_order: 0, status: 'active' as const }
+  const task = { id: 't', stage_id: 's', goal_id: 'g', title: '任务', status: 'pending_split' as const, background_summary: '', is_today_focus: false }
+  for (const [g, s, t] of [[{ is_deleted: true }, {}, {}], [{}, { is_deleted: true }, {}], [{}, {}, { is_deleted: true }],
+    [{}, { goal_id: 'other' }, {}], [{}, {}, { goal_id: 'other' }], [{}, {}, { stage_id: 'other' }]] as const) {
+    set({ data: { ...state().data, goals: [{ ...goal, ...g }], stages: [{ ...stage, ...s }], tasks: [{ ...task, ...t }] } })
+    await w.expand('g', 's', 't')
+    expect(state().error).toContain('归属')
+  }
+  await w.expand('missing', 's')
+  expect(post).not.toHaveBeenCalled()
+})
+
 it('规划转聊预检失败不丢原追问', async () => {
   const { w, state, respond } = await setup()
   respond(coach)

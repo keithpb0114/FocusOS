@@ -835,6 +835,8 @@ fn roadmap_migration_backup_and_thread_import_rollback() {
     backup["thought_threads"] = json!([thread(1)]);
     backup["thought_threads"][0]["handed_off_to"] = Value::Null;
     db.write(|c| import_data(c, &backup)).unwrap();
+    backup["thought_threads"][0]["stance"] = Value::Null;
+    backup["thought_threads"][0]["stance_revision"] = json!(0);
     assert_eq!(snapshot(&db), backup);
     for bad in [
         json!([thread(2), thread(2)]),
@@ -937,6 +939,34 @@ fn deleting_split_children_keeps_sessions_in_their_group() {
         assert_eq!(ledger[0]["duration_sec"], 8);
     }
 }
+#[test]
+fn thread_stance_roundtrip_and_invalid_import() {
+    let c = setup().0.into_inner().unwrap();
+    c.execute_batch(
+        "ALTER TABLE thought_threads DROP COLUMN stance;
+        ALTER TABLE thought_threads DROP COLUMN stance_revision;",
+    )
+    .unwrap();
+    let db = init(init(c).unwrap().0.into_inner().unwrap()).unwrap();
+    let mut t = thread(1);
+    t["stance_revision"] = json!(3);
+    t["stance"] =
+        json!({"mode":"listen","note":"先听","source":"user","revision":3,"updated_at":5});
+    db.write(|c| insert_thread(c, &t)).unwrap();
+    let backup = snapshot(&db);
+    assert_eq!(backup["thought_threads"][0]["stance"], t["stance"]);
+    db.write(|c| import_data(c, &backup)).unwrap();
+    let mut invalid = backup.clone();
+    invalid["thought_threads"][0]["stance"]["mode"] = json!("unknown");
+    assert!(db.write(|c| import_data(c, &invalid)).is_err());
+    assert_eq!(snapshot(&db), backup);
+    db.write(|c| c.execute_batch("UPDATE thought_threads SET stance='bad';"))
+        .unwrap();
+    let data = snapshot(&db);
+    assert!(data["thought_threads"][0]["stance"].is_null());
+    assert_eq!(data["thought_threads"][0]["stance_revision"], 0);
+}
+
 #[test]
 fn memory_commands_merge_rank_and_replace_on_import() {
     let db = setup();

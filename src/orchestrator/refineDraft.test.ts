@@ -163,8 +163,10 @@ it('微调失败/取消/迟到/撤回不丢手改，确认中止请求；采纳�
     expect(state().draft).toBeNull()
     expect(state().error).toBe('')
 
-    fetch.mockResolvedValueOnce(response({ type: 'split_card', steps }))
-    await w.split(id, '难起步')
+    fetch.mockResolvedValueOnce(response({ type: 'split_card', steps, memory_note: {
+      scope: 'coping', topic: '写作起步', difficulty: '难起步', effective_strategy: '从一行标题开始',
+    } }))
+    await w.split(id, '这一步本身还是太大 今天太累了，昨晚只睡了三小时')
     await w.confirm(state().draft!)
     const split = () => state().data.ai_memories.find((m) => m.source_split_group_id === id)!
     expect(split()).toMatchObject({ difficulty: '难起步', use_count: 1 })

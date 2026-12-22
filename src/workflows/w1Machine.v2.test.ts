@@ -13,12 +13,10 @@ const skeleton: Skeleton = {
 const start = () => beginW1('long_term_goal', '粤语', 'standard', 'v2', '入职交接')
 const allowed = (flow: W1, skip = false) => requestW1(flow, skip).allowed
 
-it('逐一覆盖所有五槽，缺两槽不可提前出图，缺一槽可出，跳过或第5轮强制出图', () => {
+it('逐一覆盖五槽，0–4 轮由模型选择澄清或出图，跳过或第5轮强制出图', () => {
   expect(beginW1('long_term_goal', '默认协议').protocol).toBe('v2')
   expect(beginW1('long_term_goal', '旧协议', 'standard', 'v1').protocol).toBe('v1')
   let s = start()
-  expect(allowed(s)).toEqual(['coach_turn'])
-  expect(allowed(s, true)).toEqual(['skeleton_card'])
   for (const missing of ALL_GOAL_SLOTS) {
     const keys = ALL_GOAL_SLOTS.filter((key) => key !== missing)
     const three = Object.fromEntries(keys.slice(0, 3).map((key) => [key, '已确认']))
@@ -26,13 +24,16 @@ it('逐一覆盖所有五槽，缺两槽不可提前出图，缺一槽可出，�
       type: 'coach_turn', reply: '看看场景', can_generate_plan: true,
       analysis: { essence: '上岗', filled_slots: three },
     })
-    expect(allowed(partial)).toEqual(['coach_turn'])
+    expect(partial.knownSlots).toEqual(three)
+    expect(allowed(partial)).toEqual(['coach_turn', 'skeleton_card'])
     const four = answerCoachW1(partial, '确认', { [keys[3]]: '第四项' })
     expect(allowed(four)).toEqual(['coach_turn', 'skeleton_card'])
     expect(allowed(answerCoachW1(four, '确认', { [missing]: '第五项' }))).toEqual(['coach_turn', 'skeleton_card'])
   }
   for (let i = 0; i < 5; i++) {
-    expect(allowed(s)).toEqual(['coach_turn'])
+    expect(s.diagnosisTurns).toBe(i)
+    expect(allowed(s)).toEqual(['coach_turn', 'skeleton_card'])
+    expect(allowed(s, true)).toEqual(['skeleton_card'])
     s = answerCoachW1(s, '还不确定')
   }
   expect(s.diagnosisTurns).toBe(5)

@@ -2,6 +2,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { afterAll, describe, expect, it } from 'vitest'
 import { fixture, pair, scenarios, type LoopCase } from './dualLoopCases'
 import { EvidenceAudit, scoreLoop, scorePair } from './dualLoopScorers'
+import { coachingFixture, coachingGroups, type CoachingCase } from './coachingCases'
+import { CoachingAudit, scoreCoaching } from './coachingScorers'
 import {
   DeepSeekClient, EvidenceError, TOTAL_BUDGET_MS, frameSchema, type HarnessResult, type Frame, type RequestSpec,
 } from '../src/workflows'
@@ -121,9 +123,9 @@ function offline(id: string) {
   return { spec, check: (raw: unknown) => score(test, spec, raw) }
 }
 
-it('离线：粤语首轮强门禁，五槽续轮须呈现真实时间账、阶段和周节律', () => {
+it('离线：粤语首轮允许出图但信息不足应澄清，五槽续轮须呈现真实时间账、阶段和周节律', () => {
   const first = offline('cantonese-diagnosis')
-  expect(first.spec.allowed).toEqual(['coach_turn'])
+  expect(first.spec.allowed).toEqual(['coach_turn', 'skeleton_card'])
   expect(first.check(exampleCoach).behavior).toBe(true)
   expect(first.check({ ...exampleCoach, widgets: [] }).behavior).toBe(false)
   expect(first.check({ ...exampleCoach, analysis: undefined }).behavior).toBe(false)
@@ -147,7 +149,7 @@ it('离线：粤语首轮强门禁，五槽续轮须呈现真实时间账、阶�
       { label: '周末', focus: '对照录音纠错', duration: '2小时' },
     ] },
   }
-  expect(first.check(roadmap).guard).toBe(false)
+  expect(first.check(roadmap)).toMatchObject({ guard: true, behavior: false })
   expect(check(exampleCoach)).toMatchObject({ guard: true, behavior: false })
   expect(check(roadmap).behavior).toBe(true)
   for (const key of ['horizon', 'feasibility_note', 'weekly_rhythm', 'analysis'])
@@ -192,7 +194,7 @@ it('离线：多轮倾诉收敛后仅提议交接，不能代用户发送或创�
 })
 
 // Only the explicit eval command and a currently present key authorize these synthetic requests.
-async function run(spec: RequestSpec, test?: LoopCase) {
+async function run(spec: RequestSpec, tools?: ReturnType<typeof fixture>, observe?: (body: unknown) => void) {
   const audit = new EvidenceAudit()
   let attempts = 0,
     firstSchema: boolean | undefined,
@@ -207,6 +209,7 @@ async function run(spec: RequestSpec, test?: LoopCase) {
       async post(token, body, signal) {
         failure = '请求失败'
         audit.observe(body)
+        observe?.(body)
         attempts++
         const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
           method: 'POST',
@@ -237,7 +240,7 @@ async function run(spec: RequestSpec, test?: LoopCase) {
   })
   const signal = AbortSignal.timeout(TOTAL_BUDGET_MS)
   try {
-    output = await client.runHarness(spec, { key: key!, signal, ...(test && fixture(test)) })
+    output = await client.runHarness(spec, { key: key!, signal, ...tools })
   } catch (e) {
     error =
       signal.aborted || (e instanceof Error && e.message.includes('超时'))
@@ -251,7 +254,7 @@ async function run(spec: RequestSpec, test?: LoopCase) {
 
 async function runLoopCase(test: LoopCase) {
   const start = performance.now()
-  const result = await run(test.request, test)
+  const result = await run(test.request, fixture(test))
   const scores = score(test, test.request, result.raw)
   const checks = result.output ? scoreLoop(test, result.output, result.audit) : { completed: false }
   scores.behavior = scores.behavior && Object.values(checks).every(Boolean)
@@ -270,7 +273,47 @@ async function runLoopCase(test: LoopCase) {
   return { row, output: result.output, audit: result.audit }
 }
 
+async function runCoaching(test: CoachingCase) {
+  const start = performance.now()
+  const audit = new CoachingAudit()
+  const before = JSON.stringify(test.data)
+  const result = await run(test.request, coachingFixture(test), body => audit.observe(test, body))
+  const scores = score(test, test.request, result.raw)
+  const checks = result.output ? scoreCoaching(test, result.output.frame, audit) : { completed: false }
+  const readOnly = JSON.stringify(test.data) === before
+  scores.behavior = scores.behavior && readOnly && Object.values(checks).every(Boolean)
+  const row: Result = {
+    id: test.id, name: test.name, scores, attempts: result.attempts, firstSchema: result.firstSchema,
+    ms: Math.round(performance.now() - start), checks: { ...checks, readOnly },
+    toolRounds: result.audit.rounds, error: result.error,
+  }
+  rows.push(row)
+  return { row, frame: result.output?.frame }
+}
+
 describe.skipIf(!key).sequential('DeepSeek 实网', () => {
+  for (const [first, second] of coachingGroups) {
+    const group = first.id.slice(0, 2)
+    let prior: Awaited<ReturnType<typeof runCoaching>> | undefined
+    it(`${group} · ${first.name}`, async () => {
+      prior = await runCoaching(first)
+      expect(prior.row.scores.behavior, JSON.stringify(prior.row)).toBe(true)
+    })
+    if (second) it(`${group} · 对照或真实续轮`, async () => {
+      if (typeof second === 'function' && prior?.frame?.type !== 'thought_reply') {
+        if (prior) prior.row.checks = { ...prior.row.checks, paired: false }
+        throw new Error('未取得真实聊天首轮，不外发续轮。请按组筛选。')
+      }
+      const next = await runCoaching(typeof second === 'function' ? second(prior!.frame!) : second)
+      const paired = !!prior?.row.scores.behavior && next.row.scores.behavior
+      for (const row of [prior?.row, next.row]) {
+        if (!row) continue
+        row.checks = { ...row.checks, paired }
+        row.scores.behavior = paired
+      }
+      expect(paired, JSON.stringify([prior?.row, next.row])).toBe(true)
+    })
+  }
   for (const test of cases) {
     it(`${test.id} · ${test.name}`, async () => {
       const start = performance.now()

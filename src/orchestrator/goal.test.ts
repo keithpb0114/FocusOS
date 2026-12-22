@@ -39,7 +39,7 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     detail,
     detail,
     action,
-    { type: 'split_card', steps },
+    { type: 'split_card', steps, memory_note: { ...memory_note, topic: '拆细写作' } },
     { type: 'split_card', steps },
   ]
   const post = vi.fn(async () =>

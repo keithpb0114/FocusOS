@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { stanceInput } from '../domain/threadStance'
 import { COGNITIVE_TAGS, type StepBounds } from '../domain/entities'
 import { ALL_GOAL_SLOTS, type BeliefItem, type ReactStep } from '../domain/widgets'
 import { coachWidgetSchema, handoffProposalSchema, thoughtWidgetSchema, weeklyRhythmSchema } from './widgets'
@@ -38,7 +39,8 @@ export const profilePatchSchema = z.object({
 const profile_suggestion = z.object({ reason: title.max(80), patch: profilePatchSchema }).optional()
 export const memoryMergeSchema = z.object({
   remove_ids: z.array(title),
-  upsert: z.array(memoryNoteSchema).max(10),
+  // Retain an explicit destination for validation, never as the authority for assignment.
+  upsert: z.array(memoryNoteSchema.extend({ goal_id: title.nullish() })).max(10),
 })
 export const consolidationCardSchema = z.object({
   type: z.literal('consolidation_card'),
@@ -168,6 +170,7 @@ export const frameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('thought_reply'),
+    thread_stance: stanceInput.nullish(),
     profile_suggestion,
     react_step,
     reply: title.max(400),
@@ -256,6 +259,7 @@ export type Detail = Extract<Frame, { type: 'goal_detail_card' }>
 export type Card = Extract<Frame, { type: 'action_card' | 'split_card' }>
 export type Mode = 'standard' | 'ultra_light'
 export interface RequestSpec {
+  preloadedGuideTopics?: readonly string[]
   workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_TASK' | 'REPLAN_GOAL' | 'CONSOLIDATE'
   stepBounds?: StepBounds
   allowed: Frame['type'][]

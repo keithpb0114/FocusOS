@@ -21,12 +21,12 @@ const skeleton: Skeleton = {
   recommended_stage_index: 1,
 }
 const prefs = { step_mode: 'ultra_light' as const, resistance: { 普通卡住: 4 }, habits: ['先写标题'] }
-it('默认 v2：倾倒选定长期目标，缺槽必须诊断，第五轮收敛，明确确认后才能细化', () => {
+it('默认 v2：倾倒选定长期目标，诊断期允许追问或出图，第五轮收敛，明确确认后才能细化', () => {
   let flow = pickW1(beginW1('brain_dump', '论文和寄信', 'ultra_light'), '论文', 'long_term_goal')
   expect(flow.protocol).toBe('v2')
   expect(requestW1(flow, true).allowed).toEqual(['skeleton_card'])
   for (let i = 0; i < 5; i++) {
-    expect(requestW1(flow).allowed).toEqual(['coach_turn'])
+    expect(requestW1(flow).allowed).toEqual(['coach_turn', 'skeleton_card'])
     flow = answerCoachW1(flow, '已有材料', { current_level: '已有材料' })
   }
   expect(requestW1(flow).allowed).toEqual(['skeleton_card'])

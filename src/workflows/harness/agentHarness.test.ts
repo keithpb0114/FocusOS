@@ -419,6 +419,23 @@ it('AC-08 查阅、拦截或修复后撤回，下一次外发为零', async () =
   }
 })
 
+it('已预载专题与旧别名只取一次；工作区省略详情仍传双绑定', async () => {
+  const { post, host, options, run, body } = setup()
+  options.scope = createHarnessScope([], [], { boundGoalId: 'g', boundTaskId: 't', preloadedGuideTopics: ['single_task'] })
+  post.mockResolvedValueOnce(tools(
+    call('old', 'consult_cognitive_guide', { topic: 'singleTask' }),
+    call('one', 'consult_cognitive_guide', { topic: 'firstPrinciples' }),
+    call('two', 'consult_cognitive_guide', { topic: 'first_principles' }),
+    call('workspace', 'inspect_workspace_state', { include_action_candidates: true }),
+  ))
+  await run()
+  expect(host.consultGuide).toHaveBeenCalledTimes(1)
+  expect(host.consultGuide.mock.calls[0][0]).toBe('first_principles')
+  expect(JSON.stringify(body(1))).toContain('已经查过')
+  expect(host.inspectWorkspace.mock.calls[0][0]).toEqual({ includeTodayLoad: true, includeBoundDetail: false,
+    includeActionCandidates: true, boundGoalId: 'g', boundTaskId: 't' })
+})
+
 it('8 步封顶后强制收敛；未读不能靠收敛帧或静默修复绕过', async () => {
   const { post, run, body } = setup()
   for (const topic of [
@@ -498,6 +515,8 @@ it('工作区与记忆只传绑定 ID，目标记忆跨目标不可见；搜索�
   const result = await run()
   expect(host.inspectWorkspace.mock.calls[0][0]).toEqual({
     includeTodayLoad: true,
+    includeBoundDetail: true,
+    includeActionCandidates: false,
     boundGoalId: 'g',
     boundTaskId: 't',
   })

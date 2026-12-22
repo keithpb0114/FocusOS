@@ -44,6 +44,11 @@ it('工具宿主严格核对源和目标绑定、过滤扣除账本、支持取�
     source_split_group_id: null,
     use_count: 1,
   }))
+  data.goals.push({ id: 'g', title: '目标', background_summary: '', status: 'active', created_at: 0 })
+  data.stages.push({ id: 's', title: '阶段', goal_id: 'g', status: 'active', sort_order: 0 })
+  Object.assign(data.tasks[0], { goal_id: 'g', stage_id: 's' })
+  data.micro_steps.push({ id: 'm', title: '起步', task_id: 't', est_minutes: 5, stuck_count: 0,
+    is_deleted: false, sort_order: 0, status: 'todo' })
   const scope = createHarnessScope([a], [], { boundTaskId: 't', boundGoalId: 'g' })
   const host = createHarnessHost(bridge, data, scope)
   const controller = new AbortController(),

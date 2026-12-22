@@ -4,7 +4,7 @@ import { validateFrame } from '../frameValidator'
 import { profileSummary } from '../prompts'
 import type { Frame, RequestSpec } from '../schemas'
 import { createHarnessScope, directContent, displayName, EvidenceLedger } from './evidenceGate'
-import { dataBlock, executeTool, failedTool, harnessTools, ToolBudget } from './tools'
+import { dataBlock, executeTool, failedTool, guideKey, harnessTools, ToolBudget } from './tools'
 import type {
   HarnessActivity,
   HarnessClient,
@@ -134,6 +134,8 @@ export async function runHarnessLoop(
     .map((s) => ({ ...s }))
   const scope = {
     ...input,
+    workflow: spec.workflow === 'CONSOLIDATE' ? undefined : spec.workflow,
+    preloadedGuideTopics: [...(input.preloadedGuideTopics ?? []), ...(spec.preloadedGuideTopics ?? [])],
     sources,
     allowedSourceIds: new Set(sources.map((s) => s.id)),
     requiredSourceIds: new Set(input.requiredSourceIds),
@@ -141,7 +143,7 @@ export async function runHarnessLoop(
   }
   const ledger = new EvidenceLedger(scope),
     budget = new ToolBudget(),
-    seen = new Set<string>()
+    seen = new Set(scope.preloadedGuideTopics.map(guideKey))
   const traceSteps: HarnessTraceEntry[] = []
   const { messages, images } = initialMessages(spec, options, scope)
   const { signal, key, host } = options

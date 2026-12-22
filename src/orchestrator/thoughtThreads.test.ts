@@ -33,7 +33,7 @@ it('新积木和建议依据可往返，所有嵌套文本均执行凭据拦截'
   t.messages.push({...m,id:'b',widgets:[{kind:'resistance_meter',title:'阻力',level:6,blocker_name:'写作',reframe:'先试试',
     tiny_options:[{title:'打开文档',est_minutes:2},{title:'写一句',est_minutes:1}]}]})
   const data={...emptyData(),thought_threads:[t]}
-  expect(parseBackup(exportData(data)).thought_threads).toEqual([t])
+  expect(parseBackup(exportData(data)).thought_threads).toEqual([{ ...t, stance: null, stance_revision: 0 }])
   for(const target of [m.react_step,m.widgets[0],t.messages[1].widgets![0]]){
     const key='thought' in target?'thought':'title'
     Object.assign(target,{[key]:'sk-unsafe'})
@@ -41,6 +41,23 @@ it('新积木和建议依据可往返，所有嵌套文本均执行凭据拦截'
     expect(parseBackup(exportData(data)).thought_threads).toEqual([])
     Object.assign(target,{[key]:'安全内容'})
   }
+})
+
+it('线程意愿备份往返、用户主动清除保留版本；非法结构及嵌套凭据不导入', async () => {
+  const db = browser()
+  const stance = { mode: 'listen' as const, note: '先听', source: 'model' as const, revision: 0, updated_at: 9 }
+  const t = { ...thread(1), stance, stance_revision: 0 }
+  await db.write('upsert_thought_thread', t)
+  const raw = exportData(await db.load())
+  expect(parseBackup(raw).thought_threads).toEqual([t])
+  for (const invalid of [{ mode: 'other' }, { revision: 3 }, { note: '字'.repeat(81) }, { note: '密码：不可入库' }]) {
+    const value = JSON.parse(raw)
+    Object.assign(value.thought_threads[0].stance, invalid)
+    expect(() => parseBackup(JSON.stringify(value))).toThrow()
+    expect((await browser(JSON.stringify(value)).load()).thought_threads[0]).toMatchObject({ stance: null, stance_revision: 0 })
+  }
+  await db.write('upsert_thought_thread', { ...t, stance: null, stance_revision: 1 })
+  expect(parseBackup(exportData(await db.load())).thought_threads?.[0]).toMatchObject({ stance: null, stance_revision: 1 })
 })
 
 it('两端写入与备份均检查嵌套凭据，SQLite 下发三条 db_change', async () => {
@@ -55,7 +72,7 @@ it('两端写入与备份均检查嵌套凭据，SQLite 下发三条 db_change',
   expect(hasSensitiveCredential([null, { nested: ['ｓｋ－ｔｅｓｔ'] }])).toBe(true)
   const data = { ...emptyData(), thought_threads: [a, b, thread(3)] }
   const backup = parseBackup(exportData(data))
-  expect(backup.thought_threads).toEqual([thread(3)])
+  expect(backup.thought_threads).toEqual([{ ...thread(3), stance: null, stance_revision: 0 }])
   expect(() => parseBackup(JSON.stringify(data))).toThrow(/敏感凭据/)
   const legacy = { ...thread(4), messages: [{ ...thread(4).messages[0], extra: { password: 'unsafe' } }] }
   expect(() => parseBackup(JSON.stringify({ ...data, thought_threads: [legacy] }))).toThrow(/敏感凭据/)

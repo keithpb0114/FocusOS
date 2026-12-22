@@ -6,6 +6,21 @@ const path = 'qa/maps/buoy.spec.ts'
 const marker = 'VELA-731'
 const check = 'check:bay'
 
+// The production budget wraps source excerpts as JSON, including escaped file contents.
+export function sourceParts(content: unknown): { source_id: string; coverage: string; content: string }[] {
+  if (typeof content !== 'string') return []
+  const body = content.match(/^<reference_data>\s*([\s\S]*?)\s*<\/reference_data>$/)?.[1]
+  if (!body) return []
+  try {
+    const value = JSON.parse(body)
+    return (Array.isArray(value) ? value : [value]).filter(part =>
+      typeof part?.source_id === 'string' && typeof part.content === 'string' &&
+      ['listed', 'partial', 'full'].includes(part.coverage))
+  } catch {
+    return [] // Plain-text tools and errors are not file evidence.
+  }
+}
+
 // Inspect only tool messages actually sent on the wire, not host calls (which can time out
 // or be clipped). Keep boolean observations, never store tool responses or reasoning.
 export class EvidenceAudit {
@@ -22,17 +37,14 @@ export class EvidenceAudit {
     this.seen = messages.length
     if (!fresh.length) return
     this.rounds++
-    for (const m of fresh) {
-      const text = String(m.content)
-      if (text.includes('[project]')) {
-        for (const key of Object.values(script)) if (text.includes(key)) this.scripts.add(key)
-        if (text.includes(path)) this.directoryRound ||= this.rounds
-        if (text.includes(check)) this.projectRound ||= this.rounds
-      }
-      if (text.includes('[acceptance]')) {
-        if (text.includes('验收备忘')) this.catalogRound ||= this.rounds
-        if (text.includes(marker)) this.libraryRound ||= this.rounds
-      }
+    for (const { source_id, coverage, content } of fresh.flatMap(m => sourceParts(m.content))) {
+      if (coverage === 'listed') {
+        if (source_id === 'project' && content.includes(path)) this.directoryRound ||= this.rounds
+        if (source_id === 'acceptance' && content.includes('验收备忘')) this.catalogRound ||= this.rounds
+      } else if (source_id === 'project') {
+        for (const key of Object.values(script)) if (content.includes(key)) this.scripts.add(key)
+        if (content.includes(check)) this.projectRound ||= this.rounds
+      } else if (source_id === 'acceptance' && content.includes(marker)) this.libraryRound ||= this.rounds
     }
   }
 }

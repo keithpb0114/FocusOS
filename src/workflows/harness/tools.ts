@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { redactContext } from '../../domain/memoryPrivacy'
-import { strategies } from '../skills/cognitive'
+import { canonicalGuideTopic, guideTopics } from '../skills/guides'
+import { selectRelevantMemories } from '../../domain/memorySelector'
 import { directContent, displayName, substantive, validatedImages, type EvidenceLedger } from './evidenceGate'
 import type { HarnessToolHost, HarnessScope, HarnessActivity, HarnessTraceEntry, ToolCall } from './types'
 
@@ -31,21 +32,14 @@ const schemas = {
   inspect_workspace_state: z.strictObject({
     include_today_load: z.boolean().optional(),
     include_bound_detail: z.boolean().optional(),
+    include_action_candidates: z.boolean().optional(),
   }),
   search_past_memories: z.strictObject({
     query: z.string().trim().min(1).max(120).optional(),
     scope: z.enum(['goal', 'reflection', 'coping']).optional(),
   }),
   consult_cognitive_guide: z.strictObject({
-    topic: z.enum([
-      ...Object.keys(strategies),
-      'first_principles',
-      'domain_playbooks',
-      'single_task',
-      'long_term_goal',
-      'brain_dump',
-      'replanning',
-    ]),
+    topic: z.enum(guideTopics),
   }),
 }
 type Name = keyof typeof schemas
@@ -64,7 +58,7 @@ const labels: Record<Name, [HarnessActivity['kind'], string, string]> = {
   inspect_workspace_state: [
     'checking_workspace',
     '正在结合今天的安排和当前进度…',
-    '查看今日负荷或当前绑定的任务、目标进展',
+    '查看今日负荷、绑定进展，需推荐下一步时用 include_action_candidates 查询可执行候选',
   ],
   search_past_memories: ['checking_memory', '正在回顾你以往的经验…', '查找相关个人经验'],
   consult_cognitive_guide: ['consulting_guide', '正在整理适合你的方法…', '查看认知策略或领域方法'],
@@ -184,6 +178,8 @@ export class ToolBudget {
   }
 }
 
+export const guideKey = (topic: string) => 'guide:' + canonicalGuideTopic(topic)
+
 export async function executeTool(
   call: ToolCall,
   host: HarnessToolHost,
@@ -206,7 +202,7 @@ export async function executeTool(
   const source = scope.sources.find((s) => s.id === id)
   if (id && (!scope.allowedSourceIds.has(id) || !source || source.availability === 'missing'))
     return failedTool('这份资料当前不可用', id)
-  const key = name + JSON.stringify(name === 'read_attached_excerpt' && source?.kind === 'image' ? { source_id: id } : parsed.data)
+  const key = 'topic' in parsed.data ? guideKey(parsed.data.topic) : name + JSON.stringify(name === 'read_attached_excerpt' && source?.kind === 'image' ? { source_id: id } : parsed.data)
   if (seen.has(key)) return failedTool('本轮已经查过相同内容')
   seen.add(key)
   const [kind, message] = labels[name]
@@ -335,7 +331,9 @@ export async function executeTool(
         const text = await host.inspectWorkspace(
           {
             includeTodayLoad: a.include_today_load ?? true,
-            ...(a.include_bound_detail && { boundGoalId: scope.boundGoalId, boundTaskId: scope.boundTaskId }),
+            boundGoalId: scope.boundGoalId, boundTaskId: scope.boundTaskId,
+            includeBoundDetail: a.include_bound_detail ?? false,
+            includeActionCandidates: a.include_action_candidates ?? false,
           },
           signal,
         )
@@ -346,21 +344,14 @@ export async function executeTool(
         if (a.scope === 'goal' && !scope.boundGoalId) return failedTool('本轮没有关联目标')
         const rows = await host.searchMemories({ ...a, boundGoalId: scope.boundGoalId }, signal)
         return done(
-          rows
-            .filter(
-              (m) =>
-                (!a.scope || m.scope === a.scope) &&
-                (m.scope === 'goal'
-                  ? !!scope.boundGoalId && m.goal_id === scope.boundGoalId
-                  : m.goal_id === null),
-            )
+          selectRelevantMemories(rows, { scope: a.scope, goalId: scope.boundGoalId, queryText: a.query })
             .map(({ topic, difficulty, effective_strategy }) => ({
               text: JSON.stringify({ topic, difficulty, effective_strategy }),
             })),
         )
       }
       case 'consult_cognitive_guide':
-        return done([{ text: await host.consultGuide(schemas[name].parse(raw).topic, signal) }])
+        return done([{ text: await host.consultGuide(canonicalGuideTopic(schemas[name].parse(raw).topic), signal) }])
     }
   } catch {
     return { ...failedTool(undefined, id), trace }

@@ -137,6 +137,24 @@ pub fn init(c: Connection) -> Result<Db> {
     )? {
         c.execute_batch("ALTER TABLE micro_steps ADD COLUMN split_group_id TEXT")?;
     }
+    for (table, column, definition) in [
+        ("thought_threads", "stance", "TEXT"),
+        (
+            "thought_threads",
+            "stance_revision",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)",
+            [table, column],
+            |r| r.get::<_, bool>(0),
+        )? {
+            c.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
     for (table, column) in [
         ("goals", "horizon"),
         ("goals", "feasibility_note"),
@@ -282,6 +300,11 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
                 | "guard_enabled_default"
                 | "onboarding_completed"
                 | "disclosure_accepted" => json!(row.get::<_, bool>(i)?),
+                "stance" => row
+                    .get::<_, String>(i)
+                    .ok()
+                    .map(|text| serde_json::from_str(&text).unwrap_or(json!(false)))
+                    .unwrap_or(Value::Null),
                 "pending_consolidation"
                 | "peak_periods"
                 | "common_blockers"
@@ -297,6 +320,10 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
                     _ => Value::Null,
                 },
             };
+        }
+        if obj.get("stance").is_some() && !valid_stance(&obj) {
+            obj["stance"] = Value::Null;
+            obj["stance_revision"] = json!(0);
         }
         Ok(obj)
     })?;
@@ -970,7 +997,30 @@ fn library(c: &Connection) -> Result<Vec<Value>> {
     }
     Ok(list)
 }
+const MAX_SAFE: u64 = 9_007_199_254_740_991;
+fn valid_stance(p: &Value) -> bool {
+    let revision = p.get("stance_revision").map_or(Some(0), Value::as_u64);
+    let s = &p["stance"];
+    revision.is_some_and(|n| n <= MAX_SAFE)
+        && (s.is_null()
+            || (matches!(s["mode"].as_str(), Some("listen" | "advise" | "balanced"))
+                && matches!(s["source"].as_str(), Some("user" | "model"))
+                && s["revision"].as_u64() == revision
+                && s["updated_at"].as_u64().is_some_and(|n| n <= MAX_SAFE)
+                && s.get("note")
+                    .is_none_or(|v| v.as_str().is_some_and(|t| t.encode_utf16().count() <= 80))
+                && s.as_object().is_some_and(|o| {
+                    o.keys().all(|k| {
+                        matches!(
+                            k.as_str(),
+                            "mode" | "source" | "revision" | "updated_at" | "note"
+                        )
+                    })
+                })
+                && !sensitive(s)))
+}
 fn insert_thread(c: &Connection, p: &Value) -> Result<()> {
+    require(valid_stance(p))?;
     require(
         !sensitive(p)
             && p["id"].is_string()
@@ -986,9 +1036,10 @@ fn insert_thread(c: &Connection, p: &Value) -> Result<()> {
         .ok_or(rusqlite::Error::InvalidQuery)?;
     let recent = &messages[messages.len().saturating_sub(40)..];
     c.execute(
-        "INSERT INTO thought_threads(id,title,messages,handed_off_to,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO thought_threads(id,title,messages,handed_off_to,created_at,updated_at,stance,stance_revision) VALUES(?,?,?,?,?,?,?,?)",
         params![p["id"].as_str(), p["title"].as_str(), json!(recent).to_string(),
-            p["handed_off_to"].as_str(), p["created_at"].as_i64(), p["updated_at"].as_i64()],
+            p["handed_off_to"].as_str(), p["created_at"].as_i64(), p["updated_at"].as_i64(),
+            (!p["stance"].is_null()).then(|| p["stance"].to_string()), p["stance_revision"].as_i64().unwrap_or(0)],
     )?;
     Ok(())
 }

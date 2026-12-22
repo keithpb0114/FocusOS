@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { DeepSeekClient, type ToolCall } from '../src/workflows'
 import { fixture, multiread, pair, scenarios, type LoopCase } from './dualLoopCases'
-import { EvidenceAudit, scoreLoop, scorePair } from './dualLoopScorers'
+import { EvidenceAudit, scoreLoop, scorePair, sourceParts } from './dualLoopScorers'
 
 const step = (title: string) => ({ title, est_minutes: 5 })
 const plan = (title: string) => ({
@@ -33,7 +33,7 @@ async function simulate(test: LoopCase, respond: (round: number, wire: string) =
         requests.push(request)
         const wire = (body as { messages: { role: string; content: string }[] }).messages
           .filter((m) => m.role === 'tool')
-          .map((m) => m.content)
+          .flatMap((m) => sourceParts(m.content).map(part => part.content))
           .join('\n')
         return respond(requests.length, wire)
       },
@@ -81,6 +81,17 @@ it('离线 AC-02：同一首包、同一调用序列，只有脚本事实不同�
     }
     expect(scoreLoop(pair[0], { ...a.output, frame }, a.audit).groundedAction).toBe(false)
   }
+})
+
+it('离线：来源按 JSON 信封逐项核对，目录、失败与其他来源的脚本不能算项目正文', () => {
+  const audit = new EvidenceAudit()
+  const parts = [
+    { source_id: 'project', coverage: 'listed', content: 'tide:open' },
+    { source_id: 'project', coverage: 'failed', content: 'reef:serve' },
+    { source_id: 'acceptance', coverage: 'full', content: '[project] tide:open' },
+  ]
+  audit.observe({ messages: [{ role: 'tool', content: `<reference_data>\n${JSON.stringify(parts)}\n</reference_data>` }] })
+  expect(audit.scripts.size).toBe(0)
 })
 
 it('离线：目录与资料库索引 → 两份正文 → 用户步骤中的真实路径、命令与验收标识', async () => {

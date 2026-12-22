@@ -37,6 +37,7 @@ export interface ProfileConsolidationProposal {
   summary: string
   profile_patch?: ProfilePatch
   memory_ops?: MemoryMergeOp
+  source_memory_fingerprints?: Record<string, string>
   created_at: number
 }
 
@@ -283,7 +284,17 @@ export interface ThoughtMessage {
   created_at: number
 }
 
+export type DialogueStanceMode = 'listen' | 'advise' | 'balanced'
+export interface ThreadStance {
+  mode: DialogueStanceMode
+  note?: string
+  source: 'user' | 'model'
+  revision: number
+  updated_at: number
+}
 export interface ThoughtThread {
+  stance?: ThreadStance | null
+  stance_revision?: number
   id: string
   title: string
   messages: ThoughtMessage[]

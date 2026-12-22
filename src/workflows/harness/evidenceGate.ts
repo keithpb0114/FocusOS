@@ -38,6 +38,8 @@ export function createHarnessScope(
   attached: readonly ContextSourceMeta[] = [],
   library: readonly ContextSourceMeta[] = [],
   options: {
+    workflow?: HarnessScope['workflow']
+    preloadedGuideTopics?: readonly string[]
     allowLibraryAccess?: boolean
     boundGoalId?: string
     boundTaskId?: string

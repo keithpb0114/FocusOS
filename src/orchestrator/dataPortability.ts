@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { reactStepSchema } from '../workflows/schemas'
 import { handoffProposalSchema, interactiveWidgetSchema } from '../workflows/widgets'
+import { storedStance, validThreadStance } from '../domain/threadStance'
 import { emptyProfile } from '../domain/entities'
 import { hasSensitiveCredential, redactLocalPaths } from '../domain/memoryPrivacy'
 import type { Backup, DataState } from '../domain/entities'
@@ -70,9 +71,11 @@ const schema = z.object({
           )
           .transform((messages) => messages.slice(-40)),
         handed_off_to: z.enum(['single_task', 'long_term_goal']).nullish(),
+        stance: storedStance.nullable().default(null),
+        stance_revision: count.default(0),
         created_at: count,
         updated_at: count,
-      }),
+      }).refine(validThreadStance),
     )
     .default([]),
   ai_memories: z

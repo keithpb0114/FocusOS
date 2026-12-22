@@ -30,6 +30,8 @@ export interface EvidenceRecord {
 }
 
 export interface HarnessScope {
+  readonly workflow?: 'W1' | 'W2' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK'
+  readonly preloadedGuideTopics?: readonly string[]
   readonly sources: readonly ContextSourceMeta[]
   readonly requiredSourceIds: ReadonlySet<string>
   readonly allowedSourceIds: ReadonlySet<string>
@@ -52,7 +54,7 @@ export interface HarnessToolHost {
   ): Promise<ContextExcerpt>
   searchText(id: string, query: string, maxHits: number, signal: AbortSignal): Promise<ContextExcerpt[]>
   inspectWorkspace(
-    request: { includeTodayLoad: boolean; boundGoalId?: string; boundTaskId?: string },
+    request: { includeTodayLoad: boolean; includeBoundDetail?: boolean; includeActionCandidates?: boolean; boundGoalId?: string; boundTaskId?: string },
     signal: AbortSignal,
   ): Promise<string>
   searchMemories(
