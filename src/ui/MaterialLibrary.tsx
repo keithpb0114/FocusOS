@@ -259,7 +259,7 @@ export function MaterialPreviewModal({
                   <div className="material-slice-banner">
                     <ImageIcon size={13.5} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
                     <span>
-                      长图已自动切为 {imageSlices.length} 段原宽高清图，发给 AI 时细节文字更清晰。
+                      长图已自动切为 {imageSlices.length} 段高清图，发给 AI 时细节文字更清晰。
                     </span>
                   </div>
                   <div className="material-preview-slices">
@@ -280,7 +280,7 @@ export function MaterialPreviewModal({
                   </div>
                   <div className="tour-privacy-note w-full">
                     <ShieldCheck size={13} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
-                    <span>图片仅做压缩处理，不会自动遮盖画面中的敏感信息；发送给 AI 前请确认不含密码或密钥。</span>
+                    <span>普通图片可能原样发送，长图可能分段发送，均不会自动遮盖画面中的密码、密钥或私密信息，发送给 AI 前请确认安全。</span>
                   </div>
                 </div>
               ) : imageUrl ? (
@@ -292,7 +292,7 @@ export function MaterialPreviewModal({
                   />
                   <div className="tour-privacy-note w-full">
                     <ShieldCheck size={13} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
-                    <span>图片仅做压缩处理，不会自动遮盖画面中的敏感信息；发送给 AI 前请确认不含密码或密钥。</span>
+                    <span>普通图片可能原样发送，长图可能分段发送，均不会自动遮盖画面中的密码、密钥或私密信息，发送给 AI 前请确认安全。</span>
                   </div>
                 </div>
               ) : (
@@ -803,7 +803,7 @@ export function MaterialLibrary() {
         <div className="tour-privacy-note">
           <ShieldCheck size={14} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
           <span>
-            文档与文件夹仅在本地保存引用，不拷贝大文件。当你开启「允许 AI 查阅资料库」并主动使用 AI 时，AI 会按需翻阅相关节选（图片仅做压缩，发送前请确认不含密码或密钥）。
+            文档与文件夹仅在本地保存引用，不拷贝大文件。开启「允许 AI 按需查阅资料库」并主动使用 AI 时，AI 会按需翻阅相关节选；「每周自动整理」仅发送资料库名称与用途备注，不读取文件正文（普通图片可能原样发送、长图可能分段发送，不会自动遮盖敏感信息，发送前请确认不含密码或密钥）。
           </span>
         </div>
 
@@ -811,7 +811,7 @@ export function MaterialLibrary() {
           <div className="material-warning-bar">
             <AlertTriangle size={13} className="mt-0.5 flex-shrink-0" />
             <span className="flex-1">
-              提醒：图片仅会压缩尺寸，不会自动遮盖画面里的密码、密钥或私密信息，请确认安全后再发给 AI。
+              提醒：普通图片可能原样发送，长图可能分段发送，均不会自动遮盖画面里的密码、密钥或私密信息，请确认安全后再发给 AI。
             </span>
             <button
               type="button"

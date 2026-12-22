@@ -811,7 +811,7 @@ export function ContextMaterialsBar({
         <div className="material-warning-bar">
           <AlertTriangle size={12.5} className="mt-0.5 flex-shrink-0" />
           <span className="flex-1">
-            图片仅做压缩处理，不会自动遮盖画面中的密码或密钥，发送前请确认不含敏感信息。
+            普通图片可能原样发送，长图可能分段发送，均不会自动遮盖画面中的密码、密钥或私密信息，发送给 AI 前请确认安全。
           </span>
           <button
             type="button"

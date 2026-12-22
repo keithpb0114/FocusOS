@@ -1040,7 +1040,7 @@ function SettingsDrawer() {
 
                 <div className="flex flex-col gap-1.5">
                   <p className="subtle-text m-0 leading-relaxed">
-                    仅在你主动使用 AI 时，向 DeepSeek 发送所需上下文与所选资料节选{' '}
+                    保存 Key 会启用 AI 联网；主动使用 AI 及默认开启的「每周自动整理」均可能向 DeepSeek 发送数据并产生 API 费用。{' '}
                     <button
                       type="button"
                       className="inline-detail-link"
@@ -1061,10 +1061,13 @@ function SettingsDrawer() {
                       >
                         <div className="disclosure-detail-box">
                           <p className="m-0">
-                            开启 AI 联网并主动调用时，会向你配置的 DeepSeek API 发送精简后的个人画像、本次附加材料，以及开启「允许 AI 查阅资料库」后按需翻阅到的节选（可能产生 API 费用）。
+                            开启「AI 联网」并主动调用时，会按当前场景向你配置的 DeepSeek API 发送用户输入、近期对话、精简个人画像、相关沉淀经验与执行偏好、当前任务或目标进展、本次显式附加材料，以及开启「允许 AI 按需查阅资料库」后按需翻阅到的节选（可能产生 API 费用）。
                           </p>
                           <p className="m-0">
-                            图片仅做压缩处理，不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥。基于资料生成的回复、计划与沉淀经验仅保存在本机并可能随后续对话引用或随备份导出，随时可编辑或删除；关闭 AI 联网后立刻停止外发。
+                            「每周自动整理」默认开启，满足周期与素材条件时，应用会在启动后的空闲时段自动向 DeepSeek 发送脱敏画像、记忆、活跃目标及近期完成摘要，以及资料库名称与用途备注，<strong className="font-medium" style={{ color: 'var(--text-1)' }}>不会读取文件正文</strong>，同样可能产生 API 费用。
+                          </p>
+                          <p className="m-0">
+                            普通图片可能原样发送（超限时缩放/转码），长图可能分段发送，均不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥。基于资料生成的回复、计划与经验仅保存在本机并可能被后续对话引用或随备份导出，随时可编辑或删除；可在下方「我的画像与记忆」关闭「每周自动整理」（关闭后主动调用仍会按需发送上述上下文），或在设置页「AI 服务设置」关闭「AI 联网」（保存 Key 后显示）以停止所有新增外发。
                           </p>
                         </div>
                       </motion.div>
