@@ -172,7 +172,8 @@ it.each(['navigate', 'openPlanner', 'expand'] as const)('首页未提交材料�
   w.setAllowLibraryAccess(false)
   expect(state().composeOpen).toBe(false)
   await w.addContextPaste('仅供首页的私有材料')
-  const [source] = state().planningSources
+  const [source] = state().taskSources
+  expect(state().planningSources).toEqual([])
   if (via === 'navigate') w.navigate('目标清单')
   if (via === 'openPlanner') w.openPlanner('goals')
   if (via !== 'expand') expect(state().planningSources).toEqual([])
@@ -189,8 +190,9 @@ it('新重评不继承首页材料，进入重评后显式挂载的材料跨导�
   for (const open of [() => w.openReplanGoal(goalId), () => w.openReplanTask(taskId)]) {
     w.navigate('今日焦点')
     await w.addContextPaste('旧材料')
-    const [old] = state().planningSources
+    const [old] = state().taskSources
     expect(open()).toBe(true)
+    expect(state().taskSources).toEqual([])
     expect(state().planningSources).toEqual([])
     await expect(contextBridge.readExcerpt(old.id)).rejects.toThrow()
     await w.addContextPaste('重评材料')

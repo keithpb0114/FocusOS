@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { Component, useEffect, useLayoutEffect, useState, useRef, type ReactNode } from 'react'
+import { Component, useEffect, useLayoutEffect, useMemo, useState, useRef, type ReactNode } from 'react'
 import { ExecutionPrefs } from './ExecutionPrefs'
 import { GoalTree } from './GoalTree'
 import {
@@ -9,6 +9,7 @@ import {
   ReplanPanel,
   type EditorActions,
 } from './PlanCards'
+import { TaskContinuePanel } from './TaskContinuePanel'
 import {
   AnimatePresence,
   motion,
@@ -42,7 +43,15 @@ import {
   RotateCcw,
   RefreshCw,
   Sparkles,
+  Clock,
+  Coffee,
+  CheckCircle2,
 } from 'lucide-react'
+import {
+  effectiveProgressState,
+  selectHomeCandidates,
+  type HomeCandidate,
+} from '../domain/taskContinuity'
 import { useWorkspace, progress, reasons, type Draft } from '../orchestrator/useFocusStore'
 import { desktop, resizePill, sendPill, sendCard, subscribeView, simulate } from '../orchestrator/windowSync'
 import type { CardView, CardIntent, PillView, PillIntent } from '../orchestrator/distractionGuardController'
@@ -52,6 +61,15 @@ import './styles.css'
 
 function clock(sec: number) {
   return [Math.floor(sec / 60), sec % 60].map((x) => String(x).padStart(2, '0')).join(':')
+}
+
+function formatEffortLabel(sec: number) {
+  if (sec <= 0) return '0 分钟'
+  const min = Math.max(1, Math.round(sec / 60))
+  if (min < 60) return `${min} 分钟`
+  const h = Math.floor(min / 60)
+  const rem = min % 60
+  return rem ? `${h} 小时 ${rem} 分钟` : `${h} 小时`
 }
 
 function Pill({ pill, standalone = false }: { pill: PillView; standalone?: boolean }) {
@@ -138,6 +156,31 @@ function Pill({ pill, standalone = false }: { pill: PillView; standalone?: boole
                 onClick={() => send('main')}
               >
                 <Maximize2 size={14} />
+              </button>
+            </div>
+          </>
+        ) : pill.mode === 'segment_done' ? (
+          <>
+            <div data-tauri-drag-region className="pill-drag pill-drag-stack" title={pill.completed_title || pill.title}>
+              <div className="pill-done-line" style={{ pointerEvents: 'none' }}>
+                <span className="pill-done-badge">
+                  <Check size={10} strokeWidth={2.8} />
+                </span>
+                <span className="text-[13.5px] font-semibold" style={{ color: 'var(--text-1)' }}>
+                  这一段完成了
+                </span>
+              </div>
+              <span className="pill-title pill-subtitle" style={{ pointerEvents: 'none' }}>
+                刚完成：{pill.completed_title || pill.title}
+              </span>
+            </div>
+
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => send('main')}>
+                回主窗
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => send('dismiss_next')}>
+                收起
               </button>
             </div>
           </>
@@ -349,7 +392,7 @@ function SplitPanel(
   w: EditorActions & {
     source: string
     taskId?: string
-    step: { title: string; stuck_count: number }
+    step: { title: string; stuck_count: number; reason?: string }
     loading: boolean
     activityMessage?: string
     traceSteps?: ReturnType<typeof useWorkspace.getState>['traceSteps']
@@ -361,9 +404,12 @@ function SplitPanel(
     embedded?: boolean
   },
 ) {
-  const [reason, choose] = useState('')
-  const [extra, setExtra] = useState('')
+  const [input, setInput] = useState(w.step.reason ?? '')
   const step = w.step
+
+  useEffect(() => {
+    setInput(w.step.reason ?? '')
+  }, [w.source])
 
   const content = w.draft ? (
     <DraftEditor
@@ -406,31 +452,48 @@ function SplitPanel(
             ))}
           </div>
         </div>
-      ) : step.stuck_count ? (
+      ) : (
         <div className="flex flex-col gap-3.5">
-          <span className="muted-text">感觉卡在哪一点？选一个最贴近的：</span>
-          <div className="flex flex-wrap gap-2">
-            {reasons.map((x) => (
-              <button
-                key={x}
-                type="button"
-                className="btn btn-glass btn-sm"
-                aria-pressed={reason === x}
-                onClick={() => {
-                  choose(x)
-                  w.chooseReason(x)
-                }}
-              >
-                {x}
-              </button>
-            ))}
-          </div>
           <input
+            autoFocus={!w.embedded}
+            aria-label="卡住原因（可选）"
             className="field-input"
-            placeholder="补充一句细节（可选）"
-            value={extra}
-            onChange={(e) => setExtra(e.target.value)}
+            placeholder="说说卡在哪了，不写也可以直接拆"
+            value={input}
+            onChange={(e) => {
+              setInput(e.target.value)
+              w.chooseReason(e.target.value)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                e.preventDefault()
+                w.split(w.source, input.trim())
+              }
+            }}
           />
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="subtle-text mr-0.5">可选提示：</span>
+            {reasons.map((x) => {
+              const picked = input.trim() === x
+              return (
+                <button
+                  key={x}
+                  type="button"
+                  className={`refine-chip ${picked ? 'is-selected' : ''}`}
+                  aria-pressed={picked}
+                  onClick={() => {
+                    const next = picked ? '' : x
+                    setInput(next)
+                    w.chooseReason(next)
+                  }}
+                >
+                  {x}
+                </button>
+              )
+            })}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <div>
               {!w.embedded && w.taskId && w.onReplanTask && (
@@ -451,35 +514,12 @@ function SplitPanel(
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={!reason}
-                onClick={() => w.split(w.source, (reason + ' ' + extra).trim())}
+                onClick={() => w.split(w.source, input.trim())}
               >
-                再拆细一点
+                <Scissors size={14} />
+                帮我拆小
               </button>
             </div>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            {!w.embedded && w.taskId && w.onReplanTask && (
-              <button
-                type="button"
-                className="btn btn-glass btn-sm"
-                onClick={() => w.onReplanTask!(w.taskId!)}
-              >
-                <RefreshCw size={12.5} />
-                顺手重排剩下几步
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button type="button" className="btn btn-ghost" onClick={w.cancel}>
-              回到原步骤
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => w.split(w.source)}>
-              再试一次
-            </button>
           </div>
         </div>
       )}
@@ -498,42 +538,266 @@ function SplitPanel(
   )
 }
 
+function taskEffortSeconds(
+  data: ReturnType<typeof useWorkspace.getState>['data'],
+  taskId: string,
+) {
+  const stepIds = new Set(data.micro_steps.filter((s) => s.task_id === taskId).map((s) => s.id))
+  return data.step_sessions.reduce(
+    (sum, s) => sum + (!s.deducted_for_distraction && stepIds.has(s.micro_step_id) ? s.duration_sec : 0),
+    0,
+  )
+}
+
+function LongInterruptionBanner({
+  taskId,
+  candidate,
+}: {
+  taskId: string
+  candidate?: HomeCandidate
+}) {
+  const d = useWorkspace((w) => w.data)
+  if (!candidate?.longInterrupted || candidate.idleDays == null) return null
+
+  const completedSteps = d.micro_steps
+    .filter((s) => s.task_id === taskId && !s.is_deleted && s.status === 'completed')
+    .sort((a, b) => (b.completed_at ?? 0) - (a.completed_at ?? 0))
+  const lastDone = completedSteps[0]
+  const effortSec = taskEffortSeconds(d, taskId)
+  const nextPlanned = candidate.task.outline?.find((o) => o.status === 'planned')
+
+  const parts: string[] = [`距离上次推进已过 ${candidate.idleDays} 天`]
+  if (lastDone) {
+    parts.push(`上次完成了「${lastDone.title}」`)
+  }
+  if (effortSec > 0) {
+    parts.push(`已累计投入 ${formatEffortLabel(effortSec)}`)
+  }
+  if (nextPlanned) {
+    parts.push(`原计划下一段：${nextPlanned.title}`)
+  }
+
+  return (
+    <div className="interruption-recap-bar">
+      <Clock size={13.5} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+      <span>
+        {parts.join(' · ')}。有新进展可以直接在下面告诉我。
+      </span>
+    </div>
+  )
+}
+
 function FocusStage() {
   const w = useWorkspace()
   const { data: d } = w
   const [switchOpen, setSwitchOpen] = useState(false)
+  const [followUpOpen, setFollowUpOpen] = useState(false)
+  const [followUpFocus, setFollowUpFocus] = useState(0)
+  const [manualStepOpen, setManualStepOpen] = useState(false)
+  const [manualStepTitle, setManualStepTitle] = useState('')
+  const switchRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!switchOpen) return
+    function onDown(e: MouseEvent) {
+      if (switchRef.current && !switchRef.current.contains(e.target as Node)) {
+        setSwitchOpen(false)
+      }
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') setSwitchOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [switchOpen])
+
+  useEffect(() => {
+    setFollowUpOpen(false)
+    setManualStepOpen(false)
+    setManualStepTitle('')
+  }, [w.justFinishedTaskId, w.selectedTaskId])
+
+  const { activeCandidates, snoozedToday } = useMemo(
+    () => selectHomeCandidates(d, w.today, Date.now()),
+    [d, w.today],
+  )
 
   const active = d.active_timer_state?.micro_step_id
-  const focusTasks = d.tasks.filter((t) => !t.is_deleted && t.is_today_focus)
-  const steps = d.micro_steps.filter((s) => !s.is_deleted && s.status !== 'completed')
-  const firstStepOf = (taskId: string) => steps.find((s) => s.task_id === taskId)
+  const activeTimerStep = active
+    ? d.micro_steps.find((s) => s.id === active && !s.is_deleted)
+    : undefined
+  const activeTimerTask = activeTimerStep
+    ? d.tasks.find((t) => t.id === activeTimerStep.task_id && !t.is_deleted)
+    : undefined
 
-  const currentStep =
-    steps.find((s) => s.id === (active || w.selected)) ?? focusTasks.map((t) => firstStepOf(t.id)).find(Boolean)
-  const currentTask = currentStep ? d.tasks.find((t) => t.id === currentStep.task_id) : undefined
-
-  const { duration, done } = progress(w)
-  const totalTodaySteps = done + steps.filter((s) => focusTasks.some((t) => t.id === s.task_id)).length
-  const pct = totalTodaySteps > 0 ? Math.min(100, Math.round((done / totalTodaySteps) * 100)) : 0
-
-  const isRunning = !!(active && !w.waiting && currentStep?.id === active)
   const isAnyTimerRunning = !!(active && !w.waiting)
   const splitStep = w.source ? d.micro_steps.find((s) => s.id === w.source) : undefined
   const hasPendingTarget = !w.source && !!w.target
   const inReplan = !!(w.replanGoalId || w.replanTaskId || w.replanDraft || w.replanTaskDraft)
-  const inW1Flow =
-    !w.source && !w.target && !inReplan && (w.composeOpen || !currentStep || !!w.flow || !!w.frame || !!w.draft)
+  const inExplicitW1 =
+    !w.source && !w.target && !inReplan && (w.composeOpen || !!w.flow || !!w.frame || !!w.draft)
+
+  // ②-b 在途或待确认续推所属任务（优先锁定，避免被规划箱改重点或跨午夜重排挤掉）
+  const pendingContinueTaskId =
+    w.taskContinueSending || w.taskContinuePending || w.taskContinueDraft
+      ? w.taskContinueTaskId
+      : null
+  const pendingContinueTask = pendingContinueTaskId
+    ? d.tasks.find((t) => t.id === pendingContinueTaskId && !t.is_deleted)
+    : undefined
+  const pendingContinueState = pendingContinueTask
+    ? effectiveProgressState(pendingContinueTask, d.micro_steps)
+    : undefined
+
+  // ③ 刚完成收尾展示态（不被其他可执行任务抢走；若存在另一任务的在途/待确认续推则优先展示后者）
+  const rawFinishedTask =
+    !activeTimerStep && w.justFinishedTaskId
+      ? d.tasks.find((t) => t.id === w.justFinishedTaskId && !t.is_deleted)
+      : undefined
+  const finishedTask =
+    pendingContinueTask && pendingContinueState === 'completed'
+      ? pendingContinueTask
+      : pendingContinueTask && rawFinishedTask && pendingContinueTask.id !== rawFinishedTask.id
+        ? undefined
+        : rawFinishedTask
+  const finishedState = finishedTask ? effectiveProgressState(finishedTask, d.micro_steps) : undefined
+  const showingFinished =
+    !inReplan &&
+    !w.source &&
+    !inExplicitW1 &&
+    !!finishedTask &&
+    (finishedState === 'segment_done' || finishedState === 'completed')
+
+  // ④ 手动选定或本地主推荐任务（优先顺序：活动计时 > 在途/待确认续推 > 手动选定 > 本地主推荐）
+  const allHomeCandidates = useMemo(
+    () => [...activeCandidates, ...snoozedToday],
+    [activeCandidates, snoozedToday],
+  )
+  const selectedNonCompletedTask = w.selectedTaskId
+    ? d.tasks.find(
+        (t) =>
+          t.id === w.selectedTaskId &&
+          !t.is_deleted &&
+          effectiveProgressState(t, d.micro_steps) !== 'completed',
+      )
+    : undefined
+  const lockedPrimaryId =
+    activeTimerTask?.id ?? pendingContinueTask?.id ?? selectedNonCompletedTask?.id ?? null
+  const primaryCandidate: HomeCandidate | undefined = lockedPrimaryId
+    ? allHomeCandidates.find((c) => c.task.id === lockedPrimaryId)
+    : activeCandidates[0]
+
+  const primaryTask =
+    activeTimerTask ??
+    pendingContinueTask ??
+    primaryCandidate?.task ??
+    selectedNonCompletedTask
+
+  const primaryProgressState = primaryTask
+    ? effectiveProgressState(primaryTask, d.micro_steps)
+    : undefined
+
+  const primarySteps = useMemo(
+    () =>
+      primaryTask
+        ? d.micro_steps
+            .filter((s) => s.task_id === primaryTask.id && !s.is_deleted)
+            .sort((a, b) => a.sort_order - b.sort_order)
+        : [],
+    [d.micro_steps, primaryTask?.id],
+  )
+  const primaryRemaining = primarySteps.filter((s) => s.status !== 'completed')
+  const primaryCompleted = primarySteps.filter((s) => s.status === 'completed')
+
+  const currentStep =
+    activeTimerStep ??
+    (primaryTask && primaryTask.status !== 'pending_split'
+      ? (primaryRemaining.find((s) => s.id === w.selected) ?? primaryRemaining[0])
+      : undefined)
+
+  const currentDisplayedTaskId = showingFinished ? finishedTask!.id : primaryTask?.id
+  const hasStageTask = !!(
+    showingFinished ||
+    (primaryTask && primaryProgressState !== 'completed')
+  )
+  const inW1Flow = inExplicitW1 || (!w.source && !w.target && !inReplan && !hasStageTask)
+
+  const isRunning = !!(active && !w.waiting && currentStep?.id === active)
+  const aiReady = w.hasKey && d.settings.disclosure_accepted
+
+  const { duration, done } = progress(w)
+  const focusTasks = d.tasks.filter((t) => !t.is_deleted && t.is_today_focus)
+  const liveRemainingSteps = d.micro_steps.filter((s) => !s.is_deleted && s.status !== 'completed')
+  const totalTodaySteps =
+    done + liveRemainingSteps.filter((s) => focusTasks.some((t) => t.id === s.task_id)).length
+  const pct = totalTodaySteps > 0 ? Math.min(100, Math.round((done / totalTodaySteps) * 100)) : 0
+
+  const taskContinueBusyHere = !!(
+    w.taskContinueSending ||
+    w.taskContinuePending ||
+    w.taskContinueDraft
+  )
+
   const stageHealthSignal =
-    !isAnyTimerRunning && !inReplan && !inW1Flow && !w.source && !hasPendingTarget && currentTask
-      ? (w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === currentTask.id) ??
-        (currentTask.goal_id
-          ? w.healthSignals.find((h) => h.entity === 'goal' && h.entity_id === currentTask.goal_id)
+    !isAnyTimerRunning &&
+    !inReplan &&
+    !inW1Flow &&
+    !w.source &&
+    !hasPendingTarget &&
+    !showingFinished &&
+    !taskContinueBusyHere &&
+    primaryTask
+      ? (w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === primaryTask.id) ??
+        (primaryTask.goal_id
+          ? w.healthSignals.find((h) => h.entity === 'goal' && h.entity_id === primaryTask.goal_id)
           : undefined))
       : undefined
 
+  // 后台 HOME_TRIAGE 柔声提示条（仅空闲无占位冲突时展示）
+  const suggestedTask =
+    w.homeSuggestion &&
+    !inReplan &&
+    !w.source &&
+    !inW1Flow &&
+    !showingFinished &&
+    !isAnyTimerRunning &&
+    !w.waiting &&
+    !taskContinueBusyHere
+      ? d.tasks.find((t) => t.id === w.homeSuggestion!.taskId && !t.is_deleted)
+      : undefined
+  const showHomeSuggestion =
+    !!w.homeSuggestion && !!suggestedTask && suggestedTask.id !== currentDisplayedTaskId
+
+  // 底部折叠一行：除当前主卡外的其余 activeCandidates + snoozedToday
+  const otherActive = activeCandidates.filter((c) => c.task.id !== currentDisplayedTaskId)
+  const otherSnoozed = snoozedToday.filter((c) => c.task.id !== currentDisplayedTaskId)
+  const totalFoldedCount = otherActive.length + otherSnoozed.length
+  const canSwitchHome =
+    !isAnyTimerRunning && !w.waiting && !w.source && !inReplan && !taskContinueBusyHere && !w.loading
+
+  function handleTriggerContinueNext(taskId: string, prompt: string) {
+    if (!aiReady) {
+      w.setSettingsOpen(true)
+      return
+    }
+    void w.sendTaskMessage(taskId, prompt)
+  }
+
+  function handleAddManualStep(taskId: string) {
+    const trimmed = manualStepTitle.trim()
+    if (!trimmed) return
+    void w.add(taskId, trimmed)
+    setManualStepTitle('')
+    setManualStepOpen(false)
+  }
+
   return (
     <div className="stage-container">
-      {/* 顶部温润状态浮条（断电恢复检查点） */}
+      {/* ① 顶部温润状态浮条（未结束计时恢复检查点，永远第一优先级） */}
       {w.waiting && active && !w.card && (
         <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className="floating-banner">
           <span>上次未完成的计时已帮你保留，要接着继续吗？</span>
@@ -549,7 +813,7 @@ function FocusStage() {
       )}
 
       {/* 顶部轻量横幅：有此刻任务且规划箱有待确认展开草案 */}
-      {hasPendingTarget && currentStep && (
+      {hasPendingTarget && hasStageTask && (
         <motion.div
           initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
@@ -588,7 +852,7 @@ function FocusStage() {
                 taskId={splitStep.task_id}
                 onReplanTask={w.openReplanTask}
                 activityMessage={w.activity?.message}
-                step={splitStep}
+                step={{ ...splitStep, reason: w.reason }}
               />
             ) : (
               <motion.section
@@ -612,7 +876,7 @@ function FocusStage() {
                 </button>
               </motion.section>
             )
-          ) : hasPendingTarget && !currentStep ? (
+          ) : hasPendingTarget && !hasStageTask ? (
             <motion.section
               key="pending-target"
               initial={{ opacity: 0, y: 12, scale: 0.985 }}
@@ -649,137 +913,593 @@ function FocusStage() {
           ) : inW1Flow ? (
             <Icebreaker
               key="icebreaker"
-              onClose={currentStep ? w.closeNewPlanning : undefined}
+              onClose={hasStageTask ? w.closeNewPlanning : undefined}
             />
-          ) : (
-            currentStep && (
-              <motion.section
-                key={'step-' + currentStep.id}
-                layoutId={'step-' + currentStep.id}
-                data-tour-target="stage-card"
-                initial={{ opacity: 0, y: 14, scale: 0.985 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -10, scale: 0.98 }}
-                className="glass-card stage-card scroll-area flex flex-col items-center gap-6"
-              >
-                <div className="flex w-full flex-shrink-0 items-center justify-between gap-3">
-                  <span className="focus-meta-pill max-w-[70%]">
-                    <span className="truncate">{currentTask?.title ?? '此刻聚焦'}</span>
-                    <span style={{ opacity: 0.45 }}>·</span>
-                    <span className="flex-shrink-0">约 {currentStep.est_minutes} 分钟</span>
-                  </span>
+          ) : showingFinished && finishedTask ? (
+            /* ③ 刚完成收尾展示态（segment_done / completed） */
+            (() => {
+              const finCompleted = d.micro_steps.filter(
+                (s) => s.task_id === finishedTask.id && !s.is_deleted && s.status === 'completed',
+              ).length
+              const finEffort = taskEffortSeconds(d, finishedTask.id)
+              const nextPlanned = finishedTask.outline?.find((o) => o.status === 'planned')
+              const isSegmentDone = finishedState === 'segment_done'
+              const showCompletedFollowUp =
+                followUpOpen ||
+                (w.taskContinueTaskId === finishedTask.id &&
+                  (w.taskContinueSending ||
+                    !!w.taskContinueDraft ||
+                    !!w.taskContinueReply ||
+                    !!w.taskContinueError))
 
-                  <button
-                    type="button"
-                    className="btn btn-new-plan btn-sm"
-                    disabled={w.waiting || !!w.target}
-                    onClick={() => w.openNewPlanning()}
-                  >
-                    <Plus size={14} strokeWidth={2.2} />
-                    新建规划
-                  </button>
-                </div>
-
-                <div className="flex w-full min-h-0 flex-col items-center gap-4 py-1">
-                  <div className="focus-step-title-wrap scroll-area" title={currentStep.title}>
-                    <h1 className="focus-step-title">{currentStep.title}</h1>
-                  </div>
-                  <div className={`focus-timer-display flex-shrink-0 ${isRunning ? 'running' : ''}`}>
-                    {clock(duration(currentStep.id))}
-                  </div>
-                </div>
-
-                <div className="flex flex-shrink-0 flex-wrap items-center justify-center gap-3">
-                  {isRunning ? (
-                    <button type="button" className="btn btn-primary btn-lg" onClick={w.pause}>
-                      <Pause size={17} />
-                      暂停这一步
-                    </button>
-                  ) : (
+              return (
+                <motion.section
+                  key={'finished-' + finishedTask.id + '-' + finishedState}
+                  data-tour-target="stage-card"
+                  initial={{ opacity: 0, y: 12, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                  className="glass-card stage-card-compact scroll-area flex flex-col gap-5"
+                >
+                  <div className="flex w-full items-center justify-between gap-3">
+                    <span className="focus-meta-pill">
+                      {isSegmentDone ? <CheckCircle2 size={13} /> : <Sparkles size={13} />}
+                      {isSegmentDone ? '这一段完成了' : '这件事完成了'}
+                    </span>
                     <button
                       type="button"
-                      className="btn btn-primary btn-lg"
-                      onClick={() => w.start(currentStep.id)}
+                      className="btn btn-new-plan btn-sm"
+                      disabled={w.waiting || !!w.target || taskContinueBusyHere}
+                      onClick={() => w.openNewPlanning()}
                     >
-                      <Play size={17} />
-                      {duration(currentStep.id) || w.waiting ? '继续专注' : '开始这一步'}
+                      <Plus size={14} strokeWidth={2.2} />
+                      新建规划
                     </button>
+                  </div>
+
+                  <div className="flex flex-col gap-2">
+                    <h1 className="m-0 text-2xl font-semibold tracking-tight" style={{ color: 'var(--text-1)' }}>
+                      {finishedTask.title}
+                    </h1>
+                    <p className="muted-text m-0">
+                      已完成 {finCompleted} 步
+                      {finEffort > 0 ? ` · 累计专注 ${formatEffortLabel(finEffort)}` : ''}
+                      {isSegmentDone && nextPlanned ? ` · 下一段轮廓：${nextPlanned.title}` : ''}
+                    </p>
+                  </div>
+
+                  {isSegmentDone ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          className="btn btn-glass"
+                          disabled={taskContinueBusyHere || w.waiting}
+                          onClick={() => void w.snoozeTaskForToday(finishedTask.id, true)}
+                        >
+                          <Coffee size={14} />
+                          今天先到这
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={taskContinueBusyHere || w.waiting}
+                          onClick={() =>
+                            handleTriggerContinueNext(finishedTask.id, '请帮我拆下一段')
+                          }
+                        >
+                          <Sparkles size={14} />
+                          趁热拆下一段
+                        </button>
+                      </div>
+
+                      <TaskContinuePanel
+                        task={finishedTask}
+                        disabled={w.waiting || !!w.target}
+                        placeholder="也可以先补充一句近况或要求，再一起拆下一段…"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeCandidates.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              disabled={taskContinueBusyHere}
+                              onClick={() => w.selectHomeTask(activeCandidates[0].task.id)}
+                            >
+                              看看下一件事
+                              <ArrowRight size={14} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-glass"
+                            disabled={taskContinueBusyHere || w.waiting}
+                            onClick={() => w.openNewPlanning()}
+                          >
+                            <Plus size={14} />
+                            开始一件新事
+                          </button>
+                        </div>
+
+                        {!showCompletedFollowUp && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              setFollowUpOpen(true)
+                              setFollowUpFocus((n) => n + 1)
+                            }}
+                          >
+                            还有后续？
+                          </button>
+                        )}
+                      </div>
+
+                      {showCompletedFollowUp && (
+                        <div className="flex flex-col gap-3">
+                          <TaskContinuePanel
+                            task={finishedTask}
+                            disabled={w.waiting || !!w.target}
+                            focusSignal={followUpFocus}
+                            placeholder="说说还想顺手追加什么后续，AI 会帮你在原任务上续拆…"
+                          />
+                        </div>
+                      )}
+                    </>
                   )}
-
-                  <button
-                    type="button"
-                    className="btn btn-glass"
-                    onClick={() => w.complete(currentStep.id)}
-                  >
-                    <Check size={15} />
-                    完成了
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={w.waiting || !!w.target}
-                    onClick={() => w.split(currentStep.id)}
-                  >
-                    <Scissors size={14} />
-                    太难了，再拆小
-                  </button>
-                </div>
-
-                <div
-                  className="flex w-full flex-wrap items-center justify-between gap-3 pt-4"
-                  style={{ borderTop: '1px solid var(--divider)' }}
+                </motion.section>
+              )
+            })()
+          ) : primaryTask && primaryTask.status === 'pending_split' ? (
+            /* ④-A 长期目标下待展开任务（严禁走 sendTaskMessage，只走原有 expand 入口） */
+            (() => {
+              const goalTitle = primaryTask.goal_id
+                ? d.goals.find((g) => g.id === primaryTask.goal_id)?.title
+                : undefined
+              return (
+                <motion.section
+                  key={'pending-split-' + primaryTask.id}
+                  data-tour-target="stage-card"
+                  initial={{ opacity: 0, y: 12, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                  className="glass-card stage-card-compact scroll-area flex flex-col gap-5"
                 >
-                  <GuardSwitch label="轻提醒 · 走神时轻声拉回" />
+                  <div className="flex w-full items-center justify-between gap-3">
+                    <span className="focus-meta-pill max-w-[70%]">
+                      <Compass size={12.5} className="flex-shrink-0" />
+                      <span className="truncate">{goalTitle ? `${goalTitle} · 待展开` : '待展开步骤'}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-new-plan btn-sm"
+                      disabled={w.waiting || !!w.target}
+                      onClick={() => w.openNewPlanning()}
+                    >
+                      <Plus size={14} strokeWidth={2.2} />
+                      新建规划
+                    </button>
+                  </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {!isAnyTimerRunning && currentTask && currentTask.status === 'active' && (
+                  <div className="flex flex-col gap-2">
+                    <h1 className="m-0 text-2xl font-semibold tracking-tight">{primaryTask.title}</h1>
+                    <p className="subtle-text m-0">
+                      {primaryCandidate?.reason || '还没有展开步骤'}
+                    </p>
+                    {primaryTask.background_summary && (
+                      <p className="muted-text m-0 leading-relaxed">{primaryTask.background_summary}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {primaryTask.goal_id && (
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        disabled={w.waiting || !!w.target}
+                        onClick={() =>
+                          w.expand(primaryTask.goal_id!, primaryTask.stage_id ?? '', primaryTask.id)
+                        }
+                      >
+                        <Sparkles size={14} />
+                        展开具体步骤
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-glass"
+                      onClick={() => w.openPlanner('goals')}
+                    >
+                      去规划箱查看
+                    </button>
+                    {primaryTask.snoozed_date !== w.today && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        disabled={w.waiting || !!w.target}
-                        onClick={() => w.openReplanTask(currentTask.id)}
+                        onClick={() => void w.snoozeTaskForToday(primaryTask.id, true)}
                       >
-                        <RefreshCw size={12.5} />
-                        调整剩余步骤
+                        今天先到这
+                      </button>
+                    )}
+                  </div>
+                </motion.section>
+              )
+            })()
+          ) : primaryTask && currentStep ? (
+            /* ④-B 可直接继续的主任务执行卡 */
+            (() => {
+              const isSnoozed = primaryTask.snoozed_date === w.today
+              return (
+                <motion.section
+                  key={'step-' + currentStep.id}
+                  layoutId={'step-' + currentStep.id}
+                  data-tour-target="stage-card"
+                  initial={{ opacity: 0, y: 14, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -10, scale: 0.98 }}
+                  className="glass-card stage-card scroll-area flex flex-col items-center gap-5"
+                >
+                  <div className="flex w-full flex-shrink-0 items-center justify-between gap-3">
+                    <span className="focus-meta-pill max-w-[70%]">
+                      <span className="truncate">{primaryTask.title}</span>
+                      <span style={{ opacity: 0.45 }}>·</span>
+                      <span className="flex-shrink-0">约 {currentStep.est_minutes} 分钟</span>
+                    </span>
+
+                    <div className="flex flex-shrink-0 items-center gap-1.5">
+                      {!isAnyTimerRunning && !isSnoozed && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={w.waiting || !!w.target || taskContinueBusyHere}
+                          title="移出今天的主动推荐，底部折叠区仍可随时找回"
+                          onClick={() => void w.snoozeTaskForToday(primaryTask.id, true)}
+                        >
+                          今天先到这
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-new-plan btn-sm"
+                        disabled={isAnyTimerRunning || w.waiting || !!w.target || taskContinueBusyHere}
+                        onClick={() => w.openNewPlanning()}
+                      >
+                        <Plus size={14} strokeWidth={2.2} />
+                        新建规划
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 客观事实短理由与今日收工恢复态 */}
+                  {!isRunning && (primaryCandidate?.reason || isSnoozed) && (
+                    <div className="home-reason-row">
+                      <span className="subtle-text">
+                        {isSnoozed
+                          ? '已从「今天先到这」切回查看'
+                          : primaryCandidate?.reason}
+                      </span>
+                      {isSnoozed && (
+                        <button
+                          type="button"
+                          className="inline-detail-link text-[12px]"
+                          onClick={() => void w.snoozeTaskForToday(primaryTask.id, false)}
+                        >
+                          恢复今日待续
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 3 天以上较长中断温和复述（计时中隐藏不打扰） */}
+                  {!isRunning && (
+                    <LongInterruptionBanner taskId={primaryTask.id} candidate={primaryCandidate} />
+                  )}
+
+                  <div className="flex w-full min-h-0 flex-col items-center gap-3.5 py-0.5">
+                    <div className="focus-step-title-wrap scroll-area" title={currentStep.title}>
+                      <h1 className="focus-step-title">{currentStep.title}</h1>
+                    </div>
+                    <div className={`focus-timer-display flex-shrink-0 ${isRunning ? 'running' : ''}`}>
+                      {clock(duration(currentStep.id))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-shrink-0 flex-wrap items-center justify-center gap-3">
+                    {isRunning ? (
+                      <button type="button" className="btn btn-primary btn-lg" onClick={w.pause}>
+                        <Pause size={17} />
+                        暂停这一步
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-lg"
+                        disabled={taskContinueBusyHere}
+                        onClick={() => w.start(currentStep.id)}
+                      >
+                        <Play size={17} />
+                        {duration(currentStep.id) || w.waiting ? '继续专注' : '开始这一步'}
                       </button>
                     )}
 
-                    {!desktop && (
-                      <>
-                        {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => simulate('distraction')}
-                          >
-                            模拟走神
-                          </button>
-                        )}
-                        {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => simulate('idle')}
-                          >
-                            模拟空闲
-                          </button>
-                        )}
-                        {w.guardState === 'idle_paused' && !w.card && (
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => simulate('returned')}
-                          >
-                            模拟归来
-                          </button>
-                        )}
-                      </>
+                    <button
+                      type="button"
+                      className="btn btn-glass"
+                      disabled={taskContinueBusyHere}
+                      onClick={() => w.complete(currentStep.id)}
+                    >
+                      <Check size={15} />
+                      完成了
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={w.waiting || !!w.target || taskContinueBusyHere}
+                      onClick={() => w.openSplit(currentStep.id)}
+                    >
+                      <Scissors size={14} />
+                      太难了，再拆小
+                    </button>
+                  </div>
+
+                  <div
+                    className="flex w-full flex-wrap items-center justify-between gap-3 pt-3.5"
+                    style={{ borderTop: '1px solid var(--divider)' }}
+                  >
+                    <GuardSwitch label="轻提醒 · 走神时轻声拉回" />
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {!desktop && (
+                        <>
+                          {w.guardState === 'watching' && w.data.settings.guard_enabled_default && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => simulate('distraction')}
+                            >
+                              模拟走神
+                            </button>
+                          )}
+                          {w.guardState === 'watching' && w.data.settings.idle_pause_min > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => simulate('idle')}
+                            >
+                              模拟空闲
+                            </button>
+                          )}
+                          {w.guardState === 'idle_paused' && !w.card && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => simulate('returned')}
+                            >
+                              模拟归来
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 卡片内统一单行轻量续推与后续轮廓（计时中收起不打扰心流） */}
+                  {!isRunning && (
+                    <TaskContinuePanel
+                      task={primaryTask}
+                      disabled={isAnyTimerRunning || w.waiting || !!w.target}
+                    />
+                  )}
+                </motion.section>
+              )
+            })()
+          ) : primaryTask && primaryProgressState !== 'completed' ? (
+            /* ④-C 无剩余步骤的非 pending_split、非 completed 任务（segment_done 待续拆 或 删光步骤可恢复） */
+            (() => {
+              const pState = primaryProgressState ?? effectiveProgressState(primaryTask, d.micro_steps)
+              const isSegDone = pState === 'segment_done'
+              const isSnoozed = primaryTask.snoozed_date === w.today
+              const effortSec = taskEffortSeconds(d, primaryTask.id)
+              const nextPlanned = primaryTask.outline?.find((o) => o.status === 'planned')
+
+              return (
+                <motion.section
+                  key={'continue-' + primaryTask.id}
+                  data-tour-target="stage-card"
+                  initial={{ opacity: 0, y: 12, scale: 0.985 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.98 }}
+                  className="glass-card stage-card-compact scroll-area flex flex-col gap-4"
+                >
+                  <div className="flex w-full items-center justify-between gap-3">
+                    <span className="focus-meta-pill">
+                      <Layers size={12.5} />
+                      {isSegDone ? '这一段已完成 · 待续拆' : '暂无步骤 · 可继续推进'}
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {!isSnoozed && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={taskContinueBusyHere || w.waiting}
+                          onClick={() => void w.snoozeTaskForToday(primaryTask.id, true)}
+                        >
+                          今天先到这
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-new-plan btn-sm"
+                        disabled={w.waiting || !!w.target || taskContinueBusyHere}
+                        onClick={() => w.openNewPlanning()}
+                      >
+                        <Plus size={14} strokeWidth={2.2} />
+                        新建规划
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <h1 className="m-0 text-2xl font-semibold tracking-tight">{primaryTask.title}</h1>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="subtle-text">
+                        {isSnoozed
+                          ? '已从「今天先到这」切回'
+                          : primaryCandidate?.reason ||
+                            (isSegDone ? '还有后续轮廓可以展开' : '可以重新添加或拆解步骤')}
+                      </span>
+                      {primaryCompleted.length > 0 && (
+                        <span className="subtle-text">
+                          · 已完成 {primaryCompleted.length} 步
+                          {effortSec > 0 ? `（${formatEffortLabel(effortSec)}）` : ''}
+                        </span>
+                      )}
+                      {isSnoozed && (
+                        <button
+                          type="button"
+                          className="inline-detail-link text-[12px]"
+                          onClick={() => void w.snoozeTaskForToday(primaryTask.id, false)}
+                        >
+                          恢复今日待续
+                        </button>
+                      )}
+                    </div>
+                    {nextPlanned && (
+                      <p className="muted-text m-0">
+                        下一段轮廓：{nextPlanned.title}
+                      </p>
                     )}
                   </div>
-                </div>
-              </motion.section>
-            )
+
+                  <LongInterruptionBanner taskId={primaryTask.id} candidate={primaryCandidate} />
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={taskContinueBusyHere || w.waiting}
+                      onClick={() =>
+                        handleTriggerContinueNext(
+                          primaryTask.id,
+                          isSegDone ? '请帮我拆下一段' : '请帮我重新拆解接下来的步骤',
+                        )
+                      }
+                    >
+                      <Sparkles size={14} />
+                      {isSegDone ? '趁热拆下一段' : '请 AI 帮我重拆步骤'}
+                    </button>
+
+                    {!manualStepOpen && (
+                      <button
+                        type="button"
+                        className="btn btn-glass"
+                        disabled={taskContinueBusyHere || w.waiting}
+                        onClick={() => setManualStepOpen(true)}
+                      >
+                        <Plus size={14} />
+                        手动加一步
+                      </button>
+                    )}
+                  </div>
+
+                  {manualStepOpen && (
+                    <form
+                      className="flex items-center gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        handleAddManualStep(primaryTask.id)
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        className="field-input flex-1 text-[13.5px]"
+                        placeholder="写下接下来的一小步…"
+                        value={manualStepTitle}
+                        onChange={(e) => setManualStepTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setManualStepTitle('')
+                            setManualStepOpen(false)
+                          }
+                        }}
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary btn-sm"
+                        disabled={!manualStepTitle.trim()}
+                      >
+                        添加
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => {
+                          setManualStepTitle('')
+                          setManualStepOpen(false)
+                        }}
+                      >
+                        取消
+                      </button>
+                    </form>
+                  )}
+
+                  <TaskContinuePanel
+                    task={primaryTask}
+                    disabled={w.waiting || !!w.target}
+                    placeholder={
+                      isSegDone
+                        ? '告诉我近况或下一段想怎么推进，也可以跳过某段或结束这件事…'
+                        : '告诉 AI 现在的进度，帮你重拆步骤或直接收尾…'
+                    }
+                  />
+                </motion.section>
+              )
+            })()
+          ) : null}
+        </AnimatePresence>
+
+        {/* 后台 HOME_TRIAGE 柔声提示条（绝不抢占主卡） */}
+        <AnimatePresence>
+          {showHomeSuggestion && w.homeSuggestion && suggestedTask && (
+            <motion.div
+              key={'triage-' + w.homeSuggestion.taskId}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 6 }}
+              className="home-triage-banner"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <p className="m-0 text-[13px] leading-relaxed" style={{ color: 'var(--text-1)' }}>
+                  另外「<strong>{suggestedTask.title}</strong>」或许更适合现在先推进：
+                  {w.homeSuggestion.reason}
+                </p>
+                <span className="subtle-text text-[11.5px]">
+                  依据任务摘要梳理 · 可在设置关闭 AI 联网
+                </span>
+              </div>
+              <div className="flex flex-shrink-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  className="btn btn-glass btn-sm"
+                  onClick={() => w.acceptHomeSuggestion(w.homeSuggestion!)}
+                >
+                  切过去看看
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => w.dismissHomeSuggestion(w.homeSuggestion!)}
+                >
+                  先做眼前这件
+                </button>
+              </div>
+            </motion.div>
           )}
         </AnimatePresence>
 
@@ -793,7 +1513,7 @@ function FocusStage() {
         </AnimatePresence>
       </div>
 
-      {/* 底部极简柔光反馈条 + 多任务轻切换胶囊 */}
+      {/* 底部极简柔光反馈条 + 其余待续与「今天先到这」一行折叠区 */}
       <footer className="stage-footer relative">
         <Achievement seconds={duration()} done={done} />
 
@@ -802,8 +1522,8 @@ function FocusStage() {
             <div className="glow-fill" style={{ width: `${pct}%` }} />
           </div>
 
-          {focusTasks.length > 1 && (
-            <div className="relative">
+          {totalFoldedCount > 0 && (
+            <div ref={switchRef} className="relative">
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -811,7 +1531,13 @@ function FocusStage() {
                 onClick={() => setSwitchOpen(!switchOpen)}
               >
                 <Layers size={13} />
-                切换此刻任务（{focusTasks.length}）
+                <span>
+                  {otherActive.length > 0 && otherSnoozed.length > 0
+                    ? `其余待续（${otherActive.length}）· 今天先到这（${otherSnoozed.length}）`
+                    : otherActive.length > 0
+                      ? `其余待续（${otherActive.length}）`
+                      : `今天先到这（${otherSnoozed.length}）`}
+                </span>
                 {switchOpen ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
               </button>
 
@@ -821,33 +1547,116 @@ function FocusStage() {
                     initial={{ opacity: 0, y: 8, scale: 0.97 }}
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 6, scale: 0.97 }}
-                    className="glass-card absolute right-0 bottom-11 z-30 flex w-72 flex-col gap-1.5 p-2.5"
+                    className="glass-card home-folded-popover scroll-area"
                   >
-                    {focusTasks.map((t) => {
-                      const next = firstStepOf(t.id)
-                      const isCurrent = next && currentStep?.id === next.id
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          disabled={!next || !!w.source || isCurrent}
-                          className="flex w-full flex-col items-start gap-0.5 rounded-xl bg-transparent px-3 py-2 text-left transition hover:bg-black/5 disabled:opacity-55"
-                          style={{ color: 'var(--text-1)' }}
-                          onClick={() => {
-                            if (next) {
-                              setSwitchOpen(false)
-                              w.closeNewPlanning()
-                              void w.start(next.id)
-                            }
-                          }}
-                        >
-                          <span className="w-full truncate text-xs font-semibold">{t.title}</span>
-                          <span className="subtle-text w-full truncate">
-                            {isCurrent ? '正在进行' : next ? next.title : '步骤已全部完成'}
-                          </span>
-                        </button>
-                      )
-                    })}
+                    {otherActive.length > 0 && (
+                      <div className="flex flex-col gap-1">
+                        <span className="home-folded-group-label">其余待续（{otherActive.length}）</span>
+                        {otherActive.map((c) => {
+                          const isPendingSplit = c.task.status === 'pending_split'
+                          const statusTag =
+                            c.kind === 'executable'
+                              ? '可直接继续'
+                              : isPendingSplit
+                                ? '需展开步骤'
+                                : '需续拆'
+                          return (
+                            <div key={c.task.id} className="home-folded-row">
+                              <button
+                                type="button"
+                                disabled={!canSwitchHome}
+                                className="home-folded-main"
+                                onClick={() => {
+                                  setSwitchOpen(false)
+                                  if (w.composeOpen && !w.loading && !w.draft) w.closeNewPlanning()
+                                  w.selectHomeTask(c.task.id)
+                                }}
+                              >
+                                <div className="flex w-full items-center gap-1.5">
+                                  <span className="min-w-0 flex-1 truncate text-xs font-semibold">
+                                    {c.task.title}
+                                  </span>
+                                  <span
+                                    className={`home-folded-kind ${
+                                      c.kind === 'executable' ? 'is-exec' : 'is-cont'
+                                    }`}
+                                  >
+                                    {statusTag}
+                                  </span>
+                                </div>
+                                <span className="subtle-text w-full truncate text-[11.5px]">
+                                  {c.reason}
+                                </span>
+                              </button>
+                              {isPendingSplit && c.task.goal_id && (
+                                <button
+                                  type="button"
+                                  className="btn btn-glass btn-sm flex-shrink-0"
+                                  disabled={!canSwitchHome}
+                                  onClick={() => {
+                                    setSwitchOpen(false)
+                                    w.expand(c.task.goal_id!, c.task.stage_id ?? '', c.task.id)
+                                  }}
+                                >
+                                  展开
+                                </button>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+
+                    {otherSnoozed.length > 0 && (
+                      <div
+                        className="flex flex-col gap-1"
+                        style={
+                          otherActive.length > 0
+                            ? { borderTop: '1px solid var(--divider)', paddingTop: 8, marginTop: 4 }
+                            : undefined
+                        }
+                      >
+                        <span className="home-folded-group-label">
+                          今天先到这（{otherSnoozed.length} · 点击可随时切回）
+                        </span>
+                        {otherSnoozed.map((c) => (
+                          <div key={c.task.id} className="home-folded-row">
+                            <button
+                              type="button"
+                              disabled={!canSwitchHome}
+                              className="home-folded-main"
+                              onClick={() => {
+                                setSwitchOpen(false)
+                                if (w.composeOpen && !w.loading && !w.draft) w.closeNewPlanning()
+                                w.selectHomeTask(c.task.id)
+                              }}
+                            >
+                              <div className="flex w-full items-center gap-1.5">
+                                <span className="min-w-0 flex-1 truncate text-xs font-semibold">
+                                  {c.task.title}
+                                </span>
+                                <span className="home-folded-kind is-snoozed">今天先到这</span>
+                              </div>
+                              <span className="subtle-text w-full truncate text-[11.5px]">
+                                {c.reason}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm flex-shrink-0"
+                              disabled={!canSwitchHome}
+                              title="重新放回今日主动推荐"
+                              onClick={() => {
+                                setSwitchOpen(false)
+                                void w.snoozeTaskForToday(c.task.id, false)
+                              }}
+                            >
+                              恢复
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -1040,7 +1849,7 @@ function SettingsDrawer() {
 
                 <div className="flex flex-col gap-1.5">
                   <p className="subtle-text m-0 leading-relaxed">
-                    保存 Key 会启用 AI 联网；主动使用 AI 及默认开启的「每周自动整理」均可能向 DeepSeek 发送数据并产生 API 费用。{' '}
+                    保存 Key 会启用 AI 联网；主动使用 AI、默认开启的「每周自动整理」及首页多件待续时的轻量梳理均可能向 DeepSeek 发送数据并产生 API 费用。{' '}
                     <button
                       type="button"
                       className="inline-detail-link"
@@ -1067,7 +1876,10 @@ function SettingsDrawer() {
                             「每周自动整理」默认开启，满足周期与素材条件时，应用会在启动后的空闲时段自动向 DeepSeek 发送脱敏画像、记忆、活跃目标及近期完成摘要，以及资料库名称与用途备注，<strong className="font-medium" style={{ color: 'var(--text-1)' }}>不会读取文件正文</strong>，同样可能产生 API 费用。
                           </p>
                           <p className="m-0">
-                            普通图片可能原样发送（超限时缩放/转码），长图可能分段发送，均不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥。基于资料生成的回复、计划与经验仅保存在本机并可能被后续对话引用或随备份导出，随时可编辑或删除；可在下方「我的画像与记忆」关闭「每周自动整理」（关闭后主动调用仍会按需发送上述上下文），或在设置页「AI 服务设置」关闭「AI 联网」（保存 Key 后显示）以停止所有新增外发。
+                            首页存在多件待续且空闲时，应用也可能自动向 DeepSeek 发出一次轻量梳理请求，仅发送脱敏任务摘要，<strong className="font-medium" style={{ color: 'var(--text-1)' }}>不会读取文件正文</strong>，可能产生少量 API 费用。
+                          </p>
+                          <p className="m-0">
+                            普通图片可能原样发送（超限时缩放/转码），长图可能分段发送，均不会自动遮盖画面中的敏感信息，发送前请确认不含密码或密钥。基于资料生成的回复、计划与经验仅保存在本机并可能被后续对话引用或随备份导出，随时可编辑或删除；在下方「我的画像与记忆」关闭「每周自动整理」仅关闭每周整理（不影响主动调用与首页轻梳理），在设置页「AI 服务设置」关闭「AI 联网」（保存 Key 后显示）才会停止所有新增外发。
                           </p>
                         </div>
                       </motion.div>
@@ -1208,6 +2020,33 @@ function Dashboard() {
   const hasPendingConsolidation = !!w.data.user_profile.pending_consolidation
   const activeTab = w.page === '目标清单' ? '目标清单' : '今日焦点'
   const fullBleed = !desktop || w.windowMaximized
+  const isHomeActive = w.ready && activeTab === '今日焦点' && !w.settingsOpen && !w.tourOpen
+
+  useEffect(() => {
+    const sync = (focused?: boolean) => {
+      const docVisible = typeof document === 'undefined' || !document.hidden
+      const docFocused =
+        focused !== undefined
+          ? focused
+          : typeof document === 'undefined' ||
+            typeof document.hasFocus !== 'function' ||
+            document.hasFocus()
+      w.setHomeVisible(isHomeActive && docVisible && docFocused)
+    }
+    const onVisibility = () => sync()
+    const onFocus = () => sync(true)
+    const onBlur = () => sync(false)
+    sync()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('focus', onFocus)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('focus', onFocus)
+      window.removeEventListener('blur', onBlur)
+      w.setHomeVisible(false)
+    }
+  }, [isHomeActive])
 
   return (
     <div className={`window-frame ${fullBleed ? 'maximized' : ''}`}>

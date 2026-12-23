@@ -126,7 +126,29 @@ const review = {
   react_step,
   beliefs,
 }
+const continuationOutline = z.array(z.strictObject({
+  id: z.uuid().optional(), title: title.max(60),
+  status: z.enum(['planned', 'in_progress', 'done', 'skipped']).default('planned'),
+})).max(8)
+const continuationSteps = z.array(z.strictObject({ title, est_minutes: z.number().int().min(2).max(60) })).min(2).max(6)
+const summary = title.max(140)
+const adjustment_note = title.max(160).optional()
+const replacement = { summary, adjustment_note, steps: continuationSteps, outline: continuationOutline.optional() }
+export const taskProposalSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('append_segment'), ...replacement, target_outline_id: z.uuid().optional() }),
+  z.strictObject({ kind: z.literal('adjust_remaining'), ...replacement }),
+  z.strictObject({ kind: z.literal('update_outline'), summary, outline: continuationOutline.min(1) }),
+  z.strictObject({ kind: z.literal('finish_task'), summary, adjustment_note }),
+])
+export const taskContinueReplySchema = z.strictObject({
+  type: z.literal('task_continue_reply'), meta: z.never().optional(), reply: title.max(400),
+  suggestions: z.array(title.max(24)).max(2).default([]), memory_note: memoryNoteSchema.nullish(),
+  proposal: taskProposalSchema.nullish(),
+})
+export type TaskProposal = z.infer<typeof taskProposalSchema>
+export type TaskContinueReply = z.infer<typeof taskContinueReplySchema>
 export const frameSchema = z.discriminatedUnion('type', [
+  taskContinueReplySchema,
   consolidationCardSchema,
   z
     .object({
@@ -235,6 +257,8 @@ export const frameSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('action_card'),
+    outline: z.array(z.strictObject({ title: title.max(60) })).max(8).optional(),
+    goal_note: title.max(300).optional(),
     profile_suggestion,
     react_step,
     beliefs,
@@ -260,7 +284,7 @@ export type Card = Extract<Frame, { type: 'action_card' | 'split_card' }>
 export type Mode = 'standard' | 'ultra_light'
 export interface RequestSpec {
   preloadedGuideTopics?: readonly string[]
-  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_TASK' | 'REPLAN_GOAL' | 'CONSOLIDATE'
+  workflow: 'W1' | 'W2' | 'TASK_CONTINUE' | 'CHAT' | 'REPLAN_TASK' | 'REPLAN_GOAL' | 'CONSOLIDATE'
   stepBounds?: StepBounds
   allowed: Frame['type'][]
   mode: Mode

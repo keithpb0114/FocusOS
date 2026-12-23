@@ -30,7 +30,7 @@ export interface EvidenceRecord {
 }
 
 export interface HarnessScope {
-  readonly workflow?: 'W1' | 'W2' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK'
+  readonly workflow?: 'W1' | 'W2' | 'TASK_CONTINUE' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK'
   readonly preloadedGuideTopics?: readonly string[]
   readonly sources: readonly ContextSourceMeta[]
   readonly requiredSourceIds: ReadonlySet<string>

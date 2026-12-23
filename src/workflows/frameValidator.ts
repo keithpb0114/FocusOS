@@ -1,3 +1,5 @@
+import { resolveStepBounds } from '../domain/entities'
+import { checkTaskText } from '../domain/taskContinuity'
 import { frameSchema, PLAN_STEP_LIMITS, type Frame, type Mode, type RequestSpec } from './schemas'
 
 const abstract = /^(推进|研究|处理|完善|准备|思考|优化|搞定|了解|学习|随意)/
@@ -79,6 +81,7 @@ export function validateFrame(
   mode: Mode = 'standard',
   context: Pick<RequestSpec, 'explicitBudgetMin' | 'taskType' | 'stepBounds'> = {},
 ): Frame {
+  if ((input as { type?: string })?.type === 'task_continue_reply') checkTaskText(input)
   const parsed = frameSchema.safeParse(input)
   if (!parsed.success)
     throw new Error(
@@ -88,6 +91,8 @@ export function validateFrame(
         .slice(0, 300),
     )
   const f = parsed.data
+  if (f.type === 'task_continue_reply' && f.proposal && 'steps' in f.proposal)
+    validateStepBounds(f.proposal.steps, context.stepBounds ?? resolveStepBounds({step_mode:mode}))
   if (f.type === 'replan_task_card' && f.steps && context.stepBounds)
     validateStepBounds(f.steps, context.stepBounds)
   if (f.type==='coach_turn' && f.widgets?.length) delete f.quick_replies

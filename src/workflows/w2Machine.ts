@@ -82,8 +82,7 @@ export function requestW2(
   prefs?: ExecutionPreferences,
   goal?: Goal,
   memories?: AiMemoryEntry[],
-): RequestSpec | null {
-  if (step.stuck_count >= 1 && !reason.trim()) return null
+): RequestSpec {
   return {
     workflow: 'W2',
     allowed: ['split_card'],

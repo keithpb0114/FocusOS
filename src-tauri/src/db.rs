@@ -231,6 +231,20 @@ pub fn init(c: Connection) -> Result<Db> {
             "expected_total_min",
             "INTEGER CHECK(expected_total_min>0)",
         ),
+        ("tasks", "goal_note", "TEXT"),
+        ("tasks", "outline", "TEXT NOT NULL DEFAULT '[]'"),
+        ("tasks", "progress_state", "TEXT"),
+        ("tasks", "snoozed_date", "TEXT"),
+        ("tasks", "last_adjustment_note", "TEXT"),
+        ("tasks", "last_engaged_at", "INTEGER"),
+        ("tasks", "task_messages", "TEXT NOT NULL DEFAULT '[]'"),
+        ("tasks", "plan_revision", counter),
+        ("material_library", "source_identity", "TEXT"),
+        (
+            "material_library",
+            "linked_task_ids",
+            "TEXT NOT NULL DEFAULT '[]'",
+        ),
         ("tasks", "replan_count", counter),
         ("tasks", "split_event_count", counter),
         ("tasks", "replan_baseline_at", "INTEGER"),
@@ -283,8 +297,10 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
     let entries = stmt.query_map(args, |row| {
         let mut obj = json!({});
         for (i, name) in row.as_ref().column_names().iter().enumerate() {
-            if matches!(*name, "step_preset" | "step_min_min" | "step_max_min")
-                && row.get_ref(i)? == ValueRef::Null
+            if matches!(
+                *name,
+                "step_preset" | "step_min_min" | "step_max_min" | "progress_state"
+            ) && row.get_ref(i)? == ValueRef::Null
             {
                 continue;
             }
@@ -312,6 +328,9 @@ fn select(c: &Connection, query: &str, args: impl rusqlite::Params) -> Result<Ve
                 | "distraction_processes"
                 | "habits"
                 | "resistance"
+                | "outline"
+                | "task_messages"
+                | "linked_task_ids"
                 | "messages" => serde_json::from_str(&row.get::<_, String>(i)?)
                     .map_err(|_| rusqlite::Error::InvalidQuery)?,
                 _ => match row.get_ref(i)? {
@@ -364,8 +383,13 @@ pub struct Step {
     title: String,
     est_minutes: i64,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Plan {
+    goal_note: Option<String>,
+    #[serde(default)]
+    outline: Vec<Value>,
+    #[serde(default)]
+    linked_material_ids: Vec<String>,
     id: String,
     title: String,
     background_summary: String,
@@ -457,17 +481,46 @@ pub fn db_quick_start(db: State<Db>, payload: QuickStart) -> Result<(), String> 
 }
 fn w1(c: &Connection, p: Plan) -> Result<()> {
     require(!p.title.trim().is_empty())?;
-    if p.steps.is_empty() {
-        c.execute("INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,?,'pending_split',0)",params![p.id,p.title,p.background_summary])?;
-        return Ok(());
-    }
-    require((2..=6).contains(&p.steps.len()))?;
-    c.execute("INSERT INTO tasks(id,title,background_summary,status,is_today_focus) VALUES(?,?,?,'active',?)",params![p.id,p.title,p.background_summary,p.is_today_focus])?;
+    let pending = p.steps.is_empty();
+    require(pending || (2..=6).contains(&p.steps.len()))?;
+    require(!sensitive(&json!([
+        p.title,
+        p.background_summary,
+        p.goal_note,
+        p.outline,
+        p.linked_material_ids
+    ])))?;
+    let note = optional_note(&json!(p.goal_note), 300)?;
+    let outline = p.outline.iter().map(|o| {
+        json!({"id":uuid::Uuid::new_v4().to_string(),"title":o["title"],"status":"planned"})
+    }).collect();
+    let outline = checked_outline(&Value::Array(outline))?;
+    let status = if pending { "pending_split" } else { "active" };
+    c.execute(
+        "INSERT INTO tasks(id,title,background_summary,status,is_today_focus,goal_note,outline,progress_state) VALUES(?,?,?,?,?,?,?,'active')",
+        params![p.id,p.title,p.background_summary,status,!pending && p.is_today_focus,note,outline.to_string()],
+    )?;
     for (i, s) in p.steps.iter().enumerate() {
-        require((2..=60).contains(&s.est_minutes))?;
+        require((2..=60).contains(&s.est_minutes) && !crate::privacy::sensitive_text(&s.title))?;
         insert_step(c, &p.id, s, i as i64, 0, None)?;
     }
-    init_task(c, &p.id)
+    for id in p.linked_material_ids {
+        if let Some(row) = material(c, &id)? {
+            let mut ids = row["linked_task_ids"].as_array().unwrap().clone();
+            if !ids.contains(&json!(p.id)) {
+                require(ids.len() < 20)?;
+                ids.push(json!(p.id));
+                c.execute(
+                    "UPDATE material_library SET linked_task_ids=? WHERE id=?",
+                    params![Value::Array(ids).to_string(), id],
+                )?;
+            }
+        }
+    }
+    if !pending {
+        init_task(c, &p.id)?;
+    }
+    Ok(())
 }
 fn init_task(c: &Connection, id: &str) -> Result<()> {
     c.execute("UPDATE tasks SET expected_total_min=(SELECT sum(est_minutes) FROM micro_steps WHERE task_id=?1 AND NOT is_deleted),replan_baseline_at=?2,replan_baseline_splits=0 WHERE id=?1",params![id,now_ms()])?;
@@ -480,7 +533,11 @@ fn active(c: &Connection) -> Result<Option<String>> {
     .optional()
 }
 fn upsert(c: &Connection, t: Timer) -> Result<()> {
-    require(active(c)?.is_none_or(|id| id == t.micro_step_id))?;
+    if let Some(id) = active(c)? {
+        require(id == t.micro_step_id)?;
+    } else {
+        bump_step(c, &t.micro_step_id)?;
+    }
     require(c.execute("UPDATE micro_steps SET status='running' WHERE id=? AND NOT is_deleted AND status!='completed'",[&t.micro_step_id])?==1)?;
     c.execute(
         "INSERT OR REPLACE INTO active_timer_state VALUES('current',?,?,?,?,?,?)",
@@ -571,7 +628,7 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
         upsert(c, t)?;
     }
     c.execute(
-        "UPDATE tasks SET split_event_count=split_event_count+1 WHERE id=?",
+        "UPDATE tasks SET plan_revision=plan_revision+1,split_event_count=split_event_count+1 WHERE id=?",
         [&task],
     )?;
     c.execute(
@@ -588,6 +645,9 @@ fn w2(c: &Connection, p: Split) -> Result<()> {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
+    CommitContinueTask { payload: Value },
+    SaveTaskMessages { payload: Value },
+    SnoozeTaskForToday { payload: Value },
     CommitReplanGoal { payload: Value },
     CommitReplanTask { payload: Value },
     AcknowledgePlanReview { payload: Value },
@@ -737,6 +797,7 @@ fn delete_parent(c: &Connection, parent: &str, id: &str) -> Result<()> {
         &format!("UPDATE tasks SET is_deleted=1,is_today_focus=0 WHERE {key}=?"),
         [id],
     )?;
+    c.execute(&format!("UPDATE material_library SET linked_task_ids=(SELECT json_group_array(value) FROM json_each(linked_task_ids) WHERE value NOT IN (SELECT id FROM tasks WHERE {key}=?)) WHERE linked_task_ids!='[]'"), [id])?;
     c.execute(&format!("UPDATE micro_steps SET is_deleted=1 WHERE task_id IN (SELECT id FROM tasks WHERE {key}=?)"),[id])?;
     require(!c.query_row("SELECT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.is_deleted)",[],|r|r.get::<_,bool>(0))?)
 }
@@ -749,8 +810,10 @@ pub(crate) fn now_ms() -> i64 {
 const WEEK: i64 = 604800000;
 
 fn progress(c: &Connection, step: &str, completed: bool, now: i64) -> Result<()> {
+    bump_step(c, step)?;
     if completed {
-        c.execute("UPDATE tasks SET stalled_replan_streak=0,last_progress_at=?2,
+        end_step(c, step, false)?;
+        c.execute("UPDATE tasks SET stalled_replan_streak=0,last_engaged_at=?2,last_progress_at=?2,
             last_progress_splits=split_event_count,last_progress_effective_sec=(
               SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s
               JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=tasks.id AND NOT s.deducted_for_distraction)
@@ -761,6 +824,336 @@ fn progress(c: &Connection, step: &str, completed: bool, now: i64) -> Result<()>
  (SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id JOIN tasks t ON t.id=m.task_id
  WHERE t.goal_id=goals.id AND NOT t.is_deleted AND NOT s.deducted_for_distraction AND s.ended_at BETWEEN ?3 AND ?4)>=weekly_budget_min*30))",
  params![step,completed,now-WEEK,now])?;
+    Ok(())
+}
+
+fn bump_step(c: &Connection, step: &str) -> Result<()> {
+    require(c.execute("UPDATE tasks SET plan_revision=plan_revision+1 WHERE id=(SELECT task_id FROM micro_steps WHERE id=?) AND NOT is_deleted", [step])? == 1)
+}
+
+fn end_step(c: &Connection, step: &str, deleted: bool) -> Result<()> {
+    let Some(mut t) = select(c,"SELECT id,outline FROM tasks WHERE id=(SELECT task_id FROM micro_steps WHERE id=?)
+        AND NOT EXISTS(SELECT 1 FROM micro_steps WHERE task_id=tasks.id AND NOT is_deleted AND status!='completed')
+        AND (NOT ?2 OR (SELECT status FROM micro_steps WHERE id=?1)!='completed'
+             OR NOT EXISTS(SELECT 1 FROM micro_steps WHERE task_id=tasks.id AND NOT is_deleted))",params![step,deleted])?.pop() else { return Ok(()) };
+    let mut planned = false;
+    for o in t["outline"]
+        .as_array_mut()
+        .ok_or(rusqlite::Error::InvalidQuery)?
+    {
+        if o["status"] == "in_progress" {
+            o["status"] = json!(if deleted { "planned" } else { "done" });
+        }
+        planned |= o["status"] == "planned";
+    }
+    let state = if planned {
+        "segment_done"
+    } else if deleted {
+        "active"
+    } else {
+        "completed"
+    };
+    c.execute(
+        "UPDATE tasks SET outline=?,progress_state=?,status=? WHERE id=?",
+        params![
+            t["outline"].to_string(),
+            state,
+            task_status(state),
+            t["id"].as_str()
+        ],
+    )?;
+    Ok(())
+}
+fn task_status(state: &str) -> &'static str {
+    if state == "completed" {
+        "completed"
+    } else {
+        "active"
+    }
+}
+fn optional_note(value: &Value, max: usize) -> Result<Option<String>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = redact(value.as_str().ok_or(rusqlite::Error::InvalidQuery)?);
+    require(text.encode_utf16().count() <= max)?;
+    Ok(Some(text))
+}
+fn valid_date<'a>(c: &Connection, value: &'a Value) -> Result<Option<&'a str>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let date = value.as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    require(
+        date.len() == 10 && c.query_row("SELECT date(?1,'+0 days') IS ?1", [date], |r| r.get(0))?,
+    )?;
+    Ok(Some(date))
+}
+fn checked_outline(value: &Value) -> Result<Value> {
+    let items = value.as_array().ok_or(rusqlite::Error::InvalidQuery)?;
+    require(
+        items.len() <= 8
+            && items
+                .iter()
+                .filter(|o| o["status"] == "in_progress")
+                .count()
+                <= 1,
+    )?;
+    let mut ids = std::collections::HashSet::new();
+    let mut result = vec![];
+    for item in items {
+        let id = item["id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+        let uuid = uuid::Uuid::parse_str(id).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        // Match z.uuid(): canonical RFC UUIDs (versions 1–8), nil or max.
+        let standard = uuid.get_variant() == uuid::Variant::RFC4122
+            && (1..=8).contains(&uuid.get_version_num());
+        require(
+            (standard || uuid.is_nil() || id == "ffffffff-ffff-ffff-ffff-ffffffffffff")
+                && uuid.to_string().eq_ignore_ascii_case(id)
+                && ids.insert(uuid),
+        )?;
+        let title = redact(
+            item["title"]
+                .as_str()
+                .ok_or(rusqlite::Error::InvalidQuery)?,
+        );
+        let title = title.trim();
+        require(
+            (1..=60).contains(&title.encode_utf16().count())
+                && matches!(
+                    item["status"].as_str(),
+                    Some("planned" | "in_progress" | "done" | "skipped")
+                ),
+        )?;
+        result.push(json!({"id":id,"title":title,"status":item["status"]}));
+    }
+    Ok(Value::Array(result))
+}
+fn checked_messages(value: &Value, pair: bool) -> Result<Vec<Value>> {
+    let rows = value.as_array().ok_or(rusqlite::Error::InvalidQuery)?;
+    require(rows.len() % 2 == 0 && (!pair || rows.len() == 2))?;
+    let mut result = vec![];
+    for (i, row) in rows.iter().enumerate() {
+        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        let id = row["id"].as_str().unwrap_or_default().trim();
+        let content = redact(row["content"].as_str().unwrap_or_default());
+        let content: String = content.trim().chars().take(600).collect();
+        require(
+            !id.is_empty()
+                && row["role"] == role
+                && !content.is_empty()
+                && row["created_at"].as_u64().is_some(),
+        )?;
+        if i + 8 >= rows.len() {
+            result.push(
+                json!({"id":id,"role":role,"content":content,"created_at":row["created_at"]}),
+            );
+        }
+    }
+    Ok(result)
+}
+fn restore_continuity(c: &Connection, t: &Value) -> Result<()> {
+    require(!sensitive(t))?;
+    let outline = checked_outline(t.get("outline").unwrap_or(&json!([])))?;
+    let messages = checked_messages(t.get("task_messages").unwrap_or(&json!([])), false)?;
+    let revision = t
+        .get("plan_revision")
+        .map_or(Some(0), Value::as_u64)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    require(
+        t.get("progress_state").is_none()
+            || matches!(
+                t["progress_state"].as_str(),
+                Some("active" | "segment_done" | "completed")
+            ),
+    )?;
+    require(t["last_engaged_at"].is_null() || t["last_engaged_at"].as_u64().is_some())?;
+    c.execute("UPDATE tasks SET goal_note=?,outline=?,progress_state=?,snoozed_date=?,last_adjustment_note=?,last_engaged_at=?,task_messages=?,plan_revision=? WHERE id=?",
+        params![optional_note(&t["goal_note"],300)?,outline.to_string(),t["progress_state"].as_str(),valid_date(c,&t["snoozed_date"])?,optional_note(&t["last_adjustment_note"],160)?,t["last_engaged_at"].as_i64(),json!(messages).to_string(),revision,t["id"].as_str()])?;
+    Ok(())
+}
+fn save_task_messages(c: &Connection, p: &Value) -> Result<()> {
+    require(!sensitive(p))?;
+    let restore = p["restore"] == true;
+    let id = p["id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    let row = select(
+        c,
+        "SELECT task_messages FROM tasks WHERE id=? AND (NOT is_deleted OR ?)",
+        params![id, restore],
+    )?
+    .pop()
+    .ok_or(rusqlite::Error::InvalidQuery)?;
+    if restore || p.get("expected_messages").is_some() {
+        require(row["task_messages"] == p["expected_messages"])?;
+    }
+    let mut messages = if restore {
+        vec![]
+    } else {
+        row["task_messages"].as_array().unwrap().clone()
+    };
+    messages.extend(checked_messages(&p["messages"], !restore)?);
+    c.execute(
+        "UPDATE tasks SET task_messages=? WHERE id=?",
+        params![
+            json!(messages[messages.len().saturating_sub(8)..]).to_string(),
+            id
+        ],
+    )?;
+    Ok(())
+}
+
+fn continuation_snapshot(c: &Connection, id: &str) -> Result<(Value, Value)> {
+    let row = select(c,"SELECT status,progress_state,outline,plan_revision FROM tasks WHERE id=?1 AND NOT is_deleted AND status!='pending_split'
+        AND NOT EXISTS(SELECT 1 FROM active_timer_state a JOIN micro_steps m ON m.id=a.micro_step_id WHERE m.task_id=?1)",[id])?.pop().ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut remaining = vec![];
+    let mut completed = vec![];
+    for s in select(c,"SELECT id,status FROM micro_steps WHERE task_id=? AND NOT is_deleted ORDER BY sort_order,rowid",[id])? {
+        if s["status"]=="completed" {completed.push(s["id"].clone())} else {remaining.push(s["id"].clone())}
+    }
+    let outline = row["outline"]
+        .as_array()
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let state = if !remaining.is_empty() {
+        "active"
+    } else if let Some(state) = row["progress_state"].as_str() {
+        state
+    } else if row["status"] == "completed" {
+        "completed"
+    } else if outline
+        .iter()
+        .any(|o| o["status"] == "planned" || o["status"] == "in_progress")
+    {
+        "segment_done"
+    } else if !completed.is_empty() {
+        "completed"
+    } else {
+        "active"
+    };
+    let signature = outline
+        .iter()
+        .map(|o| json!([o["id"], o["title"], o["status"]]))
+        .collect::<Vec<_>>();
+    Ok((
+        json!({"task_id":id,"status":row["status"],"progress_state":state,"plan_revision":row["plan_revision"],
+        "remaining_step_ids":remaining,"completed_step_ids":completed,"outline_signature":json!(signature).to_string()}),
+        row["outline"].clone(),
+    ))
+}
+fn merge_outline(current: &Value, p: &Value) -> Result<Value> {
+    let old = current.as_array().ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut result = checked_outline(p.get("outline").unwrap_or(current))?;
+    let next = result.as_array_mut().unwrap();
+    let confirmed = |key: &str, id: &Value| {
+        p["kind"] == "update_outline" && p[key].as_array().is_some_and(|ids| ids.contains(id))
+    };
+    for o in old {
+        let item = next.iter().find(|x| x["id"] == o["id"]);
+        if o["status"] == "done" || o["status"] == "skipped" {
+            let item = item.ok_or(rusqlite::Error::InvalidQuery)?;
+            let restore = o["status"] == "skipped"
+                && item["status"] == "planned"
+                && confirmed("restore_ids", &o["id"]);
+            require(item["title"] == o["title"] && (item["status"] == o["status"] || restore))?;
+        } else if o["status"] == "in_progress" {
+            require(item.is_some())?;
+        }
+    }
+    for item in next.iter_mut() {
+        let previous = old.iter().find(|o| o["id"] == item["id"]);
+        if item["status"] == "in_progress" {
+            require(previous.is_some_and(|o| o["status"] == "in_progress"))?;
+        }
+        if item["status"] == "done" {
+            require(previous.is_some_and(|o| {
+                o["status"] == "done" || confirmed("external_done_ids", &item["id"])
+            }))?;
+        }
+        if p["kind"] == "finish_task"
+            && (item["status"] == "in_progress" || item["status"] == "planned")
+        {
+            item["status"] = json!("skipped");
+        }
+    }
+    if p["kind"] == "append_segment" {
+        let target = p.get("target_outline_id");
+        if let Some(item) = next
+            .iter_mut()
+            .find(|o| o["status"] == "planned" && target.is_none_or(|id| *id == o["id"]))
+        {
+            item["status"] = json!("in_progress");
+        } else {
+            require(target.is_none())?;
+        }
+    }
+    checked_outline(&result)
+}
+fn continue_task(c: &Connection, p: &Value) -> Result<()> {
+    require(!sensitive(p))?;
+    let id = p["id"].as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+    let now = p["now"].as_u64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let (base, current) = continuation_snapshot(c, id)?;
+    require(base == p["base_snapshot"])?;
+    let remaining = !base["remaining_step_ids"].as_array().unwrap().is_empty();
+    let outline = merge_outline(&current, p)?;
+    let mut state = base["progress_state"].as_str().unwrap();
+    match p["kind"].as_str() {
+        Some("append_segment" | "adjust_remaining") => {
+            require((p["kind"] == "adjust_remaining") == remaining)?;
+            let steps: Vec<Step> = serde_json::from_value(p["steps"].clone())
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            require((2..=6).contains(&steps.len()))?;
+            let total:i64 = c.query_row("SELECT coalesce(sum(s.duration_sec),0) FROM step_sessions s JOIN micro_steps m ON m.id=s.micro_step_id WHERE m.task_id=? AND NOT s.deducted_for_distraction",[id],|r|r.get(0))?;
+            let order: i64 = c.query_row(
+                "SELECT coalesce(max(sort_order),-1)+1 FROM micro_steps WHERE task_id=?",
+                [id],
+                |r| r.get(0),
+            )?;
+            c.execute(
+                "UPDATE micro_steps SET is_deleted=1 WHERE task_id=? AND status!='completed'",
+                [id],
+            )?;
+            let mut budget = (total + 59) / 60;
+            for (i, mut s) in steps.into_iter().enumerate() {
+                require((2..=60).contains(&s.est_minutes))?;
+                s.title = redact(&s.title);
+                insert_step(c, id, &s, order + i as i64, 0, None)?;
+                budget += s.est_minutes;
+            }
+            c.execute("UPDATE tasks SET expected_total_min=?1,replan_baseline_at=?2,last_progress_at=?2,replan_baseline_splits=split_event_count,last_progress_splits=split_event_count,stalled_replan_streak=0,last_progress_effective_sec=?3,snoozed_date=NULL WHERE id=?4",params![budget,now,total,id])?;
+            state = "active";
+        }
+        Some("update_outline") => {
+            require(
+                p.get("steps").is_none() && p["outline"].as_array().is_some_and(|v| !v.is_empty()),
+            )?;
+            if !remaining {
+                let items = outline.as_array().unwrap();
+                if items.iter().any(|o| o["status"] == "planned") {
+                    state = "segment_done";
+                } else if state == "segment_done"
+                    && !items.iter().any(|o| o["status"] == "in_progress")
+                {
+                    state = "completed";
+                }
+            }
+        }
+        Some("finish_task") => {
+            require(
+                state != "completed" && p.get("steps").is_none() && p.get("outline").is_none(),
+            )?;
+            c.execute(
+                "UPDATE micro_steps SET is_deleted=1 WHERE task_id=? AND status!='completed'",
+                [id],
+            )?;
+            c.execute("UPDATE tasks SET snoozed_date=NULL WHERE id=?", [id])?;
+            state = "completed";
+        }
+        _ => return require(false),
+    }
+    if let Some(messages) = p.get("messages") {
+        save_task_messages(c, &json!({"id":id,"messages":messages}))?;
+    }
+    c.execute("UPDATE tasks SET plan_revision=plan_revision+1,outline=?,progress_state=?,status=?,last_adjustment_note=coalesce(?,last_adjustment_note) WHERE id=?",params![outline.to_string(),state,task_status(state),optional_note(&p["adjustment_note"],160)?,id])?;
     Ok(())
 }
 
@@ -867,7 +1260,7 @@ fn review_task(c: &Connection, p: Value, keep: bool) -> Result<()> {
         }
         next = Some((total + 59) / 60 + steps.iter().map(|s| s.est_minutes).sum::<i64>());
     }
-    c.execute("UPDATE tasks SET replan_baseline_at=?,replan_baseline_splits=split_event_count,expected_total_min=?,replan_count=replan_count+?,stalled_replan_streak=stalled_replan_streak+? WHERE id=?",params![now,next,!keep,stalled,id])?;
+    c.execute("UPDATE tasks SET plan_revision=plan_revision+1,replan_baseline_at=?,replan_baseline_splits=split_event_count,expected_total_min=?,replan_count=replan_count+?,stalled_replan_streak=stalled_replan_streak+? WHERE id=?",params![now,next,!keep,stalled,id])?;
     Ok(())
 }
 fn review_goal(c: &Connection, p: Value, keep: bool) -> Result<()> {
@@ -958,15 +1351,50 @@ pub(crate) fn put_material(c: &Connection, p: &Value, import: bool) -> Result<()
     require(note.as_ref().is_none_or(|s| s.chars().count() <= 20000))?;
     let local = if import { &Value::Null } else { p };
     let summary = redact(p["summary"].as_str().unwrap_or_default());
+    let mut links = Vec::new();
+    if let Some(ids) = p.get("linked_task_ids") {
+        require(!sensitive(ids))?;
+        for id in ids.as_array().ok_or(rusqlite::Error::InvalidQuery)? {
+            let id = id.as_str().ok_or(rusqlite::Error::InvalidQuery)?;
+            require(!id.trim().is_empty())?;
+            if !links.contains(&id)
+                && (!import
+                    || c.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND NOT is_deleted)",
+                        [id],
+                        |r| r.get(0),
+                    )?)
+            {
+                links.push(id);
+                require(links.len() <= 20)?;
+            }
+        }
+    }
     let verb = if import {
         "INSERT"
     } else {
         "INSERT OR REPLACE"
     };
-    c.execute(&format!("{verb} INTO material_library(id,name,kind,user_note,linked_goal_id,summary,note_text,created_at,updated_at,source_path,managed_rel_path,mime,byte_size,entry_count,truncated,redacted,parse_warning) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
+    c.execute(&format!("{verb} INTO material_library(id,name,kind,user_note,linked_goal_id,summary,note_text,created_at,updated_at,source_path,managed_rel_path,mime,byte_size,entry_count,truncated,redacted,parse_warning,linked_task_ids,source_identity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"),
  params![p["id"].as_str(),name,kind,user_note,p["linked_goal_id"].as_str(),summary,note,p["created_at"].as_i64().unwrap_or(0),p["updated_at"].as_i64().unwrap_or(0),
- local["source_path"].as_str(),local["managed_rel_path"].as_str(),local["mime"].as_str(),local["byte_size"].as_i64(),local["entry_count"].as_i64(),local["truncated"].as_bool().unwrap_or(false),local["redacted"].as_bool().unwrap_or(false),local["parse_warning"].as_str()])?;
+ local["source_path"].as_str(),local["managed_rel_path"].as_str(),local["mime"].as_str(),local["byte_size"].as_i64(),local["entry_count"].as_i64(),local["truncated"].as_bool().unwrap_or(false),local["redacted"].as_bool().unwrap_or(false),local["parse_warning"].as_str(),json!(links).to_string(),local["source_identity"].as_str()])?;
     Ok(())
+}
+// Check both on listing and on every read. A lost binding stays lost even if the original returns.
+pub(crate) fn source_guard(c: &Connection, row: &Value) -> Result<Option<std::fs::File>> {
+    let Some(path) = row["source_path"].as_str() else {
+        return Ok(None);
+    };
+    if let Some(expected) = row["source_identity"].as_str() {
+        if let Ok((handle, identity)) = context::source_identity(std::path::Path::new(path)) {
+            if identity == expected {
+                return Ok(Some(handle));
+            }
+        }
+    }
+    c.execute("UPDATE material_library SET source_path=NULL,source_identity=NULL WHERE id=? AND source_path=? AND source_identity IS ?",
+        params![row["id"].as_str(),path,row["source_identity"].as_str()])?;
+    Ok(None)
 }
 fn library(c: &Connection) -> Result<Vec<Value>> {
     let mut list = rows(c, "SELECT * FROM material_library ORDER BY updated_at DESC")?;
@@ -985,15 +1413,17 @@ fn library(c: &Connection) -> Result<Vec<Value>> {
             Some("image") => dir
                 .zip(row["managed_rel_path"].as_str())
                 .is_some_and(|(d, p)| d.join(p).is_file()),
-            _ => row["source_path"]
-                .as_str()
-                .is_some_and(|s| std::path::Path::new(s).exists()),
+            _ => source_guard(c, row)?.is_some(),
         };
         row["availability"] = json!(if ready { "ready" } else { "missing" });
         row["persisted"] = json!(true);
-        row.as_object_mut()
-            .unwrap()
-            .retain(|k, v| !v.is_null() && k != "source_path" && k != "managed_rel_path");
+        row.as_object_mut().unwrap().retain(|k, v| {
+            !v.is_null()
+                && !matches!(
+                    k.as_str(),
+                    "source_path" | "managed_rel_path" | "source_identity"
+                )
+        });
     }
     Ok(list)
 }
@@ -1088,6 +1518,12 @@ fn upsert_memory(c: &Connection, mut p: Value) -> Result<()> {
 }
 fn change(c: &Connection, p: Change) -> Result<()> {
     let n = match p {
+        Change::CommitContinueTask { payload } => return continue_task(c,&payload),
+        Change::SaveTaskMessages { payload } => return save_task_messages(c,&payload),
+        Change::SnoozeTaskForToday { payload } => {
+            let date = valid_date(c,payload.get("snoozed_date").ok_or(rusqlite::Error::InvalidQuery)?)?;
+            c.execute("UPDATE tasks SET snoozed_date=? WHERE id=? AND NOT is_deleted",params![date,payload["id"].as_str()])?
+        }
         Change::CommitReplanGoal { payload } => return review_goal(c, payload, false),
         Change::CommitReplanTask { payload } => return review_task(c, payload, false),
         Change::AcknowledgePlanReview { payload } => {
@@ -1173,17 +1609,17 @@ fn change(c: &Connection, p: Change) -> Result<()> {
             params![title, id],
         )?,
         Change::TaskBackground { id, title } => c.execute(
-            "UPDATE tasks SET background_summary=? WHERE id=? AND NOT is_deleted",
+            "UPDATE tasks SET plan_revision=plan_revision+1,background_summary=? WHERE id=? AND NOT is_deleted",
             params![title, id],
         )?,
         Change::TaskTitle { id, title } => c.execute(
-            "UPDATE tasks SET title=? WHERE id=? AND NOT is_deleted",
+            "UPDATE tasks SET plan_revision=plan_revision+1,title=? WHERE id=? AND NOT is_deleted",
             params![title, id],
         )?,
-        Change::StepTitle { id, title } => c.execute(
-            "UPDATE micro_steps SET title=? WHERE id=? AND NOT is_deleted",
-            params![title, id],
-        )?,
+        Change::StepTitle { id, title } => {
+            bump_step(c, &id)?;
+            c.execute("UPDATE micro_steps SET title=? WHERE id=? AND NOT is_deleted", params![title,id])?
+        }
         Change::Focus { id, value } => c.execute(
             "UPDATE tasks SET is_today_focus=? WHERE id=? AND NOT is_deleted",
             params![value, id],
@@ -1208,6 +1644,7 @@ fn change(c: &Connection, p: Change) -> Result<()> {
                 [&id],
                 |r| r.get(0),
             )?;
+            c.execute("UPDATE tasks SET plan_revision=plan_revision+1,status='active',progress_state='active',snoozed_date=NULL WHERE id=?",[&id])?;
             return insert_step(c, &id, &step, order, 0, None);
         }
         Change::Delete { id } => {
@@ -1216,6 +1653,8 @@ fn change(c: &Connection, p: Change) -> Result<()> {
                 "UPDATE micro_steps SET is_deleted=1 WHERE id=? AND NOT is_deleted",
                 [&id],
             )?;
+            bump_step(c,&id)?;
+            end_step(c,&id,true)?;
             c.execute(
                 "UPDATE step_sessions SET micro_step_id=COALESCE((
                     SELECT sibling.id FROM micro_steps old
@@ -1252,6 +1691,7 @@ pub async fn db_change(app: AppHandle, payload: Change) -> Result<(), String> {
                 context::delete(&app, payload["id"].as_str().ok_or("资料不存在")?)
             }
             Change::CommitReplanGoal { .. }
+            | Change::CommitContinueTask { .. }
             | Change::CommitReplanTask { .. }
             | Change::AcknowledgePlanReview { .. } => db
                 .write(|c| change(c, payload))
@@ -1317,6 +1757,9 @@ fn insert_entities(c: &Connection, p: &Value) -> Result<()> {
         require(p[table].is_array())?;
         let fields=columns.split(',').map(|key|if matches!(key,"is_deleted"|"replan_count"|"stalled_replan_streak") || (table=="tasks" && matches!(key,"split_event_count"|"replan_baseline_splits")) {format!("coalesce(value->>'{key}',0)")} else {format!("value->>'{key}'")}).collect::<Vec<_>>().join(",");
         c.execute(&format!("INSERT INTO {table}({columns}) SELECT {fields} FROM json_each(?)"),[p[table].to_string()])?;
+    }
+    for t in p["tasks"].as_array().ok_or(rusqlite::Error::InvalidQuery)? {
+        restore_continuity(c, t)?;
     }
     if let Some(threads) = p.get("thought_threads") {
         for thread in threads

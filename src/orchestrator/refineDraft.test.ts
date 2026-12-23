@@ -152,6 +152,8 @@ it('微调失败/取消/迟到/撤回不丢手改，确认中止请求；采纳�
     const asking = w.begin('single_task', '另一个任务')
     await vi.waitFor(() => expect(main.signal()).toBeTruthy())
     await sendPill({ action: 'stuck', id })
+    await w.tick()
+    await sendCard({ action: 'ask', token: state().card!.token })
     await vi.waitFor(() => expect(card.signal()).toBeTruthy())
     await sendCard({ token: state().card!.token, action: 'cancel' })
     await vi.waitFor(() => expect(card.signal().aborted).toBe(true))

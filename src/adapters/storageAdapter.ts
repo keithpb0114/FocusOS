@@ -1,11 +1,17 @@
 import { invoke } from '@tauri-apps/api/core'
 import { validThreadStance } from '../domain/threadStance'
-import { hasSensitiveCredential } from '../domain/memoryPrivacy'
+import { hasSensitiveCredential, redactContext } from '../domain/memoryPrivacy'
 import { emptyProfile } from '../domain/entities'
-import type { LibraryEdit } from '../domain/context'
+import { linkedTaskIds, type LibraryEdit } from '../domain/context'
+import { z } from 'zod'
+import {
+  checkTaskText, continuityFields, mergeTaskOutline, taskContinuationSnapshot, taskMessages,
+  taskOutlineSchema, type ContinueTask,
+} from '../domain/taskContinuity'
 import { goalFacts, goalSnapshot, taskFacts, taskSnapshot } from '../domain/planHealth'
 import { browserMaterial, syncBrowserLibrary } from './contextBridge'
 import type {
+  Task, TaskDialogueMessage,
   UserProfile,
   GoalReplanSnapshot,
   TaskReplanSnapshot,
@@ -37,6 +43,10 @@ export type Change =
   | { kind: 'delete'; id: string }
   | { kind: 'complete'; id: string; at: number }
 export type Mutation =
+  | ['commit_continue_task', ContinueTask]
+  | ['snooze_task_for_today', { id: string; snoozed_date: string | null }]
+  | ['save_task_messages', { id: string; messages: TaskDialogueMessage[]; expected_messages?: TaskDialogueMessage[]; restore?: false }
+      | { id: string; messages: TaskDialogueMessage[]; expected_messages: TaskDialogueMessage[]; restore: true }]
   | ['save_user_profile', UserProfile]
   | ['apply_consolidation', { profile: UserProfile; remove_ids: string[]; upsert: AiMemoryEntry[] }]
   | ['upsert_library_material', LibraryEdit]
@@ -89,6 +99,10 @@ export type Mutation =
   | ['import_data', Backup]
 
 function checkMemoryWrite([command, payload]: Mutation) {
+  if (command === 'commit_continue_task' || command === 'save_task_messages' || command === 'commit_w1_single_task')
+    checkTaskText(payload)
+  if (command === 'import_data') checkTaskText([payload.tasks, payload.material_library])
+  if (command === 'upsert_library_material') checkTaskText(payload.linked_task_ids)
   if (command === 'upsert_thought_thread') check(validThreadStance(payload))
   if (command === 'import_data') check((payload.thought_threads ?? []).every(validThreadStance))
   if (
@@ -112,6 +126,7 @@ export class SqliteStorageAdapter implements StorageAdapter {
     checkMemoryWrite(mutation)
     const [command, payload] = mutation
     if (
+      command === 'commit_continue_task' || command === 'snooze_task_for_today' || command === 'save_task_messages' ||
       command === 'save_user_profile' ||
       command === 'apply_consolidation' ||
       command.endsWith('_library_material') ||
@@ -209,6 +224,7 @@ function compareSnapshot(actual: unknown, expected: unknown) {
 const initialReview = { replan_count: 0, stalled_replan_streak: 0, replan_baseline_at: null }
 const initialTask = {
   ...initialReview,
+  plan_revision: 0,
   split_event_count: 0,
   replan_baseline_splits: 0,
   expected_total_min: null,
@@ -269,6 +285,20 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       completed_at: null,
     })
   }
+  function bump(t: Task) {
+    t.plan_revision = (t.plan_revision ?? 0) + 1
+  }
+  function endStep(t: Task, deleted: boolean, at?: number) {
+    if (at != null) t.last_engaged_at = at
+    if (d.micro_steps.some((s) => s.task_id === t.id && !s.is_deleted && s.status !== 'completed')) return
+    for (const item of t.outline ?? [])
+      if (item.status === 'in_progress') item.status = deleted ? 'planned' : 'done'
+    t.progress_state = t.outline?.some((o) => o.status === 'planned') ? 'segment_done' : deleted ? 'active' : 'completed'
+    t.status = t.progress_state === 'completed' ? 'completed' : 'active'
+  }
+  function appendMessages(t: Task, messages: TaskDialogueMessage[]) {
+    t.task_messages = [...(t.task_messages ?? []), ...taskMessages(messages, true)].slice(-8)
+  }
   function upsert(t: ActiveTimerState) {
     const s = step(t.micro_step_id)
     check(
@@ -276,6 +306,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         (!d.active_timer_state || d.active_timer_state.micro_step_id === s.id) &&
         t.accumulated_sec >= 0,
     )
+    if (!d.active_timer_state) bump(task(s.task_id))
     s.status = 'running'
     d.active_timer_state = t
   }
@@ -289,7 +320,9 @@ function apply(d: DataState, ...[command, p]: Mutation) {
   }
   function progress(id: string, completed: boolean, now: number) {
     const t = task(id)
+    bump(t)
     if (completed) {
+      endStep(t, false, now)
       t.stalled_replan_streak = 0
       t.last_progress_at = now
       t.last_progress_splits = t.split_event_count ?? 0
@@ -335,6 +368,69 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     })
   }
   switch (command) {
+    case 'snooze_task_for_today':
+      task(p.id).snoozed_date = z.iso.date().nullable().parse(p.snoozed_date)
+      break
+    case 'save_task_messages': {
+      const t = d.tasks.find((t) => t.id === p.id)
+      check(t && (p.restore || !t.is_deleted))
+      if (p.expected_messages !== undefined) compareSnapshot(t.task_messages ?? [], p.expected_messages)
+      if (p.restore) {
+        check(p.expected_messages !== undefined)
+        t.task_messages = taskMessages(p.messages)
+      } else appendMessages(t, p.messages)
+      break
+    }
+    case 'commit_continue_task': {
+      const t = task(p.id)
+      check(t.status !== 'pending_split' && !timed(t.id) && Number.isSafeInteger(p.now) && p.now >= 0)
+      const base = taskContinuationSnapshot(d, t)
+      compareSnapshot(base, p.base_snapshot)
+      const remaining = base.remaining_step_ids.length
+      const outline = mergeTaskOutline(t.outline ?? [], p)
+      if (p.kind === 'append_segment' || p.kind === 'adjust_remaining') {
+        check(p.kind === 'append_segment' ? remaining === 0 : remaining > 0)
+        check(p.steps.length >= 2 && p.steps.length <= 6)
+        const total = taskFacts(d, t).total
+        let order = 0
+        for (const s of d.micro_steps) {
+          if (s.task_id !== t.id) continue
+          order = Math.max(order, s.sort_order + 1)
+          if (s.status !== 'completed') s.is_deleted = true
+        }
+        for (const s of p.steps) {
+          check(s.est_minutes >= 2 && s.est_minutes <= 60)
+          add(t.id, { ...s, title: redactContext(s.title) }, order++)
+        }
+        t.expected_total_min = Math.ceil(total / 60) + p.steps.reduce((n, s) => n + s.est_minutes, 0)
+        t.replan_baseline_at = t.last_progress_at = p.now
+        t.replan_baseline_splits = t.last_progress_splits = t.split_event_count ?? 0
+        t.stalled_replan_streak = 0
+        t.last_progress_effective_sec = total
+        t.progress_state = 'active'
+        t.snoozed_date = null
+      } else if (p.kind === 'finish_task') {
+        check(!('steps' in p) && !('outline' in p) && base.progress_state !== 'completed')
+        for (const s of d.micro_steps) if (s.task_id === t.id && s.status !== 'completed') s.is_deleted = true
+        t.progress_state = 'completed'
+        t.snoozed_date = null
+      } else {
+        check(p.kind === 'update_outline' && !('steps' in p) && p.outline?.length)
+        t.progress_state = base.progress_state
+        if (!remaining) {
+          if (outline.some((o) => o.status === 'planned')) t.progress_state = 'segment_done'
+          else if (base.progress_state === 'segment_done' && !outline.some((o) => o.status === 'in_progress'))
+            t.progress_state = 'completed'
+        }
+      }
+      t.status = t.progress_state === 'completed' ? 'completed' : 'active'
+      t.outline = outline
+      if (p.adjustment_note !== undefined)
+        t.last_adjustment_note = continuityFields.shape.last_adjustment_note.parse(p.adjustment_note)
+      if (p.messages !== undefined) appendMessages(t, p.messages)
+      bump(t)
+      break
+    }
     case 'apply_consolidation':
       apply(d, 'save_user_profile', p.profile)
       d.ai_memories = d.ai_memories.filter((m) => !p.remove_ids.includes(m.id))
@@ -365,6 +461,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     case 'acknowledge_plan_review': {
       if (p.entity === 'task') {
         const t = reviewTask(p.id)
+        bump(t)
         check((t.replan_baseline_at ?? null) === p.expected_baseline_at)
         if (p.base_snapshot) compareSnapshot(taskSnapshot(d, t), p.base_snapshot)
         const f = taskFacts(d, t)
@@ -390,6 +487,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
     }
     case 'commit_replan_task': {
       const t = reviewTask(p.id)
+      bump(t)
       const base = taskSnapshot(d, t)
       compareSnapshot(base, p.base_snapshot)
       check(base.remaining_steps.length && p.steps.length >= 2 && p.steps.length <= 6)
@@ -557,7 +655,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       for (const { steps, ...t } of tasks) {
         check(t.title.trim() && !d.tasks.some((x) => x.id === t.id) && (steps.length || !t.is_today_focus))
         d.tasks.push({
-          ...t,
+          id: t.id, title: t.title, background_summary: t.background_summary, is_today_focus: t.is_today_focus,
           ...initialTask,
           goal_id,
           stage_id,
@@ -599,13 +697,21 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       break
     }
     case 'commit_w1_single_task': {
-      const { steps, ...t } = p
+      const { steps, outline, linked_material_ids, goal_note, ...t } = p
+      for (const row of d.material_library)
+        if (row.persisted && linked_material_ids?.includes(row.id))
+          row.linked_task_ids = linkedTaskIds([...(row.linked_task_ids ?? []), t.id])
       check(t.title.trim() && !d.tasks.some((x) => x.id === t.id))
       d.tasks.push({
-        ...t,
+        id: t.id, title: t.title, background_summary: t.background_summary,
         ...initialTask,
         status: steps.length ? 'active' : 'pending_split',
         is_today_focus: !!steps.length && t.is_today_focus,
+        goal_note: continuityFields.shape.goal_note.parse(goal_note) ?? null,
+        outline: taskOutlineSchema.parse(
+          (outline ?? []).map(({ title }) => ({ id: crypto.randomUUID(), title, status: 'planned' })),
+        ),
+        progress_state: 'active',
         goal_id: null,
         stage_id: null,
       })
@@ -644,6 +750,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         upsert(p.timer)
       }
       const t = task(old.task_id)
+      bump(t)
       t.split_event_count = (t.split_event_count ?? 0) + 1
       if (t.goal_id) {
         const g = goal(t.goal_id)
@@ -665,6 +772,7 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           stage(p.id).title = p.title
           break
         case 'task_background':
+          bump(task(p.id))
           task(p.id).background_summary = p.title
           break
         case 'delete_parent': {
@@ -681,6 +789,8 @@ function apply(d: DataState, ...[command, p]: Mutation) {
             t.is_today_focus = false
             ids.add(t.id)
           }
+          for (const m of d.material_library)
+            m.linked_task_ids = m.linked_task_ids?.filter((id) => !ids.has(id))
           for (const s of d.micro_steps)
             if (ids.has(s.task_id)) {
               check(d.active_timer_state?.micro_step_id !== s.id)
@@ -689,9 +799,11 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           break
         }
         case 'task_title':
+          bump(task(p.id))
           task(p.id).title = p.title
           break
         case 'step_title':
+          bump(task(step(p.id).task_id))
           step(p.id).title = p.title
           break
         case 'focus':
@@ -707,6 +819,8 @@ function apply(d: DataState, ...[command, p]: Mutation) {
         }
         case 'add':
           check(task(p.id).status !== 'pending_split')
+          bump(task(p.id))
+          Object.assign(task(p.id), { status: 'active', progress_state: 'active', snoozed_date: null })
           add(
             p.id,
             p.step,
@@ -717,6 +831,9 @@ function apply(d: DataState, ...[command, p]: Mutation) {
           const s = step(p.id)
           check(d.active_timer_state?.micro_step_id !== s.id)
           s.is_deleted = true
+          bump(task(s.task_id))
+          if (s.status !== 'completed' || !d.micro_steps.some((x) => x.task_id === s.task_id && !x.is_deleted))
+            endStep(task(s.task_id), true)
           if (!s.split_group_id) break
           const first = d.micro_steps.find(
             (x) => !x.is_deleted && x.task_id === s.task_id && x.split_group_id === s.split_group_id,
@@ -735,21 +852,24 @@ function apply(d: DataState, ...[command, p]: Mutation) {
       settle(p)
       break
     case 'import_data': {
+      const liveTasks = new Set(p.tasks.filter((t) => !t.is_deleted).map((t) => t.id))
       const threads = p.thought_threads ?? []
       check(new Set(threads.map((thread) => thread.id)).size === threads.length)
       if ('theme' in p.settings) checkTheme(p.settings.theme)
       if ('idle_pause_min' in p.settings) checkIdlePause(p.settings.idle_pause_min)
       return {
         ...p,
+        tasks: p.tasks.map((t) => ({ ...t, ...continuityFields.parse(t) })),
         user_profile: { ...emptyProfile(), ...p.user_profile, pending_consolidation: null },
         material_library: (p.material_library ?? []).map(
-          ({ id, name, kind, summary, user_note, linked_goal_id, note_text, created_at, updated_at }) => ({
+          ({ id, name, kind, summary, user_note, linked_goal_id, linked_task_ids, note_text, created_at, updated_at }) => ({
             id,
             name,
             kind,
             summary,
             user_note,
             linked_goal_id,
+            linked_task_ids: linkedTaskIds(linked_task_ids, liveTasks),
             created_at,
             updated_at,
             persisted: true,
@@ -908,6 +1028,8 @@ export class BrowserStorageAdapter implements StorageAdapter {
     if (
       mutation[0] === 'import_data' ||
       mutation[0] === 'clear_business_data' ||
+      mutation[0] === 'commit_w1_single_task' ||
+      (mutation[0] === 'change' && mutation[1].kind === 'delete_parent') ||
       mutation[0].endsWith('_library_material')
     )
       syncBrowserLibrary(

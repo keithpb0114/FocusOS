@@ -124,16 +124,18 @@ export async function runHarnessLoop(
     exploreEnd = start + EXPLORE_DEADLINE_MS,
     end = start + TOTAL_BUDGET_MS
   const input = options.scope ?? createHarnessScope()
+  const continuing = spec.workflow === 'TASK_CONTINUE'
   const sources = input.sources
     .filter(
       (s) =>
         input.allowedSourceIds.has(s.id) &&
         (input.attachedSourceIds.has(s.id) ||
-          (input.allowLibraryAccess && s.persisted && s.availability !== 'missing')),
+          (!continuing && input.allowLibraryAccess && s.persisted && s.availability !== 'missing')),
     )
     .map((s) => ({ ...s }))
   const scope = {
     ...input,
+    allowLibraryAccess: !continuing && input.allowLibraryAccess,
     workflow: spec.workflow === 'CONSOLIDATE' ? undefined : spec.workflow,
     preloadedGuideTopics: [...(input.preloadedGuideTopics ?? []), ...(spec.preloadedGuideTopics ?? [])],
     sources,
@@ -145,7 +147,9 @@ export async function runHarnessLoop(
     budget = new ToolBudget(),
     seen = new Set(scope.preloadedGuideTopics.map(guideKey))
   const traceSteps: HarnessTraceEntry[] = []
-  const { messages, images } = initialMessages(spec, options, scope)
+  const tools = continuing ? harnessTools.filter(({function: tool}) =>
+    ['list_attached_files', 'read_attached_excerpt', 'search_attached_content'].includes(tool.name)) : harnessTools
+  const { messages, images } = initialMessages(spec, continuing ? { ...options, profile: undefined } : options, scope)
   const { signal, key, host } = options
   const isCancelled = () => signal?.aborted || options.cancelled?.()
   function check() {
@@ -170,6 +174,8 @@ export async function runHarnessLoop(
       calls.map(async (call, i) => {
         const parsed = callSchema.safeParse(call)
         if (!parsed.success) return failedTool('调用格式无效，请检查参数')
+        if (continuing && !tools.some((tool) => tool.function.name === parsed.data.function.name))
+          return failedTool('本轮仅限当前任务和明确授权资料')
         if (!host || !canUseTools || i >= 4 || budget.exhausted)
           return failedTool('本次不能继续查阅，请依据已有信息作答')
         try {
@@ -221,7 +227,7 @@ export async function runHarnessLoop(
         thinking: { type: 'enabled' },
         ...(spec.workflow === 'W2' && { reasoning_effort: 'low' }),
         messages: [...messages],
-        ...(host && exploring ? { tools: harnessTools } : { response_format: { type: 'json_object' } }),
+        ...(host && exploring && (!continuing || sources.length) ? { tools } : { response_format: { type: 'json_object' } }),
       }
       let response: unknown
       try {

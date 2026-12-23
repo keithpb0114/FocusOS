@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { reactStepSchema } from '../workflows/schemas'
 import { handoffProposalSchema, interactiveWidgetSchema } from '../workflows/widgets'
 import { storedStance, validThreadStance } from '../domain/threadStance'
+import { linkedTaskIds } from '../domain/context'
+import { checkTaskText, continuityFields } from '../domain/taskContinuity'
 import { emptyProfile } from '../domain/entities'
 import { hasSensitiveCredential, redactLocalPaths } from '../domain/memoryPrivacy'
 import type { Backup, DataState } from '../domain/entities'
@@ -42,6 +44,7 @@ const schema = z.object({
           kind: z.enum(['note', 'file', 'folder', 'archive', 'image']),
           user_note: z.string().max(120).optional(),
           linked_goal_id: id.nullish(),
+          linked_task_ids: z.array(id).optional(),
           summary: z.string(),
           note_text: z.string().max(20000).optional(),
           created_at: count.optional(),
@@ -131,6 +134,7 @@ const schema = z.object({
   tasks: z.array(
     z.object({
       ...baseline,
+      ...continuityFields.shape,
       expected_total_min: count
         .positive()
         .nullish()
@@ -234,12 +238,16 @@ function normalize(value: unknown): Backup {
     if ((t.goal_id && deletedGoals.has(t.goal_id)) || (t.stage_id && deletedStages.has(t.stage_id)))
       t.is_deleted = true
   const deletedTasks = new Set(d.tasks.filter((t) => t.is_deleted).map((t) => t.id))
+  const liveTasks = new Set(d.tasks.filter((t) => !t.is_deleted).map((t) => t.id))
+  for (const m of d.material_library)
+    if (m.linked_task_ids) m.linked_task_ids = linkedTaskIds(m.linked_task_ids, liveTasks)
   for (const s of d.micro_steps) if (deletedTasks.has(s.task_id)) s.is_deleted = true
   for (const s of d.micro_steps) if (s.status === 'running') s.status = 'paused'
   d.micro_steps.sort((a, b) => a.sort_order - b.sort_order)
   return { ...d, settings: { ...d.settings, disclosure_accepted: false } }
 }
 export function exportData(data: DataState, seconds = data.active_timer_state?.accumulated_sec ?? 0) {
+  checkTaskText(data.tasks)
   // Drop entire sensitive memory/chat records, never silently remove linked planning entities.
   const d = normalize({
     ...data,

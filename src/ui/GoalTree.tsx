@@ -18,8 +18,11 @@ import {
   MessageCircle,
   FolderOpen,
   RefreshCw,
+  Layers,
+  ArrowRight,
 } from 'lucide-react'
 import { motion, AnimatePresence } from 'motion/react'
+import { effectiveProgressState } from '../domain/taskContinuity'
 import { useWorkspace, type PlannerTab } from '../orchestrator/useFocusStore'
 import { DraftEditor, HealthSignalBanner } from './PlanCards'
 import { ThoughtChat } from './ThoughtChat'
@@ -137,10 +140,19 @@ function TaskCard({ taskId }: { taskId: string }) {
 
   if (!task || task.is_deleted) return null
 
-  const steps = w.data.micro_steps.filter((s) => s.task_id === task.id && !s.is_deleted)
+  const steps = w.data.micro_steps
+    .filter((s) => s.task_id === task.id && !s.is_deleted)
+    .sort((a, b) => a.sort_order - b.sort_order)
   const doneCount = steps.filter((s) => s.status === 'completed').length
   const nextStep = steps.find((s) => s.status !== 'completed')
   const pendingSplit = task.status === 'pending_split'
+  const progressState = effectiveProgressState(task, steps)
+  const isSegmentDone = !pendingSplit && progressState === 'segment_done'
+  const isCompleted = !pendingSplit && progressState === 'completed'
+  const isEmptyActive = !pendingSplit && progressState === 'active' && !nextStep
+  const outline = task.outline ?? []
+  const nextPlanned = outline.find((o) => o.status === 'planned')
+  const isSnoozedToday = task.snoozed_date === w.today
   const isTimerRunning = !!(w.data.active_timer_state && !w.waiting)
   const taskSignal = !isTimerRunning
     ? w.healthSignals.find((h) => h.entity === 'task' && h.entity_id === task.id)
@@ -169,18 +181,33 @@ function TaskCard({ taskId }: { taskId: string }) {
           ) : (
             <button
               type="button"
-              className="flex w-full items-center gap-2 bg-transparent p-0 text-left"
+              className="flex w-full flex-wrap items-center gap-2 bg-transparent p-0 text-left"
               style={{ color: 'var(--text-1)' }}
               onClick={() => setExpanded(!expanded)}
             >
               <span className="truncate text-[15px] font-medium">{task.title}</span>
-              {task.is_today_focus && (
+              {task.is_today_focus && !isCompleted && (
                 <span
                   className="inline-flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent-solid)' }}
                 >
                   <Star size={10} />
                   此刻
+                </span>
+              )}
+              {isSegmentDone && (
+                <span className="outline-status-pill status-planned flex-shrink-0">
+                  本段完成 · 待续
+                </span>
+              )}
+              {isCompleted && (
+                <span className="outline-status-pill status-done flex-shrink-0">
+                  已完成
+                </span>
+              )}
+              {isSnoozedToday && !isCompleted && (
+                <span className="home-folded-kind is-snoozed flex-shrink-0">
+                  今天先到这
                 </span>
               )}
               {pendingSplit ? (
@@ -191,6 +218,14 @@ function TaskCard({ taskId }: { taskId: string }) {
                 </span>
               )}
             </button>
+          )}
+          {!editingTitle && !expanded && nextPlanned && !isCompleted && (
+            <div className="subtle-text mt-0.5 flex items-center gap-1 truncate text-[12px]">
+              <Layers size={11} className="flex-shrink-0" style={{ color: 'var(--accent-solid)' }} />
+              <span className="truncate">
+                后续轮廓（{outline.filter((o) => o.status === 'planned').length} 段待续）：下段「{nextPlanned.title}」
+              </span>
+            </div>
           )}
         </div>
 
@@ -206,7 +241,7 @@ function TaskCard({ taskId }: { taskId: string }) {
             </button>
           ) : (
             <>
-              {nextStep && (
+              {nextStep ? (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -216,7 +251,18 @@ function TaskCard({ taskId }: { taskId: string }) {
                   <Play size={12} />
                   {nextStep.status === 'running' ? '回到此刻' : '开始'}
                 </button>
-              )}
+              ) : (isSegmentDone || isEmptyActive) ? (
+                <button
+                  type="button"
+                  className="btn btn-glass btn-sm"
+                  disabled={isTimerRunning || w.refining}
+                  onClick={() => w.selectHomeTask(task.id)}
+                >
+                  <Sparkles size={12} />
+                  {isSegmentDone ? '去此刻续拆' : '去此刻继续'}
+                  <ArrowRight size={12} />
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="icon-btn"
@@ -276,6 +322,50 @@ function TaskCard({ taskId }: { taskId: string }) {
                 >
                   {task.background_summary ? task.background_summary : '+ 添加背景备注'}
                 </button>
+              )}
+
+              {task.goal_note && (
+                <div className="subtle-text px-1 text-[12px]">
+                  目标方向：{task.goal_note}
+                </div>
+              )}
+
+              {outline.length > 0 && (
+                <div className="planner-outline-summary">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12px] font-medium" style={{ color: 'var(--text-2)' }}>
+                      <Layers size={12} style={{ color: 'var(--accent-solid)' }} />
+                      后续轮廓（{outline.length} 段）
+                    </span>
+                    {!isCompleted && !isTimerRunning && (
+                      <button
+                        type="button"
+                        className="inline-detail-link text-[12px]"
+                        onClick={() => w.selectHomeTask(task.id)}
+                      >
+                        去此刻查看或续拆
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {outline.map((o) => (
+                      <span key={o.id} className={`planner-outline-chip status-${o.status}`}>
+                        <span>
+                          {o.status === 'done'
+                            ? '✓'
+                            : o.status === 'in_progress'
+                              ? '●'
+                              : o.status === 'skipped'
+                                ? '—'
+                                : '○'}
+                        </span>
+                        <span className={o.status === 'done' || o.status === 'skipped' ? 'line-through opacity-75' : ''}>
+                          {o.title}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
               )}
 
               {steps.map((s) => (

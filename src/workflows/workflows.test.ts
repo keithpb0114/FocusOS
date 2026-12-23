@@ -63,7 +63,7 @@ describe('确定性帧契约', () => {
     expect(requestW1(task, true).allowed).toEqual(['action_card'])
     expect(requestW1(answerW1(answerW1(task, 'a', 'b'), 'c', 'd')).allowed).toEqual(['action_card'])
   })
-  it('首次卡住零问，后续先本地诊断', () => {
+  it('任何一次卡住均可空原因拆细或自然说明', () => {
     const task = {
       id: 't',
       goal_id: null,
@@ -85,7 +85,7 @@ describe('确定性帧契约', () => {
     }
     expect(requestW2(task, step)?.allowed).toEqual(['split_card'])
     step.stuck_count++
-    expect(requestW2(task, step)).toBeNull()
+    expect(requestW2(task, step).allowed).toEqual(['split_card'])
     expect(reasons).toHaveLength(4)
     expect(requestW2(task, step, reasons[0])?.context).toContain(reasons[0])
   })

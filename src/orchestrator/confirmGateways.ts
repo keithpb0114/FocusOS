@@ -1,10 +1,24 @@
 import { isEphemeralStancePayload } from '../domain/threadStance'
-import { hasMemoryCredential } from '../domain/memoryPrivacy'
+import {
+  checkTaskText,
+  mergeTaskOutline,
+  taskContinuationSnapshot,
+  type ContinueTask,
+} from '../domain/taskContinuity'
+import type {
+  DataState,
+  TaskContinuationSnapshot,
+  TaskDialogueMessage,
+  TaskOutlineItem,
+} from '../domain/entities'
+import { hasMemoryCredential, redactContext } from '../domain/memoryPrivacy'
 import { resolveStepBounds } from '../domain/entities'
 import type { GoalReplanSnapshot, TaskReplanSnapshot } from '../domain/entities'
 import type { StorageAdapter } from '../adapters/storageAdapter'
 import {
   validateStepBounds,
+  taskProposalSchema,
+  type TaskProposal,
   PLAN_STEP_LIMITS,
   frameSchema,
   type Frame,
@@ -20,6 +34,7 @@ import type { TimerService } from './timerService'
 export interface Draft {
   id?: string
   committedGoalId?: string
+  linkedMaterialIds?: string[]
   reason?: string
   card: Card | Detail
   skeleton?: Skeleton
@@ -150,6 +165,114 @@ export async function remember(db: StorageAdapter, note: MemoryNote, goalId?: st
   })
 }
 
+export interface TaskContinueDraft {
+  taskId: string
+  base_snapshot: TaskContinuationSnapshot
+  proposal: TaskProposal
+  messages: TaskDialogueMessage[]
+  memoryNote?: MemoryNote | null
+  externalDoneIds: string[]
+  pending?: boolean
+  committed?: boolean
+}
+export function continuationTask(data: DataState, id: string, base?: TaskContinuationSnapshot) {
+  const task = data.tasks.find((t) => t.id === id && !t.is_deleted)
+  if (!task || task.status === 'pending_split') throw new Error('任务已删除或尚未展开')
+  if (data.micro_steps.some((s) => s.task_id === id && s.id === data.active_timer_state?.micro_step_id))
+    throw new Error('请先暂停这项任务的计时')
+  if (base && JSON.stringify(taskContinuationSnapshot(data, task)) !== JSON.stringify(base))
+    throw new Error('任务已有新进展，请重新核对')
+  return task
+}
+export function continuationCommand(
+  data: DataState,
+  draft: TaskContinueDraft,
+  edited = draft.proposal,
+): ContinueTask {
+  checkTaskText([edited, draft.messages, draft.memoryNote])
+  const task = continuationTask(data, draft.taskId, draft.base_snapshot)
+  const proposal = taskProposalSchema.parse(edited)
+  if (proposal.kind !== draft.proposal.kind) throw new Error('修改类型已变化')
+  const base = {
+    id: task.id,
+    now: Date.now(),
+    base_snapshot: draft.base_snapshot,
+    messages: draft.messages,
+    ...('adjustment_note' in proposal &&
+      proposal.adjustment_note && { adjustment_note: redactContext(proposal.adjustment_note) }),
+  }
+  const current = task.outline ?? []
+  const remaining = draft.base_snapshot.remaining_step_ids.length
+  function withIds(
+    items: NonNullable<Extract<TaskProposal, { kind: 'update_outline' }>['outline']>,
+  ): TaskOutlineItem[] {
+    return items.map(({ id, title, status }) => {
+      if (id && !current.some((o) => o.id === id)) throw new Error('轮廓项已变化')
+      return { id: id ?? crypto.randomUUID(), title: redactContext(title), status }
+    })
+  }
+  let command: ContinueTask
+  if (proposal.kind === 'finish_task') {
+    if (draft.base_snapshot.progress_state === 'completed') throw new Error('任务已经完成')
+    command = { ...base, kind: proposal.kind }
+  } else if (proposal.kind === 'update_outline') {
+    command = {
+      ...base,
+      kind: proposal.kind,
+      outline: withIds(proposal.outline),
+      external_done_ids: draft.externalDoneIds,
+    }
+  } else {
+    if (proposal.kind === 'append_segment' ? remaining > 0 : !remaining)
+      throw new Error('请按最新剩余步骤重新核对')
+    validateStepBounds(proposal.steps, resolveStepBounds(data.execution_preferences))
+    const steps = proposal.steps.map((s) => ({
+      ...s,
+      id: crypto.randomUUID(),
+      title: redactContext(s.title),
+    }))
+    command = {
+      ...base,
+      kind: proposal.kind,
+      steps,
+      outline: proposal.outline && withIds(proposal.outline),
+      ...(proposal.kind === 'append_segment' && { target_outline_id: proposal.target_outline_id }),
+    }
+  }
+  mergeTaskOutline(current, command)
+  return command
+}
+export async function confirmTaskContinueProposal(
+  db: StorageAdapter,
+  timer: TimerService,
+  draft: TaskContinueDraft,
+  edited = draft.proposal,
+  exit: Exit = 'today',
+  current: () => boolean = () => true,
+) {
+  if (draft.pending || draft.committed) return
+  draft.pending = true
+  try {
+    const data = await db.load()
+    if (!current()) return
+    const command = continuationCommand(data, draft, edited)
+    if (exit === 'start' && timer.current) throw new Error('请先暂停当前计时')
+    await db.write('commit_continue_task', command)
+    draft.committed = true
+    if (current() && draft.memoryNote)
+      await remember(
+        db,
+        draft.memoryNote,
+        data.tasks.find((t) => t.id === draft.taskId)?.goal_id ?? undefined,
+      ).catch(() => {})
+    const first = 'steps' in command ? command.steps[0].id : undefined
+    if (current() && first && exit === 'start') await timer.start(first)
+    return first
+  } finally {
+    draft.pending = false
+  }
+}
+
 async function rememberConfirmed(db: StorageAdapter, draft: Draft, first: string) {
   const { card, source } = draft
   const note = card.memory_note
@@ -225,6 +348,11 @@ export async function confirmDraft(
       if (!card.title.trim()) throw new Error('请填写任务标题')
       await db.write(draft.target ? 'commit_expand_task' : 'commit_w1_single_task', {
         id: draft.target?.task_id ?? crypto.randomUUID(),
+        ...(!draft.target && {
+          goal_note: card.goal_note,
+          outline: card.outline,
+          linked_material_ids: draft.linkedMaterialIds,
+        }),
         title: card.title.trim(),
         background_summary: card.background_summary,
         steps,

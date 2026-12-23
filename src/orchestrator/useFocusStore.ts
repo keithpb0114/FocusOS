@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+import { homeTriageController } from './homeTriageController'
+import { checkTaskText, effectiveProgressState, isEligibleHomeTask, selectHomeCandidates, taskContinuationSnapshot, taskMessages } from '../domain/taskContinuity'
+import type { TaskOutlineItem, TaskContinuationSnapshot } from '../domain/entities'
 import type { ContextDrop, ContextSourceMeta, ContextTarget, LibraryEdit } from '../domain/context'
 import { resolveStepBounds, type ProfilePatch, type UserProfile } from '../domain/entities'
 import { planHealth, taskSnapshot, goalSnapshot, type PlanHealthSignal } from '../domain/planHealth'
@@ -59,12 +62,16 @@ import {
   correctBelief,
   requestReplanGoal,
   requestReplanTask,
+  TOTAL_BUDGET_MS,
   type HarnessTraceEntry,
   type HarnessActivity,
   answerW1,
   answerCoachW1,
   discussSkeletonW1,
   requestThoughtChat,
+  requestTaskContinue,
+  type TaskProposal,
+  type HomeSuggestion,
   type W1Protocol,
   beginW1,
   pickW1,
@@ -84,6 +91,7 @@ import {
 } from '../workflows'
 import {
   confirmDraft,
+  continuationTask, continuationCommand, confirmTaskContinueProposal, type TaskContinueDraft,
   remember,
   confirmReplanDraft,
   confirmReplanTaskDraft,
@@ -172,6 +180,7 @@ export const useFocusStore = createFocusStore(bridge, runtime)
 
 export { reasons }
 export type {
+  TaskContinueDraft, TaskProposal, HomeSuggestion,
   Draft,
   W1,
   Skeleton,
@@ -209,7 +218,25 @@ function cleanSuggestion<T>(value: T): T {
 
 type HintOrigin = { kind: 'planning' } | { kind: 'thought'; threadId: string }
 
+const emptyDialogue = {
+  taskContinueTaskId: null as string | null,
+  taskContinueSending: false,
+  taskContinuePending: false,
+  taskContinueActivity: null as HarnessActivity | null,
+  taskContinueReply: '',
+  taskContinueSuggestions: [] as string[],
+  taskContinueDraft: null as TaskContinueDraft | null,
+  taskContinueError: '',
+  taskContinueWarning: '',
+}
 const initial = {
+  ...emptyDialogue,
+  taskAttachmentTaskId: null as string | null,
+  taskSources: [] as ContextSourceMeta[],
+  homeVisible: false,
+  homeSuggestion: null as HomeSuggestion | null,
+  selectedTaskId: null as string | null,
+  justFinishedTaskId: null as string | null,
   dialogueProfileHint: null as { reason: string; patch: ProfilePatch; origin: HintOrigin } | null,
   consolidating: false,
   consolidationNotice: '',
@@ -275,6 +302,7 @@ export function isMainPlanningBusy(
     typeof initial,
     | 'loading'
     | 'refining'
+    | 'taskContinueDraft' | 'taskContinueSending' | 'taskContinuePending'
     | 'flow'
     | 'frame'
     | 'draft'
@@ -287,6 +315,7 @@ export function isMainPlanningBusy(
 ) {
   return (
     s.loading ||
+    s.taskContinueSending || s.taskContinuePending || !!s.taskContinueDraft ||
     s.refining ||
     s.pending ||
     !!s.replanGoalId ||
@@ -304,6 +333,7 @@ type Handoff = { threadId: string; mode: HandoffProposal['target_mode']; accepte
 function workspace(update: (state: Partial<typeof initial>) => void, get: () => typeof initial) {
   function set(patch: Partial<typeof initial>) {
     const before = get()
+    if (timer?.current || patch.composeOpen || patch.loading || patch.source) patch.justFinishedTaskId = null
     if (timer?.current && !timer.waiting && before.healthSignals.length) patch.healthSignals = []
     const after = { ...before, ...patch }
     const origin = after.dialogueProfileHint?.origin
@@ -325,8 +355,17 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       !patch.planningSources &&
       before.planningSources.length
     if (abandoned) patch.planningSources = []
+    // A native drop belongs to the displayed card, never the next recommendation or a W1/W2 flow.
+    const leftTask = before.taskAttachmentTaskId && !patch.taskSources && !after.taskContinueSending &&
+      (target.scope !== 'task_continue' || target.threadId !== before.taskAttachmentTaskId)
+    if (leftTask) {
+      patch.taskAttachmentTaskId = null
+      patch.taskSources = []
+    }
     update(patch)
+    triage.sync()
     if (abandoned) release(before.planningSources)
+    if (leftTask) release(before.taskSources)
     if (patch.activeContextTarget)
       void contextBridge
         .setDropTarget(patch.activeContextTarget)
@@ -340,12 +379,18 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         ? { scope: 'thought_thread', threadId: s.activeThreadId }
         : { scope: 'thought_draft' }
     if (s.page === '今日焦点') {
-      const selected = s.data.active_timer_state?.micro_step_id || s.selected
-      const focus = new Set(s.data.tasks.filter((t) => !t.is_deleted && t.is_today_focus).map((t) => t.id))
-      const hasStep = s.data.micro_steps.some(
-        (m) => !m.is_deleted && m.status !== 'completed' && (m.id === selected || focus.has(m.task_id)),
-      )
-      if (s.composeOpen || isMainPlanningBusy(s) || !hasStep) return { scope: 'planning' }
+      if (s.waiting || s.source || s.taskContinueSending || s.taskContinuePending) return { scope: 'none' }
+      if (s.composeOpen || s.flow || s.frame || s.draft || s.loading || s.target || s.replanGoalId || s.replanTaskId)
+        return { scope: 'planning' }
+      const active = s.data.active_timer_state?.micro_step_id
+      const running = active && s.data.micro_steps.find(m => m.id === active && !m.is_deleted)?.task_id
+      const selected = s.data.tasks.find(t => t.id === s.selectedTaskId && isEligibleHomeTask(t, s.data) &&
+        effectiveProgressState(t, s.data.micro_steps) !== 'completed')
+      const id = running || s.taskContinueDraft?.taskId || s.justFinishedTaskId || selected?.id ||
+        selectHomeCandidates(s.data, s.today, Date.now()).activeCandidates[0]?.task.id
+      if (!id) return { scope: 'planning' }
+      const task = s.data.tasks.find(t => t.id === id && isEligibleHomeTask(t, s.data))
+      return task && task.status !== 'pending_split' ? { scope: 'task_continue', threadId: id } : { scope: 'none' }
     }
     if (s.target) return { scope: 'planning' }
     return { scope: 'none' }
@@ -357,6 +402,65 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   let consolidationEpoch = 0
   let consentRevision = 0
   let weeklyTimer: ReturnType<typeof setTimeout> | undefined
+  const http = desktop ? new TauriHttpAdapter() : new ViteProxyHttpAdapter()
+  let homeWrites = 0
+  const triage = homeTriageController(
+    () => {
+      const s = get()
+      if (
+        !s.ready ||
+        !s.homeVisible ||
+        (typeof document !== 'undefined' && (document.hidden ||
+          (typeof document.hasFocus === 'function' && !document.hasFocus()))) ||
+        s.page !== '今日焦点' ||
+        s.settingsOpen ||
+        s.tourOpen ||
+        s.composeOpen ||
+        !s.hasKey ||
+        revoked ||
+        !s.data.settings.disclosure_accepted ||
+        homeWrites ||
+        s.waiting ||
+        timer.current ||
+        s.data.active_timer_state ||
+        s.pillFollowUp ||
+        s.card ||
+        s.guardState !== 'off' ||
+        s.justFinishedTaskId ||
+        s.selectedTaskId ||
+        isMainPlanningBusy(s) ||
+        s.thoughtSending ||
+        s.consolidating ||
+        s.taskSources.length ||
+        s.planningSources.length ||
+        s.planningInput ||
+        s.today !== toLocalDateString()
+      )
+        return null
+      const { activeCandidates } = selectHomeCandidates(s.data, s.today, Date.now())
+      return activeCandidates.length < 2
+        ? null
+        : {
+            today: s.today,
+            candidates: activeCandidates,
+            todayEffectiveMin: Math.floor(progress(s).duration() / 60),
+          }
+    },
+    {
+      http,
+      getKey: () => secrets.get(),
+      isDisclosureAccepted: async () => (await db.load()).settings.disclosure_accepted && !revoked,
+    },
+    (homeSuggestion) => update({ homeSuggestion }),
+  )
+  function homeWrite(action: () => Promise<void>) {
+    homeWrites++
+    triage.invalidate()
+    return action().finally(() => {
+      homeWrites--
+      triage.sync()
+    })
+  }
   let lastHealthCheck = 0
   let unlistenMaximized: (() => void) | undefined
   async function watchMaximized(session: number) {
@@ -410,11 +514,14 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   }
   function sourcesFor(target: ContextTarget) {
     const s = get()
+    if (target.scope === 'task_continue') return s.taskAttachmentTaskId === target.threadId ? s.taskSources : []
     if (target.scope === 'planning') return s.planningSources
     if (target.scope === 'thought_draft') return s.draftThoughtSources
     return target.threadId ? (s.thoughtSourcesByThread[target.threadId] ?? []) : []
   }
   function setSources(target: ContextTarget, rows: ContextSourceMeta[]) {
+    if (target.scope === 'task_continue' && target.threadId && sameTarget(target, get().activeContextTarget))
+      set({ taskAttachmentTaskId: target.threadId, taskSources: rows })
     if (target.scope === 'planning') set({ planningSources: rows })
     if (target.scope === 'thought_draft') set({ draftThoughtSources: rows })
     if (target.scope === 'thought_thread' && target.threadId) {
@@ -426,7 +533,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   }
   function allSources() {
     const s = get()
-    return [...s.planningSources, ...s.draftThoughtSources, ...Object.values(s.thoughtSourcesByThread).flat()]
+    return [...s.taskSources, ...s.planningSources, ...s.draftThoughtSources, ...Object.values(s.thoughtSourcesByThread).flat()]
   }
   // Each mounted scope owns one reference. A borrowed handoff is an ordinary planning reference.
   function release(rows: ContextSourceMeta[]) {
@@ -454,6 +561,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     set({ loading: false, activity: null })
   }
   function interruptLibrary(id?: string) {
+    if (id && (taskRequest?.sourceIds.has(id) || get().taskSources.some(m=>m.id===id))) resetTaskContext()
     const s = get()
     const library = s.allowLibraryAccess && s.data.material_library.some((m) => !id || m.id === id)
     const affected = (rows: ContextSourceMeta[]) => library || (!!id && rows.some((row) => row.id === id))
@@ -464,6 +572,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   function removeContextSource(id: string, target = get().activeContextTarget) {
     const rows = sourcesFor(target)
     if (!rows.some((s) => s.id === id)) return
+    if (target.scope === 'task_continue' && taskRequest) cancelTaskContinue()
     if (target.scope === 'planning') interruptPlanning()
     if (target.threadId && borrowing?.threadId === target.threadId && borrowing.ids.has(id))
       interruptPlanning()
@@ -484,6 +593,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       rows.flatMap((s) => (s.id !== id ? [s] : material ? [material] : []))
     const s = get()
     set({
+      taskSources: replace(s.taskSources),
       planningSources: replace(s.planningSources),
       draftThoughtSources: replace(s.draftThoughtSources),
       thoughtSourcesByThread: Object.fromEntries(
@@ -492,6 +602,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     })
   }
   function mount(target: ContextTarget, rows: ContextSourceMeta[]) {
+    if (target.scope === 'task_continue' && (get().taskContinueSending || rows.some(m => m.persisted)))
+      throw new Error('续推仅可添加本轮临时附件；关联资料请使用核对进展')
     const existing = sourcesFor(target)
     const next = [...new Map([...existing, ...rows].map((m) => [m.id, m])).values()]
     if (next.length > 8 || next.filter((m) => m.kind === 'image').length > 4)
@@ -586,7 +698,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       contextBridge,
       get().data,
       sources,
-      get().allowLibraryAccess,
+      spec.workflow !== 'TASK_CONTINUE' && get().allowLibraryAccess,
       { ...binding, workflow: spec.workflow === 'CONSOLIDATE' ? undefined : spec.workflow,
         preloadedGuideTopics: spec.preloadedGuideTopics },
       {
@@ -669,8 +781,13 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     const data = await db.load()
     data.settings.api_key = null
     await guard.sync(data)
+    const owner = get().taskContinueTaskId
+    if (owner && !data.tasks.some(t => t.id === owner && t.status !== 'pending_split' && isEligibleHomeTask(t, data)))
+      resetTaskContext()
     set({
       data,
+      ...(get().selectedTaskId && !data.tasks.some(t=>t.id===get().selectedTaskId && isEligibleHomeTask(t,data)) && {selectedTaskId:null}),
+      ...(get().justFinishedTaskId && !data.tasks.some(t=>t.id===get().justFinishedTaskId && isEligibleHomeTask(t,data) && effectiveProgressState(t,data.micro_steps)!=='active') && {justFinishedTaskId:null}),
       seconds: timer.seconds,
       waiting: timer.waiting,
       today: toLocalDateString(),
@@ -687,6 +804,12 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       } finally {
         await refresh()
       }
+    })
+  }
+  function mutateHome(action: () => Promise<void>, reset = false) {
+    return homeWrite(() => {
+      if (reset) resetTaskContext()
+      return mutate(action)
     })
   }
   function stopMain() {
@@ -779,6 +902,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   ) {
     if (get().loading || get().pending) return
     const before = get()
+    const linkedMaterialIds = before.planningSources.filter(m=>m.persisted).map(m=>m.id)
     const snapshotFrame =
       revision?.snapshot.card ??
       (before.frame?.type === 'skeleton_card'
@@ -829,7 +953,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         spec,
         key ?? '',
         controller,
-        get().planningSources,
+        source ? [] : get().planningSources,
         { boundTaskId: taskId, boundGoalId: goalId, reviewedAt: review?.reviewed_at },
         (activity) => {
           if (token === generation) set({ activity })
@@ -857,6 +981,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
               source,
               reason,
               mode: spec.mode,
+              linkedMaterialIds,
               skeleton: flow?.skeleton,
               target,
             }
@@ -1005,10 +1130,6 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     await db.write('save_execution_preferences', next)
     set({ data: { ...get().data, execution_preferences: next } })
   }
-  async function count(key: string) {
-    const p = prefs()
-    await savePreferences({ ...p, resistance: { ...p.resistance, [key]: (p.resistance[key] ?? 0) + 1 } })
-  }
   function stopThought(discard: boolean) {
     const pending = sending
     if (!pending || (!discard && pending.committed)) return
@@ -1101,6 +1222,280 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     const key = await secrets.get()
     if (!key?.trim()) throw new Error('请先在设置中心保存 DeepSeek API Key')
     return key
+  }
+  let taskRequest: {
+    controller: AbortController
+    sourceIds: Set<string>
+    committed: boolean
+  } | null = null
+  function setTaskAttachmentTarget(taskId: string | null) {
+    if (taskId === get().taskAttachmentTaskId) return
+    const target = get().activeContextTarget
+    if (taskId && (target.scope !== 'task_continue' || target.threadId !== taskId)) return
+    const rows = get().taskSources
+    set({ taskAttachmentTaskId: taskId, taskSources: [] })
+    if (!taskId && target.scope === 'task_continue') renewTarget()
+    release(rows)
+  }
+  function cancelTaskContinue(force = false) {
+    if (!force && (get().taskContinuePending || taskRequest?.committed)) return
+    taskRequest?.controller.abort()
+    taskRequest = null
+    set({ ...emptyDialogue })
+  }
+  function resetTaskContext() {
+    cancelTaskContinue(true)
+    setTaskAttachmentTarget(null)
+  }
+  async function sendTaskMessage(
+    taskId: string,
+    text: string,
+    options: { checkLinkedMaterials?: boolean } = {},
+  ): Promise<boolean> {
+    const state = get()
+    const checkLinked = !!options.checkLinkedMaterials
+    const input = text.trim() || (checkLinked ? '帮我看看最新进展' : '')
+    if (
+      !input ||
+      taskRequest ||
+      state.taskContinuePending ||
+      (state.taskContinueDraft && state.taskContinueTaskId !== taskId) ||
+      state.waiting ||
+      guard.locked ||
+      isMainPlanningBusy({ ...state, taskContinueDraft: null }) ||
+      state.composeOpen
+    )
+      return false
+    const request = {
+      controller: new AbortController(),
+      sourceIds: new Set<string>(),
+      committed: false,
+    }
+    taskRequest = request
+    const current = () => taskRequest === request && !request.controller.signal.aborted && !revoked
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    const attached = state.taskAttachmentTaskId === taskId ? state.taskSources : []
+    set({ ...emptyDialogue, taskContinueTaskId: taskId, taskContinueSending: true })
+    try {
+      checkTaskText(text)
+      const prepared = await enqueueResult(async () => {
+        const data = await db.load()
+        const task = continuationTask(data, taskId)
+        const key = await chatKey(data.settings.disclosure_accepted)
+        if (!current()) return
+        const base_snapshot = taskContinuationSnapshot(data, task)
+        const linked = checkLinked
+          ? data.material_library.filter((m) => m.persisted && m.linked_task_ids?.includes(taskId))
+          : []
+        const notices = new Set<string>()
+        if (checkLinked && !linked.length) notices.add('这件事还没有关联资料，本次只能依据记录和本轮附件。')
+        if (linked.some((m) => m.availability !== 'ready'))
+          notices.add('部分资料已失效，请重新关联；本次未查阅这些资料。')
+        const sources: ContextSourceMeta[] = []
+        let images = 0
+        for (const m of [...attached, ...linked]) {
+          if (request.sourceIds.has(m.id)) continue
+          const persisted = data.material_library.some((row) => row.id === m.id)
+          if (persisted !== m.persisted || (m.persisted && (!checkLinked || m.availability !== 'ready')))
+            continue
+          if (sources.length === 8 || (m.kind === 'image' && images >= 4)) {
+            notices.add('一次最多查阅 8 份资料、4 张图片，超出部分未查阅。')
+            continue
+          }
+          if (m.kind === 'image') images++
+          request.sourceIds.add(m.id)
+          sources.push(m)
+        }
+        const warning = [...notices].join('')
+        set({ taskContinueWarning: warning })
+        const spec = requestTaskContinue(data, task, input, Date.now(), checkLinked)
+        if (warning) spec.context += '\n[本轮授权限制]' + warning
+        return { key, sources, spec, base_snapshot, data }
+      })
+      if (!prepared || !current()) return false
+      const { key, sources, spec, base_snapshot, data } = prepared
+      // The same turn budget covers preloading persisted excerpts, not just the model loop.
+      deadline = setTimeout(() => request.controller.abort(), TOTAL_BUDGET_MS)
+      const harness = await harnessOptions(
+        contextBridge,
+        data,
+        sources,
+        false,
+        { workflow: 'TASK_CONTINUE', boundTaskId: taskId, checkLinkedMaterials: checkLinked },
+        {
+          key,
+          signal: request.controller.signal,
+          onActivity: (taskContinueActivity) => {
+            if (current()) set({ taskContinueActivity })
+          },
+        },
+      )
+      if (!current()) return false
+      const { frame, evidenceWarning } = await client.runHarness(spec, harness)
+      clearTimeout(deadline)
+      if (!current() || frame.type !== 'task_continue_reply') return false
+      const reply = cleanSuggestion(frame)
+      const now = Date.now()
+      const messages = taskMessages(
+        [
+          { id: crypto.randomUUID(), role: 'user', content: input, created_at: now },
+          { id: crypto.randomUUID(), role: 'assistant', content: reply.reply, created_at: now },
+        ],
+        true,
+      )
+      return await enqueueResult(async () => {
+        const latest = await db.load()
+        if (!current() || !latest.settings.disclosure_accepted) return false
+        const task = continuationTask(latest, taskId, base_snapshot)
+        const result = {
+          taskContinueReply: reply.reply,
+          taskContinueSuggestions: reply.suggestions,
+          taskContinueWarning: [get().taskContinueWarning, evidenceWarning].filter(Boolean).join(' '),
+        }
+        if (reply.proposal) {
+          const proposal = reply.proposal
+          const externalDoneIds =
+            proposal.kind === 'update_outline'
+              ? proposal.outline.flatMap((o) =>
+                  o.id &&
+                  o.status === 'done' &&
+                  task.outline?.some((old) => old.id === o.id && old.status !== 'done')
+                    ? [o.id]
+                    : [],
+                )
+              : []
+          const draft: TaskContinueDraft = {
+            taskId,
+            base_snapshot,
+            proposal,
+            messages,
+            externalDoneIds,
+            memoryNote: reply.memory_note,
+          }
+          continuationCommand(latest, draft)
+          set({ ...result, taskContinueDraft: draft })
+        } else {
+          const prev = task.task_messages ?? []
+          await db.write('save_task_messages', { id: taskId, messages, expected_messages: prev })
+          // SQLite writes are not abortable. Roll back only our own pair before releasing the serial queue.
+          if (!current()) {
+            await db.write('save_task_messages', {
+              id: taskId,
+              restore: true,
+              messages: prev,
+              expected_messages: [...prev, ...messages].slice(-8),
+            })
+            await refresh()
+            return false
+          }
+          request.committed = true
+          set(result)
+          if (reply.memory_note && current())
+            await remember(db, reply.memory_note, task.goal_id ?? undefined).catch(() => {})
+          await refresh()
+        }
+        return true
+      })
+    } catch (error) {
+      if (taskRequest === request)
+        set({ taskContinueError: request.controller.signal.aborted ? '续推超时，请稍后重试' : String(error) })
+      return false
+    } finally {
+      clearTimeout(deadline)
+      if (taskRequest === request) {
+        taskRequest = null
+        set({ taskContinueSending: false, taskContinueActivity: null })
+        if (get().taskAttachmentTaskId === taskId) setTaskAttachmentTarget(null)
+      } else release(attached)
+    }
+  }
+  function confirmContinuation(draft: TaskContinueDraft, edited = draft.proposal, exit: Exit = 'today') {
+    const current = () => get().taskContinueDraft === draft && !revoked
+    if (!current() || get().taskContinuePending || draft.pending || draft.committed)
+      return Promise.resolve(false)
+    set({ taskContinuePending: true, taskContinueError: '' })
+    return enqueueResult(async () => {
+      try {
+        if (!current() || guard.locked || timer.waiting) return false
+        const first = await confirmTaskContinueProposal(db, timer, draft, edited, exit, current)
+        if (current() && draft.committed) {
+          const latest = await db.load()
+          if (!current()) return true
+          const task = latest.tasks.find(t => t.id === draft.taskId && isEligibleHomeTask(t, latest))
+          if (!task) { resetTaskContext(); return true }
+          const done = effectiveProgressState(task, latest.micro_steps) === 'completed'
+          set({
+            taskContinueDraft: null,
+            selected: first ?? '',
+            selectedTaskId: done ? null : draft.taskId,
+            justFinishedTaskId: done ? draft.taskId : null,
+            pillFollowUp: null,
+          })
+        }
+        return !!draft.committed
+      } catch (error) {
+        if (current())
+          set({ taskContinueError: String(error), ...(draft.committed && { taskContinueDraft: null }) })
+        return false
+      } finally {
+        await refresh()
+      }
+    }).finally(() => {
+      if (get().taskContinueTaskId === draft.taskId) set({ taskContinuePending: false })
+    })
+  }
+  function selectHomeTask(taskId: string | null) {
+    const s = get()
+    if (s.waiting || timer.current || guard.locked || isMainPlanningBusy(s) || s.composeOpen) return false
+    if (taskId && !s.data.tasks.some((t) => t.id === taskId && isEligibleHomeTask(t, s.data))) return false
+    set({
+      selectedTaskId: taskId,
+      justFinishedTaskId: null,
+      selected: '',
+      pillFollowUp: null,
+      ...locationFor('今日焦点'),
+      settingsOpen: false,
+    })
+    resetTaskContext()
+    return true
+  }
+  function snoozeTaskForToday(id: string, snoozed = true) {
+    if (get().waiting || timer.current || isMainPlanningBusy(get())) return Promise.resolve()
+    return homeWrite(() => {
+      set({ selectedTaskId: null, justFinishedTaskId: null, selected: '', pillFollowUp: null })
+      resetTaskContext()
+      return mutate(() =>
+        db.write('snooze_task_for_today', { id, snoozed_date: snoozed ? toLocalDateString() : null }),
+      )
+    })
+  }
+  function updateTaskOutline(
+    id: string,
+    items: (TaskOutlineItem | { title: string; id?: never; status?: 'planned' })[],
+    base_snapshot: TaskContinuationSnapshot,
+    restore_ids: string[] = [],
+  ) {
+    return homeWrite(() =>
+      mutate(async () => {
+        const outline: TaskOutlineItem[] = items.map((o) =>
+          o.id === undefined ? { id: crypto.randomUUID(), title: o.title, status: 'planned' } : o,
+        )
+        await db.write('commit_continue_task', {
+          id,
+          kind: 'update_outline',
+          now: Date.now(),
+          base_snapshot,
+          outline,
+          restore_ids,
+        })
+        if (base_snapshot.progress_state === 'segment_done' && get().page === '今日焦点') {
+          const latest = await db.load()
+          const task = latest.tasks.find(t => t.id === id && isEligibleHomeTask(t, latest))
+          if (task && effectiveProgressState(task, latest.micro_steps) === 'completed')
+            set({ selected: '', selectedTaskId: null, justFinishedTaskId: id, pillFollowUp: null })
+        }
+      }),
+    )
   }
   function clearPlanningHint() {
     return get().dialogueProfileHint?.origin.kind === 'planning' ? { dialogueProfileHint: null } : {}
@@ -1459,7 +1854,6 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   async function askCard(view: CardState, reason = '') {
     if (view.loading || view.draft) return
     const spec = splitSpec(view.id, reason)
-    if (!spec) return
     cardRequest?.controller.abort()
     const controller = new AbortController()
     cardRequest = { view, controller }
@@ -1514,20 +1908,12 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           await bridge.openMain()
         } else if (p.action === 'ask' || p.action === 'reason') {
           if (view.mode !== 'split' || view.loading || view.draft) return
-          const reason = reasons.find((r) => p.reason?.startsWith(r))
-          if (reason && view.reason !== reason) {
-            await count(reason)
-            view.reason = reason
-          }
+          view.reason = p.reason ?? ''
           if (p.action === 'ask') void askCard(view, p.reason)
         } else {
           if (p.action === 'cancel') cardRequest?.controller.abort()
           const notice = await guard.choose(get().data, p.action)
           if (notice) showNotice(view.id, notice)
-          if (p.action === 'stuck' && view.mode === 'choice' && guard.card?.mode === 'split') {
-            await count('走神拉回后卡住')
-            void askCard(guard.card)
-          }
         }
       } catch (e) {
         view.error = String(e)
@@ -1565,7 +1951,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     const frame = checkpoint.frame
     const restored =
       frame?.type === 'action_card' || frame?.type === 'goal_detail_card'
-        ? { id: crypto.randomUUID(), card: frame, skeleton: previous?.skeleton, mode: flow.pace }
+        ? { id: crypto.randomUUID(), card: frame, skeleton: previous?.skeleton, mode: flow.pace,
+            linkedMaterialIds:get().planningSources.filter(m=>m.persisted).map(m=>m.id) }
         : null
     set({
       ...clearPlanningHint(),
@@ -1714,6 +2101,13 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       thoughtDraft: '关于「' + item.title + '」，' + latest.detail + '我想先理一理，看看哪里最难开始。',
     })
   }
+  async function markFinished(id:string) {
+    const data = await db.load()
+    const taskId = data.micro_steps.find(s=>s.id === id)?.task_id
+    const task = data.tasks.find(t=>t.id === taskId)
+    if (task && effectiveProgressState(task,data.micro_steps)!=='active')
+      set({selected:'',justFinishedTaskId:task.id})
+  }
   async function finishRunning(id: string) {
     if (get().source === id) cancel()
     await timer.pause(true)
@@ -1732,11 +2126,12 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     )
     set({
       selected: next?.id ?? '',
+      justFinishedTaskId: next ? null : completed.task_id,
       pillFollowUp: {
         id: target.id,
         title: target.title,
         theme: data.settings.theme,
-        mode: next ? 'next_prompt' : 'all_done',
+        mode: next ? 'next_prompt' : data.tasks.find(t=>t.id === completed.task_id)?.progress_state === 'segment_done' ? 'segment_done' : 'all_done',
         completed_title: completed.title,
         est_minutes: next?.est_minutes,
         seconds,
@@ -1770,9 +2165,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     return mutate(async () => {
       if (timer.current?.micro_step_id !== p.id || timer.waiting) return
       if (p.action === 'stuck') {
-        await count('普通卡住')
         await guard.split(get().data, p.id)
-        if (guard.card) void askCard(guard.card)
       } else if (p.action === 'complete') await finishRunning(p.id)
       else if (p.action === 'pause') {
         if (get().source === p.id) cancel()
@@ -1801,6 +2194,25 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
   }
   return {
     ...initial,
+    sendTaskMessage,
+    cancelTaskContinue: () => {
+      cancelTaskContinue()
+      setTaskAttachmentTarget(null)
+    },
+    confirmTaskContinueProposal: confirmContinuation,
+    updateTaskOutline,
+    setTaskAttachmentTarget,
+    selectHomeTask,
+    snoozeTaskForToday,
+    setHomeVisible: (homeVisible: boolean) => {
+      if (!homeVisible) triage.invalidate()
+      set({ homeVisible })
+    },
+    acceptHomeSuggestion: (suggestion: HomeSuggestion) => {
+      const id = triage.take(suggestion)
+      return !!id && selectHomeTask(id)
+    },
+    dismissHomeSuggestion: (suggestion: HomeSuggestion) => { triage.take(suggestion, true) },
     saveUserProfile: (patch: Partial<UserProfile>) => mutate(() => writeProfile(patch), true),
     consolidateProfileAndMemories,
     applyConsolidation,
@@ -1878,6 +2290,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         set({ error: '请先完成或取消当前规划，再开启新规划' })
         return false
       }
+      setTaskAttachmentTarget(null)
       set({
         ...locationFor('今日焦点'),
         settingsOpen: false,
@@ -1947,7 +2360,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         setTimeout(() => URL.revokeObjectURL(link.href), 1000)
       }),
     restore(text: string) {
-      return mutate(async () => {
+      return mutateHome(async () => {
         const backup = parseBackup(text)
         try {
           await secrets.clear()
@@ -1961,8 +2374,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         await db.write('import_data', backup)
         revoked = true
         await timer.recover()
-        set({ selected: '', error: '已导入。请重新配置 API Key 并确认联网披露。' })
-      })
+        set({ selected: '', selectedTaskId: null, justFinishedTaskId: null, error: '已导入。请重新配置 API Key 并确认联网披露。' })
+      }, true)
     },
     init() {
       const session = windowSession
@@ -1980,7 +2393,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         }
         timer = new TimerService(db, bridge)
         client = new DeepSeekClient({
-          http: desktop ? new TauriHttpAdapter() : new ViteProxyHttpAdapter(),
+          http,
           isDisclosureAccepted: async () => {
             const accepted = (await db.load()).settings.disclosure_accepted
             return accepted && !revoked
@@ -2013,6 +2426,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       })
     },
     dispose() {
+      set({homeVisible:false})
+      resetTaskContext()
       windowSession++
       clearTimeout(weeklyTimer)
       consolidationEpoch++
@@ -2035,9 +2450,9 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           await publish()
         }
       }),
-    minimizeWindow: () => bridge.minimizeWindow(),
+    minimizeWindow: () => { set({homeVisible:false}); return bridge.minimizeWindow() },
     toggleMaximizeWindow: () => bridge.toggleMaximizeWindow(),
-    hideMainWindow: () => bridge.hideMainWindow(),
+    hideMainWindow: () => { set({homeVisible:false}); return bridge.hideMainWindow() },
     setSettingsOpen: (settingsOpen: boolean) => set({ settingsOpen }),
     navigate(page: Page) {
       const s = get()
@@ -2052,7 +2467,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     dismiss: () => set({ error: '' }),
 
     quickStart: (title: string) =>
-      mutate(async () => {
+      mutateHome(async () => {
         if (!title.trim()) throw new Error('请输入任务标题')
         if (timer.current) throw new Error('请先暂停当前计时')
         if (isMainPlanningBusy(get())) throw new Error('请先完成或取消当前草案')
@@ -2065,25 +2480,31 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           est_minutes: 3,
         })
         await timer.start(stepId)
-        set({ ...locationFor('今日焦点'), selected: stepId, composeOpen: false })
+        set({ ...locationFor('今日焦点'), selected: stepId, selectedTaskId: null, composeOpen: false })
       }),
     start: (id: string) =>
-      mutate(async () => {
+      mutateHome(async () => {
         if (isMainPlanningBusy(get())) throw new Error('请先完成或取消当前规划，再开始计时')
         if (get().planningSources.length) resetPlanning()
         await timer.start(id)
-        set({ ...locationFor('今日焦点'), selected: id, composeOpen: false })
+        const selectedTaskId = get().data.micro_steps.find(s => s.id === id)?.task_id ?? null
+        set({ ...locationFor('今日焦点'), selected: id, selectedTaskId, composeOpen: false })
       }),
     pause: () => mutate(() => timer.pause()),
     complete: (id: string) =>
-      mutate(async () => {
+      mutateHome(async () => {
         if (timer.current?.micro_step_id === id) return finishRunning(id)
         else await db.write('change', { kind: 'complete', id, at: Date.now() })
         await boost(id)
         set({ selected: '' })
+        await markFinished(id)
       }),
-    change: (p: Change) =>
-      mutate(async () => {
+    change: (p: Change) => homeWrite(() => {
+      const affectedTasks = () => get().data.tasks.filter(t => p.kind === 'delete_parent' &&
+        (p.parent === 'goal' ? t.goal_id : p.parent === 'stage' ? t.stage_id : t.id) === p.id)
+      if (p.kind === 'delete_parent' && affectedTasks().some(t =>
+        t.id === get().taskContinueTaskId || t.id === get().taskAttachmentTaskId)) resetTaskContext()
+      return mutate(async () => {
         if (p.kind === 'delete') {
           if (get().source === p.id) cancel()
           if (timer.current?.micro_step_id === p.id) await timer.pause()
@@ -2092,13 +2513,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           set({ pillFollowUp: null })
         if (p.kind === 'delete_parent') {
           const { data, source, target } = get()
-          const children = new Set(
-            data.tasks
-              .filter(
-                (t) => (p.parent === 'goal' ? t.goal_id : p.parent === 'stage' ? t.stage_id : t.id) === p.id,
-              )
-              .map((t) => t.id),
-          )
+          const children = new Set(affectedTasks().map(t => t.id))
           const inside = (id?: string) => data.micro_steps.some((s) => s.id === id && children.has(s.task_id))
           if (inside(timer.current?.micro_step_id)) {
             await timer.pause()
@@ -2114,10 +2529,14 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           if (inside(get().selected)) set({ selected: '' })
         }
         await db.write('change', p)
-        if (p.kind === 'complete') await boost(p.id)
-      }),
+        if (p.kind === 'complete') {
+          await boost(p.id)
+          await markFinished(p.id)
+        }
+      })
+    }),
     add: (id: string, title: string) =>
-      mutate(async () => {
+      mutateHome(async () => {
         await db.write('change', {
           kind: 'add',
           id,
@@ -2126,6 +2545,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         set({ pillFollowUp: null })
       }),
     saveKey: (key: string) => {
+      if (!key.trim()) { triage.invalidate(); set({hasKey:false}); resetTaskContext() }
       const revision = consentRevision
       return mutate(async () => {
         key = key.trim()
@@ -2142,6 +2562,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       const revision = ++consentRevision
       if (!value) {
         revoked = true
+        triage.invalidate()
+        resetTaskContext()
         consolidationEpoch++
       }
       return mutate(async () => {
@@ -2151,13 +2573,13 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
     },
     clearLogs: () => mutate(() => db.write('clear_debug_logs')),
     clear() {
-      return mutate(async () => {
+      return mutateHome(async () => {
         resetThoughts()
         resetPlanning()
         await guard.reset()
         await timer.clear()
-        set({ selected: '' })
-      })
+        set({ selected: '', selectedTaskId: null, justFinishedTaskId: null })
+      }, true)
     },
     cancel,
     begin(
@@ -2167,6 +2589,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       protocol: W1Protocol = 'v2',
     ) {
       if (isMainPlanningBusy(get())) return Promise.resolve()
+      setTaskAttachmentTarget(null)
       set({ composeMode: mode, planningInput: input })
       return advance(beginW1(mode, input, pace, protocol))
     },
@@ -2213,12 +2636,14 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         : requestExpandStage(goal, stage, data.stages, prefs(), data.ai_memories, extra)
       return ask(spec, null, { target: { goal_id, stage_id, task_id } })
     },
-    chooseReason: (reason: string) =>
-      enqueue(async () => {
-        if (!get().source || get().reason === reason || !reasons.includes(reason)) return
-        await count(reason)
-        set({ reason })
-      }),
+    openSplit: (id: string) => {
+      const s = get()
+      if (guard.locked || s.waiting || isMainPlanningBusy(s) ||
+          !s.data.micro_steps.some(m => m.id === id && !m.is_deleted && m.status !== 'completed')) return false
+      set({ source: id, reason: '', error: '' })
+      return true
+    },
+    chooseReason: (reason: string) => { if (get().source && !get().loading) set({reason}) },
     split: async (id: string, reason = '') => {
       let request: RequestSpec | null = null
       const started = generation
@@ -2226,7 +2651,7 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
         if (started !== generation) return
         const { data, loading, source, target } = get()
         if (
-          loading ||
+          loading || get().draft || get().waiting ||
           guard.locked ||
           target ||
           get().pending ||
@@ -2234,17 +2659,8 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
           !data.micro_steps.some((s) => s.id === id && !s.is_deleted && s.status !== 'completed')
         )
           return
-        const token = generation
-        set({ source: id })
-        const choice = reasons.find((r) => reason.startsWith(r))
-        if (choice && get().reason !== choice) {
-          await count(choice)
-          if (token !== generation) return
-          set({ reason: choice })
-        } else if (!reason && source !== id) await count('普通卡住')
-        if (token !== generation || get().source !== id || get().pending) return
+        set({ source: id, reason })
         request = splitSpec(id, reason)
-        if (!request) set({ source: id, error: '' })
       })
       if (request && generation === started && get().source === id && !guard.locked)
         await ask(request, null, { source: id, reason })
@@ -2255,18 +2671,25 @@ function workspace(update: (state: Partial<typeof initial>) => void, get: () => 
       set({ loading: false, refining: false, pending: true })
       return mutate(async () => {
         if (get().draft !== draft) return
+        if (draft.linkedMaterialIds)
+          draft.linkedMaterialIds = draft.linkedMaterialIds.filter(id=>get().planningSources.some(m=>m.persisted && m.id===id))
         if (editedCard && editedCard.type === draft.card.type)
           draft.card = { ...editedCard, memory_note: draft.card.memory_note }
         try {
           const id = await confirmDraft(db, timer, draft, exit)
-          if (id)
+          if (id) {
+            const selectedTaskId = exit === 'today' || exit === 'start'
+              ? (await db.load()).micro_steps.find(step => step.id === id && !step.is_deleted)?.task_id ?? null
+              : null
             set({
               ...locationFor(exit === 'later' ? '目标清单' : '今日焦点'),
               ...(exit === 'later' && {
                 plannerTab: draft.card.type === 'goal_detail_card' || draft.target ? 'goals' : 'tasks',
               }),
               selected: exit === 'later' ? '' : id,
+              selectedTaskId, justFinishedTaskId: null,
             })
+          }
         } finally {
           if (draft.committed) resetPlanning()
         }

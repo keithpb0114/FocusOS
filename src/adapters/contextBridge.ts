@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { Inflate } from 'fflate'
-import type { ContextSourceMeta, ContextTarget, ContextExcerpt, LibraryEdit } from '../domain/context'
+import { linkedTaskIds, type ContextSourceMeta, type ContextTarget, type ContextExcerpt, type LibraryEdit } from '../domain/context'
 import { redactContext } from '../domain/memoryPrivacy'
 
 const KiB = 1024,
@@ -457,6 +457,7 @@ export function browserMaterial(edit: LibraryEdit, old?: ContextSourceMeta): Con
   ensure(m.name.trim())
   m.user_note = redactContext(edit.user_note ?? old?.user_note ?? '').slice(0, 120)
   m.linked_goal_id = edit.linked_goal_id === undefined ? old?.linked_goal_id : edit.linked_goal_id
+  m.linked_task_ids = linkedTaskIds(edit.linked_task_ids ?? old?.linked_task_ids)
   m.created_at = old?.created_at ?? m.created_at
   if (m.kind === 'paste' || m.kind === 'note') {
     m.kind = 'note'

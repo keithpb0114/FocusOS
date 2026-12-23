@@ -90,6 +90,7 @@ fn split_generations_ack_and_replan_preserve_ledger() {
     }
     let d = snapshot(&db);
     assert_eq!(d["tasks"][0]["split_event_count"], 2);
+    assert_eq!(d["tasks"][0]["plan_revision"], 5);
     assert_eq!(d["tasks"][0]["expected_total_min"], 10);
     let ack =
         json!({"id":"task","now":50000,"expected_baseline_at":d["tasks"][0]["replan_baseline_at"]});
@@ -104,6 +105,7 @@ fn split_generations_ack_and_replan_preserve_ledger() {
     let done = snapshot(&db);
     assert_eq!(done["step_sessions"], d["step_sessions"]);
     assert_eq!(done["tasks"][0]["expected_total_min"], 11);
+    assert_eq!(done["tasks"][0]["plan_revision"], 7);
     assert_eq!(done["tasks"][0]["replan_count"], 1);
     assert_eq!(done["tasks"][0]["stalled_replan_streak"], 0);
     let next = task_snapshot(&db.0.lock().unwrap(), "task").unwrap();
@@ -417,6 +419,58 @@ fn review_week_observation_and_durable_progress_reset() {
     }
 }
 #[test]
+fn external_material_identity_is_local_and_requires_explicit_relink() {
+    let c = setup().0.into_inner().unwrap();
+    c.execute_batch("ALTER TABLE material_library DROP COLUMN source_identity")
+        .unwrap();
+    let db = init(init(c).unwrap().0.into_inner().unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "old").unwrap();
+    let path = file.canonicalize().unwrap();
+    let mut meta = json!({"id":"local","kind":"file","name":"note.txt","source_path":path});
+    db.write(|c| put_material(c, &meta, false)).unwrap();
+    // A pre-migration path is not evidence of what was originally selected.
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["availability"],
+        "missing"
+    );
+    meta["source_identity"] = json!(context::source_identity(&path).unwrap().1);
+    db.write(|c| put_material(c, &meta, false)).unwrap();
+    let mut backup = snapshot(&db);
+    let row = &mut backup["material_library"][0];
+    assert_eq!(row["availability"], "ready");
+    assert!(row.get("source_identity").is_none() && row.get("source_path").is_none());
+    std::fs::write(&file, "in-place edit").unwrap();
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["availability"],
+        "ready"
+    );
+    let moved = dir.join("moved.txt");
+    std::fs::rename(&file, &moved).unwrap();
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["availability"],
+        "missing"
+    );
+    std::fs::rename(&moved, &file).unwrap();
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["availability"],
+        "missing"
+    );
+    db.write(|c| put_material(c, &meta, false)).unwrap();
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["availability"],
+        "ready"
+    );
+    backup["material_library"][0] = meta;
+    db.write(|c| import_data(c, &backup)).unwrap();
+    let stored = material(&db.0.lock().unwrap(), "local").unwrap().unwrap();
+    assert!(stored["source_identity"].is_null() && stored["source_path"].is_null());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn profile_and_material_import_cannot_restore_authority() {
     let db = setup();
     let mut d = snapshot(&db);
@@ -454,6 +508,272 @@ fn profile_and_material_import_cannot_restore_authority() {
     assert_eq!(data["user_profile"]["coach_tone"], "warm");
 }
 
+fn continuation(db: &Db, kind: &str) -> Value {
+    let (base, _) = continuation_snapshot(&db.0.lock().unwrap(), "task").unwrap();
+    json!({"kind":kind,"id":"task","now":80000,"base_snapshot":base})
+}
+fn dialogue(i: i64) -> Value {
+    json!([{"id":format!("u{i}"),"role":"user","content":"看看 C:\\Users\\Alice\\file","created_at":i},
+        {"id":format!("r{i}"),"role":"assistant","content":"答".repeat(650),"created_at":i}])
+}
+#[test]
+fn continuity_legacy_delete_restart_and_manual_reopen() {
+    let c = setup().0.into_inner().unwrap();
+    let columns = [
+        "outline",
+        "goal_note",
+        "snoozed_date",
+        "progress_state",
+        "last_engaged_at",
+        "last_adjustment_note",
+        "plan_revision",
+        "task_messages",
+    ];
+    for key in columns {
+        c.execute_batch(&format!("ALTER TABLE tasks DROP COLUMN {key}"))
+            .unwrap();
+    }
+    c.execute_batch("ALTER TABLE material_library DROP COLUMN linked_task_ids")
+        .unwrap();
+    let db = init(init(c).unwrap().0.into_inner().unwrap()).unwrap();
+    let mut backup = snapshot(&db);
+    assert!(backup["tasks"][0].get("progress_state").is_none());
+    for key in columns {
+        backup["tasks"][0].as_object_mut().unwrap().remove(key);
+    }
+    db.write(|c| import_data(c, &backup)).unwrap();
+    db.write(|c| {
+        change(
+            c,
+            Change::Complete {
+                id: "a".into(),
+                at: 10,
+            },
+        )
+    })
+    .unwrap();
+    db.write(|c| change(c, Change::Delete { id: "b".into() }))
+        .unwrap();
+    let db = init(db.0.into_inner().unwrap()).unwrap();
+    let base = continuation(&db, "finish_task");
+    assert_eq!(base["base_snapshot"]["progress_state"], "active");
+    assert_eq!(base["base_snapshot"]["completed_step_ids"], json!(["a"]));
+    db.write(|c| change(c, Change::Delete { id: "a".into() }))
+        .unwrap();
+    assert_eq!(snapshot(&db)["tasks"][0]["status"], "active");
+    db.write(|c| {
+        change(
+            c,
+            Change::Add {
+                id: "task".into(),
+                step: step("c"),
+            },
+        )
+    })
+    .unwrap();
+    db.write(|c| {
+        change(
+            c,
+            Change::Complete {
+                id: "c".into(),
+                at: 20,
+            },
+        )
+    })
+    .unwrap();
+    assert_eq!(snapshot(&db)["tasks"][0]["progress_state"], "completed");
+    db.write(|c| {
+        change(
+            c,
+            Change::Add {
+                id: "task".into(),
+                step: step("d"),
+            },
+        )
+    })
+    .unwrap();
+    let t = &snapshot(&db)["tasks"][0];
+    assert_eq!(t["plan_revision"], 6);
+    assert_eq!(t["progress_state"], "active");
+    assert_eq!(t["status"], "active");
+}
+#[test]
+fn continuation_timer_versions_and_atomic_adjustment() {
+    let db = setup();
+    for (i, sec) in [0, 60].into_iter().enumerate() {
+        let stale = continuation(&db, "finish_task");
+        db.write(|c| upsert(c, timer("a", 1))).unwrap();
+        db.write(|c| upsert(c, timer("a", 2))).unwrap();
+        assert_eq!(snapshot(&db)["tasks"][0]["plan_revision"], 2 * i + 1);
+        assert!(db.write(|c| continue_task(c, &stale)).is_err());
+        let mut seg = segment(&format!("s{i}"));
+        seg.sessions[0].duration_sec = sec;
+        seg.sessions[0].deducted_for_distraction = sec > 0;
+        db.write(|c| settle(c, seg)).unwrap();
+        assert_eq!(snapshot(&db)["tasks"][0]["plan_revision"], 2 * i + 2);
+        assert!(db.write(|c| continue_task(c, &stale)).is_err());
+    }
+    let mut adjust = continuation(&db, "adjust_remaining");
+    adjust["steps"] = json!([{"id":"c","title":"第三步","est_minutes":4},{"id":"d","title":"第四步","est_minutes":5}]);
+    adjust["messages"] = json!([dialogue(1)[0]]);
+    let before = snapshot(&db);
+    assert!(db.write(|c| continue_task(c, &adjust)).is_err());
+    assert_eq!(snapshot(&db), before);
+    adjust["messages"] = dialogue(1);
+    db.write(|c| continue_task(c, &adjust)).unwrap();
+    let d = snapshot(&db);
+    assert_eq!(d["tasks"][0]["expected_total_min"], 9);
+    assert_eq!(d["tasks"][0]["last_progress_effective_sec"], 0);
+    assert_eq!(d["step_sessions"], before["step_sessions"]);
+    assert_eq!(d["micro_steps"][0]["is_deleted"], true);
+    assert_eq!(d["tasks"][0]["task_messages"].as_array().unwrap().len(), 2);
+    assert!(!d.to_string().contains("Alice"));
+    let mut stale = continuation(&db, "finish_task");
+    stale["base_snapshot"]["outline_signature"] = json!("forged");
+    assert!(db.write(|c| continue_task(c, &stale)).is_err());
+    db.write(|c| {
+        c.execute("UPDATE tasks SET status='pending_split'", [])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(continuation_snapshot(&db.0.lock().unwrap(), "task").is_err());
+}
+#[test]
+fn continuity_segment_budget_consumption_and_history_lock() {
+    let db = setup();
+    let mut update = continuation(&db, "update_outline");
+    let id = uuid::Uuid::new_v4().to_string();
+    update["outline"] = json!([{"id":id,"title":"后续","status":"planned"}]);
+    db.write(|c| continue_task(c, &update)).unwrap();
+    db.write(|c| change(c, Change::Delete { id: "b".into() }))
+        .unwrap();
+    db.write(|c| upsert(c, timer("a", 1))).unwrap();
+    let mut seg = segment("effort");
+    seg.completed_at = Some(62000);
+    seg.sessions[0].duration_sec = 61;
+    db.write(|c| settle(c, seg)).unwrap();
+    db.write(|c| {
+        change(
+            c,
+            Change::SnoozeTaskForToday {
+                payload: json!({"id":"task","snoozed_date":"2026-01-01"}),
+            },
+        )
+    })
+    .unwrap();
+    let d = snapshot(&db);
+    assert_eq!(d["tasks"][0]["progress_state"], "segment_done");
+    assert_eq!(d["tasks"][0]["last_engaged_at"], 62000);
+    let mut append = continuation(&db, "append_segment");
+    assert_eq!(
+        append["base_snapshot"]["outline_signature"],
+        json!([[id, "后续", "planned"]]).to_string()
+    );
+    append["steps"] = json!([{"id":"c","title":"第三步","est_minutes":4},{"id":"d","title":"第四步","est_minutes":5}]);
+    db.write(|c| continue_task(c, &append)).unwrap();
+    let d = snapshot(&db);
+    assert_eq!(d["micro_steps"][2]["sort_order"], 2);
+    let t = &d["tasks"][0];
+    assert_eq!(t["expected_total_min"], 11);
+    assert_eq!(t["last_progress_effective_sec"], 61);
+    assert_eq!(t["replan_baseline_at"], 80000);
+    assert!(t["snoozed_date"].is_null());
+    assert_eq!(t["outline"][0]["status"], "in_progress");
+    for id in ["c", "d"] {
+        db.write(|c| change(c, Change::Delete { id: id.into() }))
+            .unwrap();
+    }
+    assert_eq!(snapshot(&db)["tasks"][0]["outline"][0]["status"], "planned");
+    append["base_snapshot"] = continuation(&db, "append_segment")["base_snapshot"].clone();
+    append["steps"][0]["id"] = json!("e");
+    append["steps"][1]["id"] = json!("f");
+    db.write(|c| continue_task(c, &append)).unwrap();
+    for id in ["e", "f"] {
+        db.write(|c| {
+            change(
+                c,
+                Change::Complete {
+                    id: id.into(),
+                    at: 90000,
+                },
+            )
+        })
+        .unwrap();
+    }
+    let d = snapshot(&db);
+    assert_eq!(d["tasks"][0]["outline"][0]["status"], "done");
+    assert_eq!(d["tasks"][0]["status"], "completed");
+    let mut update = continuation(&db, "update_outline");
+    let new = json!({"id":uuid::Uuid::new_v4().to_string(),"title":"再来一段","status":"planned"});
+    update["outline"] = json!([new]);
+    assert!(db.write(|c| continue_task(c, &update)).is_err());
+    update["outline"] = json!([d["tasks"][0]["outline"][0], new]);
+    db.write(|c| continue_task(c, &update)).unwrap();
+    assert_eq!(snapshot(&db)["tasks"][0]["progress_state"], "segment_done");
+    let finish = continuation(&db, "finish_task");
+    db.write(|c| continue_task(c, &finish)).unwrap();
+    let backup = snapshot(&db);
+    assert_eq!(backup["tasks"][0]["outline"][1]["status"], "skipped");
+    db.write(|c| import_data(c, &backup)).unwrap();
+    assert_eq!(snapshot(&db), backup);
+}
+#[test]
+fn task_messages_cas_and_material_links_roundtrip() {
+    let db = setup();
+    db.write(|c|put_material(c,&json!({"id":"m","name":"文件","kind":"file","source_path":"C:/local","linked_task_ids":["task","task"]}),false)).unwrap();
+    db.write(|c| {
+        w1(
+            c,
+            Plan {
+                id: "other".into(),
+                title: "任务".into(),
+                goal_note: Some("目标".into()),
+                outline: vec![json!({"title":"后续","status":"done"})],
+                linked_material_ids: vec!["m".into(), "m".into(), "missing".into()],
+                steps: vec![step("c"), step("d")],
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    let d = snapshot(&db);
+    assert_eq!(d["tasks"][1]["outline"][0]["status"], "planned");
+    assert_eq!(
+        d["material_library"][0]["linked_task_ids"],
+        json!(["task", "other"])
+    );
+    db.write(|c| delete_parent(c, "task", "other")).unwrap();
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["linked_task_ids"],
+        json!(["task"])
+    );
+    for i in 0..5 {
+        db.write(|c| save_task_messages(c, &json!({"id":"task","messages":dialogue(i)})))
+            .unwrap();
+    }
+    let mut d = snapshot(&db);
+    let ms = &d["tasks"][0]["task_messages"];
+    assert_eq!(ms.as_array().unwrap().len(), 8);
+    assert_eq!(ms[0]["id"], "u1");
+    assert_eq!(ms[1]["content"].as_str().unwrap().chars().count(), 600);
+    let rollback = json!({"id":"task","messages":[],"restore":true,"expected_messages":ms});
+    d["material_library"][0]["linked_task_ids"] = json!(["other", "missing", "task", "task"]);
+    db.write(|c| import_data(c, &d)).unwrap();
+    assert_eq!(
+        snapshot(&db)["material_library"][0]["linked_task_ids"],
+        json!(["task"])
+    );
+    assert!(material(&db.0.lock().unwrap(), "m").unwrap().unwrap()["source_path"].is_null());
+    db.write(|c| save_task_messages(c, &rollback)).unwrap();
+    assert!(db.write(|c| save_task_messages(c, &rollback)).is_err());
+    let mut unsafe_pair = dialogue(9);
+    unsafe_pair[1]["extra"] = json!({"password":"abc"});
+    assert!(db
+        .write(|c| save_task_messages(c, &json!({"id":"task","messages":unsafe_pair})))
+        .is_err());
+    assert_eq!(snapshot(&db)["tasks"][0]["task_messages"], json!([]));
+}
+
 fn setup() -> Db {
     let db = init(Connection::open_in_memory().unwrap()).unwrap();
     db.write(|c| {
@@ -465,6 +785,7 @@ fn setup() -> Db {
                 background_summary: "".into(),
                 is_today_focus: true,
                 steps: vec![step("a"), step("b")],
+                ..Default::default()
             },
         )
     })
@@ -658,6 +979,7 @@ fn quick_start_is_atomic_and_does_not_relax_w1() {
                 background_summary: String::new(),
                 is_today_focus: true,
                 steps: vec![step("q")],
+                ..Default::default()
             }
         ))
         .is_err());
@@ -1074,6 +1396,7 @@ fn plan_limits_allow_six_steps_only_within_two_to_sixty_minutes() {
                     background_summary: String::new(),
                     is_today_focus: false,
                     steps,
+                    ..Default::default()
                 }
             ))
             .is_ok(),

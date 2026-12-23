@@ -77,7 +77,8 @@ it('D2 工作区组合与省略参数查询：双绑定交集、目标、独立�
   ]
   d.micro_steps = d.tasks
     .slice(0, -1)
-    .map((t) => ({ ...step, id: 'm' + t.id, task_id: t.id, title: t.title + '起步' }))
+    .map((t) => ({ ...step, id: 'm' + t.id, task_id: t.id, title: t.title + '起步',
+      status: t.status === 'completed' ? 'completed' : step.status }))
   d.micro_steps.push(
     { ...step, title: '删除步骤', is_deleted: true },
     { ...step, id: 'old', title: '完成步骤', status: 'completed' },

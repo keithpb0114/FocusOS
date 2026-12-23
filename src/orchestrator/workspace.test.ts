@@ -43,7 +43,7 @@ it('浏览器双轨：保存 Key 自动启用、关闭后零外发，W1/W2 均�
     await w.confirm(state().draft!)
     expect(state().data.micro_steps).toHaveLength(3)
     expect(state().data.active_timer_state?.micro_step_id).not.toBe(id)
-    await w.split(state().data.micro_steps[0].id)
+    expect(w.openSplit(state().data.micro_steps[0].id)).toBe(true)
     expect(post).toHaveBeenCalledTimes(2)
     await w.consent(false)
     await w.split(state().data.micro_steps[0].id, '缺材料')

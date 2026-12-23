@@ -101,6 +101,8 @@ function compose(
     guideDirectory,
     specialty ? guideBodies[specialty] : '',
     replan ? replanning : guides[scene],
+    scene === 'single_task' && !goal && allowed.includes('action_card')
+      ? 'action_card 可附 goal_note（目标说明≤300字），outline 为0–8个 {title:"后续段标题≤60字"}，不含当前段、ID 或状态。' : '',
     split ? '' : grounding,
     allowed.includes('coach_turn') ? screenshotClarification : '',
     dump ? '' : evidenceRubric,
@@ -117,7 +119,7 @@ function compose(
     ...allowed.map((type) => {
       if (type === 'question')
         return '信息不足可改为一个单问：{"type":"question","question":"≤80字","options":["2–4个选项，每个≤20字"],"suggestion":"可选默认假设≤60字"}'
-      if (type === 'consolidation_card' || type === 'coach_turn' || type === 'thought_reply') return ''
+      if (type === 'task_continue_reply' || type === 'consolidation_card' || type === 'coach_turn' || type === 'thought_reply') return ''
       return formats[type]
     }),
     allowed.includes('action_card') || allowed.includes('goal_detail_card')

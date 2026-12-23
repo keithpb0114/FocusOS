@@ -29,7 +29,7 @@ export type CardIntent = {
   card?: Draft['card']
 }
 export type PillView = {
-  mode: 'running' | 'next_prompt' | 'all_done'
+  mode: 'running' | 'next_prompt' | 'segment_done' | 'all_done'
   id: string
   title: string
   seconds: number

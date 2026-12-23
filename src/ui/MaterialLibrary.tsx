@@ -13,6 +13,7 @@ import {
   FolderPlus,
   Image as ImageIcon,
   Link2,
+  ListTodo,
   Pencil,
   ShieldCheck,
   StickyNote,
@@ -319,11 +320,15 @@ function MaterialLibraryCard({
   item,
   goalTitle,
   goals,
+  linkedTasks,
+  availableTasks,
   onPreview,
 }: {
   item: ContextSourceMeta
   goalTitle?: string
   goals: { id: string; title: string }[]
+  linkedTasks: { id: string; title: string }[]
+  availableTasks: { id: string; title: string }[]
   onPreview: (item: ContextSourceMeta) => void
 }) {
   const w = useWorkspace()
@@ -334,6 +339,7 @@ function MaterialLibraryCard({
   const [nameDraft, setNameDraft] = useState(item.name)
   const [noteDraft, setNoteDraft] = useState(item.user_note ?? '')
   const [goalDraft, setGoalDraft] = useState(item.linked_goal_id ?? '')
+  const [taskIdsDraft, setTaskIdsDraft] = useState<string[]>(item.linked_task_ids ?? [])
   const [textDraft, setTextDraft] = useState(item.note_text ?? '')
 
   const isMissing = item.availability === 'missing'
@@ -345,9 +351,18 @@ function MaterialLibraryCard({
     setNameDraft(item.name)
     setNoteDraft(item.user_note ?? '')
     setGoalDraft(item.linked_goal_id ?? '')
+    setTaskIdsDraft(item.linked_task_ids ?? [])
     setTextDraft(item.note_text ?? '')
     setConfirmDelete(false)
     setEditing(true)
+  }
+
+  function toggleTaskLink(taskId: string) {
+    setTaskIdsDraft((prev) => {
+      if (prev.includes(taskId)) return prev.filter((id) => id !== taskId)
+      if (prev.length >= 20) return prev
+      return [...prev, taskId]
+    })
   }
 
   async function saveEdit() {
@@ -360,6 +375,7 @@ function MaterialLibraryCard({
         name: trimmedName.slice(0, 60),
         user_note: noteDraft.trim().slice(0, 120),
         linked_goal_id: goalDraft || null,
+        linked_task_ids: taskIdsDraft,
         ...(item.kind === 'note' ? { note_text: textDraft } : {}),
       })
       if (!useWorkspace.getState().error) {
@@ -451,6 +467,38 @@ function MaterialLibraryCard({
                 ))}
               </select>
             </label>
+          )}
+
+          {availableTasks.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="subtle-text">
+                  关联任务（可多选，用于任务内点击「帮我看看最新进展」按需核对）
+                </span>
+                <span className="subtle-text">{taskIdsDraft.length}/20</span>
+              </div>
+              <div className="library-task-picker scroll-area">
+                {availableTasks.map((t) => {
+                  const selected = taskIdsDraft.includes(t.id)
+                  const atLimit = !selected && taskIdsDraft.length >= 20
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      disabled={busy || atLimit}
+                      aria-pressed={selected}
+                      className={`library-task-choice ${selected ? 'is-selected' : ''}`}
+                      onClick={() => toggleTaskLink(t.id)}
+                    >
+                      <span className="library-task-check" aria-hidden="true">
+                        {selected && <Check size={10} strokeWidth={2.8} />}
+                      </span>
+                      <span className="truncate">{t.title}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
           )}
 
           {item.kind === 'note' && (
@@ -551,12 +599,20 @@ function MaterialLibraryCard({
             </div>
           )}
 
-          {goalTitle && (
-            <div className="pt-0.5">
-              <span className="library-goal-tag">
-                <Target size={11} />
-                {goalTitle}
-              </span>
+          {(goalTitle || linkedTasks.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {goalTitle && (
+                <span className="library-goal-tag">
+                  <Target size={11} />
+                  {goalTitle}
+                </span>
+              )}
+              {linkedTasks.map((t) => (
+                <span key={t.id} className="library-task-tag">
+                  <ListTodo size={11} />
+                  <span className="max-w-[180px] truncate">{t.title}</span>
+                </span>
+              ))}
             </div>
           )}
         </div>
@@ -662,6 +718,11 @@ export function MaterialLibrary() {
   const materials = w.data.material_library
   const goals = w.data.goals.filter((g) => !g.is_deleted).map((g) => ({ id: g.id, title: g.title }))
   const goalMap = new Map(goals.map((g) => [g.id, g.title]))
+  const liveTasks = w.data.tasks.filter((t) => !t.is_deleted)
+  const taskMap = new Map(liveTasks.map((t) => [t.id, t.title]))
+  const standaloneTasks = liveTasks
+    .filter((t) => t.goal_id === null)
+    .map((t) => ({ id: t.id, title: t.title }))
 
   const imageInputRef = useRef<HTMLInputElement>(null)
   const [browserDragOver, setBrowserDragOver] = useState(false)
@@ -930,15 +991,30 @@ export function MaterialLibrary() {
         </div>
       ) : (
         <div className="flex flex-col gap-3">
-          {materials.map((item) => (
-            <MaterialLibraryCard
-              key={item.id}
-              item={item}
-              goalTitle={item.linked_goal_id ? goalMap.get(item.linked_goal_id) : undefined}
-              goals={goals}
-              onPreview={setPreviewItem}
-            />
-          ))}
+          {materials.map((item) => {
+            const linkedIds = item.linked_task_ids ?? []
+            const linkedTasks = linkedIds
+              .map((id) => {
+                const title = taskMap.get(id)
+                return title ? { id, title } : null
+              })
+              .filter((x): x is { id: string; title: string } => x !== null)
+            const availableTasks = [
+              ...standaloneTasks,
+              ...linkedTasks.filter((t) => !standaloneTasks.some((s) => s.id === t.id)),
+            ]
+            return (
+              <MaterialLibraryCard
+                key={item.id}
+                item={item}
+                goalTitle={item.linked_goal_id ? goalMap.get(item.linked_goal_id) : undefined}
+                goals={goals}
+                linkedTasks={linkedTasks}
+                availableTasks={availableTasks}
+                onPreview={setPreviewItem}
+              />
+            )
+          })}
         </div>
       )}
 

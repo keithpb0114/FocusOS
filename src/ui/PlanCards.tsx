@@ -1537,9 +1537,12 @@ export function DraftEditor({
   const [card, edit] = useState(draft.card)
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState('')
+  const [outlineOpen, setOutlineOpen] = useState(false)
   const split = card.type === 'split_card'
   const steps = card.type === 'goal_detail_card' ? card.tasks.find((t) => t.steps)!.steps! : card.steps
   const reactStep = 'react_step' in draft.card ? draft.card.react_step : undefined
+  const isStandaloneAction = card.type === 'action_card' && !draft.target
+  const actionOutline = isStandaloneAction ? (card.outline ?? []) : []
 
   function changeStep(index: number, patch: Partial<(typeof steps)[number]>) {
     const next = steps.map((s, i) => (index === i ? { ...s, ...patch } : s))
@@ -1548,6 +1551,21 @@ export function DraftEditor({
         ? { ...card, tasks: card.tasks.map((t) => (t.steps ? { ...t, steps: next } : t)) }
         : { ...card, steps: next },
     )
+  }
+
+  function updateActionOutline(next: { title: string }[]) {
+    if (card.type !== 'action_card') return
+    edit({ ...card, outline: next.length ? next : undefined })
+  }
+
+  function normalizedCard(): Draft['card'] {
+    if (card.type !== 'action_card' || draft.target) return card
+    const trimmedOutline = card.outline?.map((o) => ({ title: o.title.trim() })).filter((o) => o.title)
+    return {
+      ...card,
+      goal_note: cleanOptional(card.goal_note),
+      outline: trimmedOutline?.length ? trimmedOutline : undefined,
+    }
   }
 
   const min = 2
@@ -1562,7 +1580,7 @@ export function DraftEditor({
   async function save(exit?: 'start' | 'today' | 'later') {
     setSaving(true)
     try {
-      await confirm(draft, exit, card)
+      await confirm(draft, exit, normalizedCard())
     } finally {
       setSaving(false)
     }
@@ -1572,7 +1590,7 @@ export function DraftEditor({
     const text = raw.trim()
     if (!onRefine || busy || !text) return
     setFeedback(text)
-    await onRefine(card, text)
+    await onRefine(normalizedCard(), text)
   }
 
   const invalid =
@@ -1582,6 +1600,7 @@ export function DraftEditor({
       (s) => !s.title.trim() || !Number.isInteger(s.est_minutes) || s.est_minutes < min || s.est_minutes > max,
     ) ||
     (card.type === 'action_card' && !card.title.trim()) ||
+    (isStandaloneAction && actionOutline.some((o) => !o.title.trim())) ||
     (card.type === 'goal_detail_card' && card.tasks.some((t) => !t.title.trim()))
 
   return (
@@ -1665,6 +1684,16 @@ export function DraftEditor({
               value={card.title}
               onChange={(e) => edit({ ...card, title: e.target.value })}
             />
+            {isStandaloneAction && card.goal_note !== undefined && (
+              <input
+                aria-label="整体目标说明"
+                className="field-input text-[13px]"
+                placeholder="这件事整体想做成什么样（可选，最多 300 字）"
+                maxLength={300}
+                value={card.goal_note ?? ''}
+                onChange={(e) => edit({ ...card, goal_note: e.target.value })}
+              />
+            )}
             <textarea
               aria-label="任务背景"
               className="field-textarea"
@@ -1748,6 +1777,88 @@ export function DraftEditor({
             </button>
           )}
         </div>
+
+        {/* 首次单任务多段后续轮廓：小事无轮廓不占位，有轮廓默认精简一行可展开编辑 */}
+        {isStandaloneAction && actionOutline.length > 0 && (
+          <div className="outline-inline-box">
+            <button
+              type="button"
+              className="outline-inline-toggle"
+              aria-expanded={outlineOpen}
+              onClick={() => setOutlineOpen((v) => !v)}
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="outline-inline-badge">后续轮廓 · {actionOutline.length} 段</span>
+                {!outlineOpen && (
+                  <span className="subtle-text truncate">
+                    {actionOutline.map((o) => o.title.trim() || '未命名').join(' · ')}
+                  </span>
+                )}
+              </div>
+              <span className="subtle-text inline-flex flex-shrink-0 items-center gap-1">
+                <span>{outlineOpen ? '收起' : '展开编辑'}</span>
+                {outlineOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              </span>
+            </button>
+
+            <AnimatePresence initial={false}>
+              {outlineOpen && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="overflow-hidden"
+                >
+                  <div className="outline-inline-editor">
+                    <span className="subtle-text">
+                      这些后续段不会立刻展开成待办，做完当前段后再按需拆细（最多 8 段，每段 ≤ 60 字）。
+                    </span>
+                    {actionOutline.map((item, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <span className="outline-index-dot">{idx + 1}</span>
+                        <input
+                          aria-label={`后续轮廓${idx + 1}`}
+                          maxLength={60}
+                          className="field-input flex-1 text-[13px]"
+                          style={{ padding: '6px 10px' }}
+                          placeholder="写下一段大概做什么…"
+                          value={item.title}
+                          onChange={(e) =>
+                            updateActionOutline(
+                              actionOutline.map((o, j) => (j === idx ? { title: e.target.value } : o)),
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          className="icon-btn danger"
+                          style={{ width: 26, height: 26 }}
+                          aria-label={`移除后续轮廓${idx + 1}`}
+                          onClick={() =>
+                            updateActionOutline(actionOutline.filter((_, j) => j !== idx))
+                          }
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+
+                    {actionOutline.length < 8 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm self-start"
+                        onClick={() => updateActionOutline([...actionOutline, { title: '' }])}
+                      >
+                        <Plus size={13} />
+                        加一段后续轮廓
+                      </button>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        )}
       </fieldset>
 
       {!split && onRefine && (

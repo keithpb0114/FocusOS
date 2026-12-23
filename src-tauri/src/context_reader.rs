@@ -45,6 +45,132 @@ mod tests {
         }
     }
 
+    fn check_temporary_replacement(archive: bool) {
+        let tmp = Dir::new();
+        let registry = ContextRegistry::default();
+        let create = |entry: &str| {
+            if archive {
+                tmp.zip("project.zip", &[(entry, "content")])
+            } else {
+                let path = tmp.0.join("project");
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join(entry), "content").unwrap();
+                path
+            }
+        };
+        let path = create("original.ts");
+        let source = Source::parse(&path).unwrap();
+        let id = source.meta["id"].as_str().unwrap().to_owned();
+        registry
+            .sources
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Arc::new(source));
+        registry
+            .budgets
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_default();
+        let moved = tmp.0.join("moved");
+        {
+            let view = resolve_temporary(&registry, &id).unwrap();
+            assert_eq!(view.entries("", 4).unwrap().entries, ["original.ts"]);
+            #[cfg(windows)]
+            assert!(fs::rename(&path, &moved).is_err());
+        }
+        fs::rename(&path, &moved).unwrap();
+        create("replacement.ts");
+        assert_eq!(
+            resolve_temporary(&registry, &id).err().as_deref(),
+            Some(MISSING)
+        );
+        assert!(!registry.budgets.lock().unwrap().contains_key(&id));
+        fs::rename(&path, tmp.0.join("replacement")).unwrap();
+        fs::rename(&moved, &path).unwrap();
+        assert_eq!(
+            resolve_temporary(&registry, &id).err().as_deref(),
+            Some(MISSING)
+        );
+    }
+
+    #[test]
+    fn temporary_folder_rejects_same_name_replacement() {
+        check_temporary_replacement(false);
+    }
+
+    #[test]
+    fn temporary_zip_rejects_same_name_replacement() {
+        check_temporary_replacement(true);
+    }
+
+    #[test]
+    fn same_name_replacement_file_or_folder_cannot_inherit_authorization() {
+        for directory in [false, true] {
+            let tmp = Dir::new();
+            let path = tmp.0.join(if directory { "project" } else { "code.ts" });
+            let moved = tmp.0.join("original");
+            let create = |text: &str| {
+                if directory {
+                    fs::create_dir(&path).unwrap();
+                    fs::write(path.join("code.ts"), text).unwrap();
+                } else {
+                    fs::write(&path, text).unwrap();
+                }
+            };
+            create("original");
+            let db = db::init(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+            let authorize = || {
+                let source = Source::parse(&path).unwrap();
+                assert!(source.meta.get("source_identity").is_none());
+                let mut row = source.meta.clone();
+                row["id"] = json!("authorized");
+                source.bind_path(&mut row);
+                db.write(|c| db::put_material(c, &row, false)).unwrap();
+            };
+            let readable = || {
+                let c = db.0.lock().unwrap();
+                let row = db::material(&c, "authorized").unwrap().unwrap();
+                db::source_guard(&c, &row).unwrap().is_some()
+            };
+            authorize();
+            assert!(readable());
+            #[cfg(windows)]
+            {
+                let c = db.0.lock().unwrap();
+                let row = db::material(&c, "authorized").unwrap().unwrap();
+                let _guard = db::source_guard(&c, &row).unwrap().unwrap();
+                assert!(fs::rename(&path, &moved).is_err());
+            }
+            fs::rename(&path, &moved).unwrap();
+            // Replace before the next check: the original path has never been observed missing.
+            create("different content");
+            assert!(!readable());
+            if directory {
+                fs::remove_dir_all(&path).unwrap()
+            } else {
+                fs::remove_file(&path).unwrap()
+            }
+            fs::rename(&moved, &path).unwrap();
+            assert!(!readable());
+            authorize();
+            assert!(readable());
+        }
+    }
+
+    #[test]
+    fn relink_keeps_task_links_but_not_old_authority() {
+        let mut row = json!({"source_path":"new"});
+        restore_library_metadata(
+            &mut row,
+            &json!({"source_path":"old","linked_task_ids":["a","b"],"created_at":7}),
+        );
+        assert_eq!(
+            row,
+            json!({"source_path":"new","linked_task_ids":["a","b"],"created_at":7})
+        );
+    }
+
     #[test]
     fn private_blocks_and_local_paths() {
         let text="标题\n-----BEGIN RSA PRIVATE KEY-----\nprivate_chunk\n-----END RSA PRIVATE KEY-----\npassword=hidden\n结束";
@@ -1501,10 +1627,61 @@ struct ZipBudget {
     used: u64,
     cache: HashMap<String, (String, bool)>,
 }
+// Pin the object through the read, but not between user actions: external edits remain possible.
+// The identifier never enters Source.meta (the public IPC payload).
+pub(crate) fn source_identity(path: &Path) -> Out<(File, String)> {
+    check(regular(path) && safe(path.canonicalize())? == path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        // Attribute-only opens do not participate in Windows share checks. FILE_READ_DATA
+        // (FILE_LIST_DIRECTORY for folders) makes the omission of FILE_SHARE_DELETE effective.
+        let file = safe(
+            File::options()
+                .access_mode(FILE_READ_ATTRIBUTES | FILE_READ_DATA)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path),
+        )?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the live handle; info is writable for the duration of the call.
+        check(unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0)?;
+        check(info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)?;
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        let birth = (u64::from(info.ftCreationTime.dwHighDateTime) << 32)
+            | u64::from(info.ftCreationTime.dwLowDateTime);
+        check(index != 0)?;
+        Ok((
+            file,
+            format!("win:{}:{index}:{birth}", info.dwVolumeSerialNumber),
+        ))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file = safe(File::open(path))?;
+        let meta = safe(file.metadata())?;
+        let birth = meta
+            .created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        Ok((file, format!("unix:{}:{}:{birth}", meta.dev(), meta.ino())))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Source {
     meta: Value,
     path: Option<PathBuf>,
+    identity: Option<String>,
+    _guard: Option<File>,
     body: String,
     image: Vec<u8>,
 }
@@ -1513,6 +1690,12 @@ impl Source {
         Self {
             meta: json!({"id":Uuid::new_v4().to_string(),"name":clipped(&redact(name),60),"kind":kind,"persisted":false,"created_at":now_ms(),"summary":""}),
             ..Default::default()
+        }
+    }
+    fn bind_path(&self, row: &mut Value) {
+        if let Some(path) = &self.path {
+            row["source_path"] = json!(path);
+            row["source_identity"] = json!(self.identity);
         }
     }
     fn set_text(&mut self, text: &str, truncated: bool, limit: usize) {
@@ -1596,7 +1779,9 @@ impl Source {
         let name = path.file_name().and_then(|s| s.to_str()).ok_or(WARNING)?;
         check(allowed(name) && regular(path))?;
         let path = safe(path.canonicalize())?;
+        let (_guard, identity) = source_identity(&path)?;
         let mut s = Self::new(name, "file");
+        s.identity = Some(identity);
         if path.is_dir() {
             s.meta["kind"] = json!("folder");
         } else {
@@ -1698,9 +1883,16 @@ impl Source {
 
 fn resolve(app: &AppHandle, id: &str) -> Out<Arc<Source>> {
     let db = app.state::<Db>();
-    let row = {
+    let (row, guard) = {
         let c = safe(db.0.lock())?;
-        safe(db::material(&c, id))?
+        let row = safe(db::material(&c, id))?;
+        let guard = match &row {
+            Some(meta) if !matches!(meta["kind"].as_str(), Some("note" | "image")) => {
+                Some(safe(db::source_guard(&c, meta))?.ok_or(MISSING)?)
+            }
+            _ => None,
+        };
+        (row, guard)
     };
     if let Some(meta) = row {
         return Ok(Arc::new(match meta["kind"].as_str() {
@@ -1717,27 +1909,51 @@ fn resolve(app: &AppHandle, id: &str) -> Out<Arc<Source>> {
             }
             _ => {
                 let path = Path::new(meta["source_path"].as_str().ok_or(MISSING)?);
-                if !path.exists() {
-                    return Err(MISSING.into());
-                }
-                check(regular(path) && safe(path.canonicalize())? == path)?;
                 if matches!(meta["kind"].as_str(), Some("folder" | "archive")) {
                     return Ok(Arc::new(Source {
                         path: Some(path.to_owned()),
+                        _guard: guard,
                         meta,
                         ..Default::default()
                     }));
                 }
                 let s = Source::parse(path)?;
-                check(s.meta["kind"] == meta["kind"])?;
+                check(
+                    s.meta["kind"] == meta["kind"]
+                        && s.identity.as_deref() == meta["source_identity"].as_str(),
+                )?;
+                drop(guard);
                 s
             }
         }));
     }
-    safe(app.state::<ContextRegistry>().sources.lock())?
+    resolve_temporary(&app.state::<ContextRegistry>(), id)
+}
+
+fn resolve_temporary(registry: &ContextRegistry, id: &str) -> Out<Arc<Source>> {
+    let source = safe(registry.sources.lock())?
         .get(id)
         .cloned()
-        .ok_or(MISSING.into())
+        .ok_or(MISSING)?;
+    if !matches!(source.meta["kind"].as_str(), Some("folder" | "archive")) {
+        return Ok(source);
+    }
+    // Only the per-operation view owns a handle. Never pin a directory or ZIP between reads.
+    let verified = source
+        .path
+        .as_deref()
+        .and_then(|path| source_identity(path).ok())
+        .filter(|(_, identity)| source.identity.as_ref() == Some(identity));
+    let Some((guard, _)) = verified else {
+        forget_source(registry, id);
+        return Err(MISSING.into());
+    };
+    Ok(Arc::new(Source {
+        meta: source.meta.clone(),
+        path: source.path.clone(),
+        _guard: Some(guard),
+        ..Default::default()
+    }))
 }
 
 fn managed(id: &str, mime: Option<&str>) -> Out<String> {
@@ -1753,7 +1969,9 @@ fn managed(id: &str, mime: Option<&str>) -> Out<String> {
 }
 
 fn forget(app: &AppHandle, id: &str) {
-    let registry = app.state::<ContextRegistry>();
+    forget_source(&app.state::<ContextRegistry>(), id);
+}
+fn forget_source(registry: &ContextRegistry, id: &str) {
     if let Ok(mut map) = registry.sources.lock() {
         map.remove(id);
     }
@@ -1761,6 +1979,19 @@ fn forget(app: &AppHandle, id: &str) {
         map.remove(id);
     };
 }
+fn restore_library_metadata(row: &mut Value, previous: &Value) {
+    for key in [
+        "user_note",
+        "linked_goal_id",
+        "linked_task_ids",
+        "created_at",
+    ] {
+        if let Some(value) = previous.get(key) {
+            row[key] = value.clone();
+        }
+    }
+}
+
 pub(crate) fn save(app: &AppHandle, edit: Value, relink: Option<Source>) -> Out<()> {
     let id = edit["id"].as_str().ok_or(MISSING)?;
     let db = app.state::<Db>();
@@ -1787,13 +2018,9 @@ pub(crate) fn save(app: &AppHandle, edit: Value, relink: Option<Source>) -> Out<
         row = s.meta.clone();
         row["id"] = json!(id);
         if let Some(ref previous) = old {
-            for key in ["user_note", "linked_goal_id", "created_at"] {
-                row[key] = previous[key].clone()
-            }
+            restore_library_metadata(&mut row, previous);
         }
-        if let Some(path) = &s.path {
-            row["source_path"] = json!(path)
-        }
+        s.bind_path(&mut row);
         if !s.image.is_empty() {
             let rel = managed(id, row["mime"].as_str())?;
             let path = safe(app.path().app_data_dir())?.join(&rel);
@@ -1811,7 +2038,7 @@ pub(crate) fn save(app: &AppHandle, edit: Value, relink: Option<Source>) -> Out<
         check(edit["note_text"].is_string())?;
         row = json!({"id":id,"name":"文字备忘","kind":"note","created_at":now_ms()});
     }
-    for key in ["name", "user_note", "linked_goal_id"] {
+    for key in ["name", "user_note", "linked_goal_id", "linked_task_ids"] {
         if let Some(v) = edit.get(key) {
             row[key] = v.clone()
         }

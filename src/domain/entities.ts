@@ -150,7 +150,36 @@ export interface Stage {
   status: StageStatus
 }
 
+export type TaskProgressState = 'active' | 'segment_done' | 'completed'
+export interface TaskOutlineItem {
+  id: string
+  title: string
+  status: 'planned' | 'in_progress' | 'done' | 'skipped'
+}
+export interface TaskDialogueMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  created_at: number
+}
+export interface TaskContinuationSnapshot {
+  task_id: string
+  status: TaskStatus
+  progress_state: TaskProgressState
+  plan_revision: number
+  remaining_step_ids: string[]
+  completed_step_ids: string[]
+  outline_signature: string
+}
 export interface Task extends ReviewBaseline {
+  goal_note?: string | null
+  outline?: TaskOutlineItem[]
+  progress_state?: TaskProgressState
+  snoozed_date?: string | null
+  last_adjustment_note?: string | null
+  last_engaged_at?: number | null
+  task_messages?: TaskDialogueMessage[]
+  plan_revision?: number
   expected_total_min?: number | null
   split_event_count?: number
   last_progress_at?: number | null
@@ -227,7 +256,7 @@ export interface AppSettings extends GuardSettings {
 export interface DebugLogEntry {
   id: string
   created_at: number
-  workflow: 'W1' | 'W2' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK' | 'CONSOLIDATE'
+  workflow: 'W1' | 'W2' | 'TASK_CONTINUE' | 'CHAT' | 'REPLAN_GOAL' | 'REPLAN_TASK' | 'CONSOLIDATE'
   attempt: number
   result: string
   local_ms: number
@@ -332,7 +361,9 @@ export interface Backup extends Entities {
   execution_preferences: ExecutionPreferences
 }
 export type StepInput = Pick<MicroStep, 'id' | 'title' | 'est_minutes'>
-export interface Plan extends Pick<Task, 'id' | 'title' | 'background_summary' | 'is_today_focus'> {
+export interface Plan extends Pick<Task, 'id' | 'title' | 'background_summary' | 'is_today_focus' | 'goal_note'> {
+  outline?: { title: string }[]
+  linked_material_ids?: string[]
   steps: StepInput[]
 }
 export interface StagePlan {

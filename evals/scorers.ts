@@ -140,7 +140,7 @@ export function score(test: Scenario, spec: RequestSpec, raw: unknown) {
     cognitive: test.cognitive
       ? expected && test.cognitive.some((tag) => tag === frame?.meta?.cognitive_signal)
       : null,
-    principles:
+    principles: test.expected === 'task_continue_reply' ? null :
       expected &&
       !template &&
       !!lens?.essence &&

@@ -10,6 +10,7 @@ export interface ContextSourceMeta {
   availability?: MaterialAvailability
   user_note?: string
   linked_goal_id?: string | null
+  linked_task_ids?: string[]
   mime?: string
   summary: string
   preview_text?: string
@@ -31,14 +32,23 @@ export type MaterialBackup = Pick<
   | 'kind'
   | 'user_note'
   | 'linked_goal_id'
+  | 'linked_task_ids'
   | 'summary'
   | 'note_text'
   | 'created_at'
   | 'updated_at'
 >
 
+export function linkedTaskIds(ids: string[] = [], valid?: Set<string>) {
+  if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !id.trim()))
+    throw new Error('无效的关联任务')
+  const result = [...new Set(ids)].filter((id) => !valid || valid.has(id))
+  if (result.length > 20) throw new Error('一份资料最多关联 20 个任务')
+  return result
+}
+
 export interface ContextTarget {
-  scope: 'planning' | 'thought_draft' | 'thought_thread' | 'library' | 'none'
+  scope: 'planning' | 'task_continue' | 'thought_draft' | 'thought_thread' | 'library' | 'none'
   threadId?: string
   generation: number
 }
@@ -61,5 +71,6 @@ export interface LibraryEdit {
   name?: string
   user_note?: string
   linked_goal_id?: string | null
+  linked_task_ids?: string[]
   note_text?: string
 }

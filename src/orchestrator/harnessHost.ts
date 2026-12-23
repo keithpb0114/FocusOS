@@ -1,5 +1,6 @@
 import type { ContextBridge } from '../adapters/contextBridge'
 import type { ContextSourceMeta } from '../domain/context'
+import { effectiveProgressState, isEligibleHomeTask } from '../domain/taskContinuity'
 import type { DataState, Task } from '../domain/entities'
 import { goalFacts, goalFeedback, taskFacts } from '../domain/planHealth'
 import { splitSessionAcrossMidnight, toLocalDateString } from '../domain/time'
@@ -49,10 +50,8 @@ export function createHarnessHost(
   const invalid = !!((scope.boundGoalId && !goal) || (scope.boundTaskId && !task) ||
     (goal && task && task.goal_id !== goal.id))
   function active(t: Task) {
-    if (invalid || t.is_deleted || t.status !== 'active' || (task && t.id !== task.id) || (goal && t.goal_id !== goal.id)) return false
-    if (!t.goal_id) return !t.stage_id
-    return data.goals.some((g) => g.id === t.goal_id && !g.is_deleted && g.status === 'active') &&
-      data.stages.some((s) => s.id === t.stage_id && s.goal_id === t.goal_id && !s.is_deleted && s.status === 'active')
+    return !invalid && isEligibleHomeTask(t, data) && (!task || t.id === task.id) && (!goal || t.goal_id === goal.id) &&
+      t.status !== 'pending_split' && t.snoozed_date !== toLocalDateString(now) && effectiveProgressState(t,data.micro_steps) !== 'completed'
   }
   function steps(t: Task) {
     return data.micro_steps.filter((s) => s.task_id === t.id && !s.is_deleted && s.status !== 'completed')
@@ -127,6 +126,7 @@ export function createHarnessHost(
 
 export type HarnessBinding = Pick<HarnessScope, 'boundGoalId' | 'boundTaskId' | 'workflow' | 'preloadedGuideTopics'> & {
   reviewedAt?: number
+  checkLinkedMaterials?: boolean
 }
 export async function harnessOptions(
   bridge: ContextBridge,
@@ -140,10 +140,15 @@ export async function harnessOptions(
 ): Promise<HarnessRunOptions> {
   const signal = options.signal ?? new AbortController().signal
   signal.throwIfAborted()
+  const continuing = binding.workflow === 'TASK_CONTINUE'
+  if (continuing) allowLibraryAccess = false
   const attached = await Promise.all(
     sources.map(async (meta) => {
       // Never infer full coverage from an exactly 2,000-character preview.
       const s = meta.persisted ? data.material_library.find((m) => m.id === meta.id) : meta
+      if (continuing && (!meta.persisted && data.material_library.some(m=>m.id===meta.id))) throw new Error('请明确核对关联资料')
+      if (continuing && s?.persisted && (!binding.checkLinkedMaterials || !binding.boundTaskId || !s.linked_task_ids?.includes(binding.boundTaskId) || s.availability !== 'ready'))
+        throw new Error('资料已失效，请重新关联')
       if (!s || s.availability === 'missing') throw new Error('资料已失效，请重新关联或移除')
       if (
         s.kind === 'folder' ||
@@ -177,7 +182,7 @@ export async function harnessOptions(
       : undefined
   return {
     ...options,
-    profile,
+    profile: continuing ? undefined : profile,
     scope,
     host: createHarnessHost(bridge, data, scope, liveSeconds, binding.reviewedAt, currentMemories),
   }

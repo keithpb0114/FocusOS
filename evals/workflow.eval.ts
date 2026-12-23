@@ -4,6 +4,9 @@ import { fixture, pair, scenarios, type LoopCase } from './dualLoopCases'
 import { EvidenceAudit, scoreLoop, scorePair } from './dualLoopScorers'
 import { coachingFixture, coachingGroups, type CoachingCase } from './coachingCases'
 import { CoachingAudit, scoreCoaching } from './coachingScorers'
+import { continuityFixture, continuityGroups, type ContinuityCase } from './continuityCases'
+import { ContinuityAudit, evaluateHome, scoreContinuity } from './continuityScorers'
+import type { HarnessRunOptions } from '../src/workflows'
 import {
   DeepSeekClient, EvidenceError, TOTAL_BUDGET_MS, frameSchema, type HarnessResult, type Frame, type RequestSpec,
 } from '../src/workflows'
@@ -194,7 +197,16 @@ it('离线：多轮倾诉收敛后仅提议交接，不能代用户发送或创�
 })
 
 // Only the explicit eval command and a currently present key authorize these synthetic requests.
-async function run(spec: RequestSpec, tools?: ReturnType<typeof fixture>, observe?: (body: unknown) => void) {
+const authorized = async () => !!key && process.env.DEEPSEEK_API_KEY?.trim() === key
+function postDeepSeek(token: string, body: unknown, signal?: AbortSignal) {
+  if (!key || token !== key || process.env.DEEPSEEK_API_KEY?.trim() !== key) throw new Error('评测授权失效')
+  return fetch('https://api.deepseek.com/v1/chat/completions', {
+    method: 'POST', redirect: 'error', signal,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+async function run(spec: RequestSpec, tools?: Pick<HarnessRunOptions, 'host' | 'scope'>, observe?: (body: unknown) => void) {
   const audit = new EvidenceAudit()
   let attempts = 0,
     firstSchema: boolean | undefined,
@@ -203,7 +215,7 @@ async function run(spec: RequestSpec, tools?: ReturnType<typeof fixture>, observ
   let failure = '请求失败',
     error: string | undefined
   const client = new DeepSeekClient({
-    isDisclosureAccepted: async () => !!key && process.env.DEEPSEEK_API_KEY?.trim() === key,
+    isDisclosureAccepted: authorized,
     log: async () => {},
     http: {
       async post(token, body, signal) {
@@ -211,13 +223,7 @@ async function run(spec: RequestSpec, tools?: ReturnType<typeof fixture>, observ
         audit.observe(body)
         observe?.(body)
         attempts++
-        const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
-          method: 'POST',
-          redirect: 'error',
-          signal,
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        })
+        const response = await postDeepSeek(token, body, signal)
         if (!response.ok) {
           failure = `HTTP ${response.status}`
           throw new Error(failure)
@@ -291,7 +297,47 @@ async function runCoaching(test: CoachingCase) {
   return { row, frame: result.output?.frame }
 }
 
+async function runContinuity(test: ContinuityCase): Promise<Result> {
+  const start = performance.now()
+  const audit = new ContinuityAudit()
+  const before = JSON.stringify(test.data)
+  const result = await run(test.request, await continuityFixture(test), body => audit.observe(test, body))
+  const scores = score(test, test.request, result.raw)
+  const checks = result.output ? scoreContinuity(test, result.output, audit) : { completed: false }
+  checks.readOnly = before === JSON.stringify(test.data)
+  if (test.id === 'S2-shorten') scores.budget = checks.budget ?? false
+  scores.behavior &&= Object.values(checks).every(Boolean)
+  return { id: test.id, name: test.name, scores, checks, attempts: result.attempts,
+    firstSchema: result.firstSchema, ms: Math.round(performance.now() - start),
+    toolRounds: result.audit.rounds, error: result.error }
+}
+
 describe.skipIf(!key).sequential('DeepSeek 实网', () => {
+  for (const group of continuityGroups) {
+    it(`${group[0].id.slice(0, 2)} · ${group.map(test => test.name).join(' / ')}`, async () => {
+      const results = await Promise.all(group.map(runContinuity))
+      const passed = results.every(row => row.scores.behavior)
+      if (results.length > 1) for (const row of results) {
+        row.checks = { ...row.checks, paired: passed }
+        row.scores.behavior = passed
+      }
+      rows.push(...results)
+      expect(passed, JSON.stringify(results)).toBe(true)
+    })
+  }
+  it('S5 · 首页单次无工具轻梳理', async () => {
+    const row = await evaluateHome({
+      getKey: async () => key ?? null,
+      isDisclosureAccepted: authorized,
+      http: { async post(token, body, signal) {
+        const response = await postDeepSeek(token, body, signal)
+        if (!response.ok) throw new Error('实网请求失败')
+        return response.json()
+      } },
+    })
+    rows.push(row)
+    expect(row.scores.behavior, JSON.stringify(row)).toBe(true)
+  })
   for (const [first, second] of coachingGroups) {
     const group = first.id.slice(0, 2)
     let prior: Awaited<ReturnType<typeof runCoaching>> | undefined
@@ -369,10 +415,12 @@ afterAll(async () => {
   const timestamp = new Date().toISOString()
   const summary = summarize(rows)
   const report = `evals/.results/${timestamp.replace(/[:.]/g, '-')}.json`
+  const home = rows.filter(row => row.id === 'S5-home').length
+  const thinking = !home ? 'enabled' : home === rows.length ? 'disabled' : 'mixed'
   await mkdir('evals/.results', { recursive: true })
   await writeFile(
     report,
-    JSON.stringify({ timestamp, model: 'deepseek-flash', thinking: 'enabled', summary, rows }, null, 2),
+    JSON.stringify({ timestamp, model: 'deepseek-flash', thinking, summary, rows }, null, 2),
   )
   console.table(rows.map(({ id, scores, ms, error }) => ({ id, ...scores, ms, error: error ?? '' })))
   console.table(

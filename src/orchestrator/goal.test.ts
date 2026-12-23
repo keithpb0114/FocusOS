@@ -105,9 +105,10 @@ it('两次确认、局部展开、偏好统计与删除正在计时的子树，�
     const group = data().micro_steps.find((s) => s.id === first)!.split_group_id
     expect(data().ai_memories.find((m) => m.source_split_group_id === group))
       .toMatchObject({ goal_id: goal.id, scope: 'goal' })
-    await w.split(first)
+    expect(w.openSplit(first)).toBe(true)
+    w.chooseReason(reasons[0])
     await w.split(first, reasons[0] + ' 仅供本次')
-    expect(data().execution_preferences.resistance).toEqual({ 普通卡住: 2, [reasons[0]]: 1 })
+    expect(data().execution_preferences.resistance).toEqual({})
     w.cancel()
     await w.configure({ guard_enabled_default: true })
     for (const [parent, id] of [
